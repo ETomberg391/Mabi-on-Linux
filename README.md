@@ -1,4 +1,5 @@
 # Mabinogi on Linux — unofficial Wine setup and launcher
+<img width="1127" height="658" alt="image" src="https://github.com/user-attachments/assets/83e6e1d1-a386-44dc-85b7-050e722480fe" />
 
 Mabinogi has no Linux build. This repository is a reproducible, script-only way to run the 32-bit Nexon
 launcher and the D3D9 client on Debian-family desktops (Debian, Ubuntu, Pop!_OS): a pinned wine build
