@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# build/appimage.sh -- pack this repository into one AppImage for Debian-family systems.
+#
+#   ./build/appimage.sh [version]      ->  dist/Mabinogi-Launcher-x86_64.AppImage
+#
+# What goes in: the launcher itself (mabi-launcher.sh, mabi-webview, webview.c, ui/) at the top, core/
+# (the installer and the play command) beside it, then AppRun, the .desktop file, the icon and README.md
+# -- the payload mirrors the repository. What stays out: the wine build (~1.6 GB) and the game itself --
+# the launcher downloads the wine build into ~/Games/runners on first use, and the ~16 GB client comes
+# from Nexon's own launcher. The prefix lives in ~/Games/mabinogi, so replacing the AppImage never
+# touches an installed game.
+#
+# Needs: curl, and squashfs-tools (mksquashfs). appimagetool is fetched into build/tools/ when the
+# box has none; APPIMAGE_EXTRACT_AND_RUN means no FUSE/kernel module is required.
+set -uo pipefail
+
+HERE=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+ROOT=$(cd "$HERE/.." && pwd)
+APP=mabinogi
+ARCH=x86_64
+VERSION=${1:-$(date -u +%Y%m%d)}
+APPDIR=$HERE/AppDir
+DIST=$ROOT/dist
+TOOL=$HERE/tools/appimagetool.AppImage
+
+die() { printf 'appimage.sh: %s\n' "$*" >&2; exit 1; }
+command -v mksquashfs >/dev/null || die "mksquashfs missing: sudo apt-get install -y squashfs-tools"
+command -v curl >/dev/null || die "curl missing"
+[[ -x $ROOT/core/install_mabi_debian.sh && -x $ROOT/mabi-launcher.sh && -d $ROOT/ui/cgi-bin ]] ||
+  die "run this from a checkout that has mabi-launcher.sh, core/ and ui/"
+
+if [ ! -x "$TOOL" ]; then
+  printf 'fetching appimagetool (one time, ~11 MB)\n'
+  curl -fsSL --retry 3 -o "$TOOL.part" \
+    "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage" &&
+    mv "$TOOL.part" "$TOOL" && chmod +x "$TOOL" ||
+    { rm -f "$TOOL.part"; die "could not fetch appimagetool - install it yourself and re-run"; }
+fi
+
+printf 'staging %s (version %s)\n' "$APPDIR" "$VERSION"
+rm -rf "$APPDIR"
+mkdir -p "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+
+# The launcher's window host is compiled here, so the AppImage always carries one built for the machine
+# class it is being made for; with no compiler the checked-in binary ships as it stands.
+if command -v gcc >/dev/null 2>&1; then
+  gcc -O2 -o "$ROOT/mabi-webview" "$ROOT/webview.c" -ldl || die "could not compile webview.c"
+fi
+cp -a "$ROOT/core" "$APPDIR/core"
+cp -a "$ROOT/ui" "$APPDIR/ui"
+cp "$ROOT/mabi-launcher.sh" "$ROOT/mabi-webview" "$ROOT/webview.c" "$ROOT/README.md" "$APPDIR/"
+cp "$HERE/AppRun" "$APPDIR/AppRun"
+chmod +x "$APPDIR/AppRun" "$APPDIR/mabi-launcher.sh" "$APPDIR/mabi-webview" \
+         "$APPDIR/core/"*.sh "$APPDIR/ui/cgi-bin/"*.sh
+cp "$HERE/$APP.desktop" "$APPDIR/$APP.desktop"
+cp "$HERE/$APP.desktop" "$APPDIR/usr/share/applications/$APP.desktop"
+cp "$HERE/$APP.svg" "$APPDIR/$APP.svg"
+cp "$HERE/$APP.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/$APP.svg"
+# .DirIcon is what a file manager shows for the AppImage itself; appimagetool errors without it.
+cp "$HERE/$APP.svg" "$APPDIR/.DirIcon"
+printf '%s\n' "$VERSION" > "$APPDIR/version"
+
+# appimagetool insists the desktop file's Exec matches the AppImage basename.
+command -v desktop-file-validate >/dev/null && desktop-file-validate "$APPDIR/$APP.desktop"
+
+mkdir -p "$DIST"
+APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$ARCH "$TOOL" "$APPDIR" "$DIST/Mabinogi-Launcher-$ARCH.AppImage" ||
+  die "appimagetool failed"
+out=$DIST/Mabinogi-Launcher-$ARCH.AppImage
+chmod +x "$out"
+printf '\n%s (%s)\n' "$out" "$(du -h "$out" | cut -f1)"
+printf 'test it without mounting: APPIMAGE_EXTRACT_AND_RUN=1 "%s" cli deps\n' "$out"

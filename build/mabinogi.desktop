@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Mabinogi Launcher
+GenericName=Game launcher
+Comment=Unofficial Wine setup for Mabinogi: dependencies, install, stats, run
+Exec=mabinogi
+Icon=mabinogi
+Terminal=false
+Categories=Game;Utility;
+Keywords=mabinogi;nexon;wine;dxvk;
+# must match the class mabi-webview sets, or the taskbar shows an iconless second entry
+StartupWMClass=mabinogi-launcher

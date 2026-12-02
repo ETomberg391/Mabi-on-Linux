@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# AppRun -- the entry point inside the AppImage. The payload mirrors the repository: this launcher at the
+# top, core/ beside it. It only points the launcher at those scripts; the game prefix and the wine build
+# stay in the user's home, so updating the AppImage never touches an installed game.
+set -uo pipefail
+
+HERE=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
+
+export MABI_CORE="$HERE/core"
+export MABI_GAMEDIR=${MABI_GAMEDIR:-"$HOME/Games/mabinogi"}
+export MABI_RUNNER=${MABI_RUNNER:-"$HOME/Games/runners/dwproton-11.0-17-x86_64"}
+
+exec "$HERE/mabi-launcher.sh" "$@"

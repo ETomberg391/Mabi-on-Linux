@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>Mabinogi Launcher</title>
+<style>
+  :root{
+    --bg:#14161A; --panel:rgba(255,255,255,.045); --panel2:rgba(255,255,255,.085);
+    --line:rgba(255,255,255,.09); --line2:rgba(255,255,255,.2); --line3:rgba(255,255,255,.28);
+    --fg:#EDEFF2; --muted:#A2A9B3; --faint:#8A919B; --well:rgba(0,0,0,.28);
+    --accent:#7FA2F5; --accent2:#3D63E6; --brand:#3D63E6; --brand2:#4B70F0;
+    --go:#7CC242; --go2:#8DD253; --go-ink:#13210D;
+    --ok:#7CC242; --warn:#F3C24F; --err:#E2776B; --r:14px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  a{color:var(--accent)}
+  header{display:flex;align-items:center;gap:18px;padding:14px 22px;border-bottom:1px solid var(--line);
+         background:linear-gradient(180deg,rgba(255,255,255,.05),transparent);border-bottom-color:var(--line2)}
+  .brand{display:flex;align-items:center;gap:12px;min-width:0}
+  .brand img{width:34px;height:34px;border-radius:9px}
+  .brand b{font-size:19px;letter-spacing:.2px}
+  .brand .sub{color:var(--muted);font-size:13px}
+  .ver{font:12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent);border:1px solid var(--line2);
+       padding:5px 8px;border-radius:999px}
+  nav{display:flex;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:4px;margin-left:auto}
+  nav button{background:none;border:0;color:var(--muted);padding:8px 16px;border-radius:999px;cursor:pointer;font:inherit}
+  nav button.on{background:var(--panel2);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line2)}
+  .hright{display:flex;align-items:center;gap:10px}
+  main{padding:26px 22px 40px;max-width:1080px;margin:0 auto}
+  .tab{display:none}
+  .tab.on{display:block}
+  .hero{border:1px solid var(--line2);border-radius:var(--r);padding:28px 26px;background:
+         radial-gradient(1100px 300px at 18% -20%,rgba(255,255,255,.07) 0%,transparent 60%),var(--panel)}
+  .hero h1{margin:0 0 6px;font-size:30px;letter-spacing:-.3px}
+  .hero p{margin:0;color:var(--muted);max-width:62ch}
+  .actions{display:flex;gap:12px;align-items:center;margin:22px 0 8px;flex-wrap:wrap}
+  button{font:inherit;cursor:pointer;border-radius:11px;border:1px solid var(--line2);background:var(--panel2);color:var(--fg);padding:11px 18px}
+  button:hover{border-color:var(--accent2)}
+  button.primary{background:linear-gradient(180deg,var(--brand2),var(--brand));border-color:var(--line3);color:#fff;
+                 font-weight:650;padding:13px 26px;box-shadow:0 10px 26px -14px rgba(0,0,0,.9)}
+  button.primary.go{background:linear-gradient(180deg,var(--go2),var(--go));color:var(--go-ink)}
+  button.primary[disabled]{opacity:.45;box-shadow:none}
+  button.ghost{background:transparent}
+  button.danger{border-color:#5a2b2b;color:#ffb4b4}
+  .note{font-size:13px;color:var(--muted);margin-top:10px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(238px,1fr));gap:14px;margin-top:18px}
+  .card{border:1px solid var(--line);border-radius:var(--r);background:var(--panel);padding:16px 17px}
+  .card h3{margin:0 0 10px;font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+  .card p{margin:0;font-size:14px}
+  .card .path{color:var(--muted);font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all;margin-top:6px}
+  .pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:4px 10px;border-radius:999px;
+        border:1px solid var(--line2);color:var(--muted);white-space:nowrap}
+  .pill.ok{color:var(--ok);border-color:rgba(124,194,66,.45)}
+  .pill.warn{color:var(--warn);border-color:rgba(243,194,79,.45)}
+  .pill.err{color:var(--err);border-color:rgba(226,119,107,.45)}
+  .pill i{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+  .strip{margin-top:14px;display:flex;flex-wrap:wrap;gap:8px}
+  .strip span{font:12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);border:1px solid var(--line);
+              background:var(--panel);padding:7px 10px;border-radius:9px}
+  pre{margin:12px 0 0;padding:14px;border-radius:11px;background:var(--well);border:1px solid var(--line);
+      color:#B7C2CE;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap}
+  pre.log{max-height:52vh;overflow:auto}
+  .ok-line{color:#9CD46A}.bad-line{color:#E2776B}.dim-line{color:#8A919B}
+  .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}
+  label{font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:6px}
+  input[type=number],select{font:inherit;background:var(--panel2);color:var(--fg);border:1px solid var(--line2);
+        border-radius:9px;padding:9px 11px;min-width:120px}
+  .bar{height:6px;border-radius:999px;background:var(--panel2);overflow:hidden;margin:12px 0 4px}
+  .bar i{display:block;height:100%;width:35%;border-radius:999px;background:linear-gradient(90deg,transparent,var(--accent),transparent);
+         animation:slide 1.6s linear infinite}
+  @keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(320%)}}
+  #toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line2);
+         padding:12px 18px;border-radius:11px;box-shadow:0 12px 40px -12px #000a;opacity:0;transition:opacity .2s;pointer-events:none}
+  #toast.on{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <div class=brand>
+    <img src=icon.svg alt="">
+    <b>Mabinogi</b><span class=sub>unofficial Wine setup</span><span class=ver id=ver>…</span>
+  </div>
+  <nav id=tabs>
+    <button data-tab=home class=on>Home</button>
+    <button data-tab=files>Files</button>
+    <button data-tab=settings>Settings</button>
+    <button data-tab=log>Session log</button>
+  </nav>
+  <div class=hright>
+    <span class=pill id=runpill><i></i>not running</span>
+    <button class=ghost id=close>Close</button>
+  </div>
+</header>
+
+<main>
+  <section class="tab on" id=tab-home>
+    <div class=hero>
+      <h1 id=heroTitle>Checking this install…</h1>
+      <p id=heroText>Reading the prefix, the runner and the Nexon launcher.</p>
+      <div class=actions>
+        <button class=primary id=primary disabled>…</button>
+        <button class=ghost id=secondary>Check everything</button>
+        <button class="ghost danger" id=stop hidden>Stop the game</button>
+      </div>
+      <p class=note id=heroNote></p>
+    </div>
+
+    <div class=cards id=cards>
+      <div class=card><h3>Wine prefix</h3><p id=cPrefix>…</p><div class=path id=cPrefixPath></div></div>
+      <div class=card><h3>Nexon launcher</h3><p id=cLauncher>…</p><div class=path id=cLauncherPath></div></div>
+      <div class=card><h3>Game client</h3><p id=cClient>…</p><div class=path id=cClientPath></div></div>
+      <div class=card><h3>Session</h3><p id=cSession>…</p><div class=path id=cSessionPath></div></div>
+    </div>
+
+    <div class=strip id=strip></div>
+
+    <div class=card id=jobCard hidden>
+      <h3>Install / repair</h3>
+      <div class=bar><i></i></div>
+      <pre id=jobLog></pre>
+    </div>
+  </section>
+
+  <section class=tab id=tab-files>
+    <div class=card>
+      <h3>Health check — nothing is changed by it</h3>
+      <div class=row><button id=checkBtn>Run the check</button><span class=pill id=checkPill><i></i>not run yet</span></div>
+      <pre id=checkOut>Press “Run the check”: it looks at host packages (i386 libraries, Vulkan, ntsync), the wine build, the prefix, the runtime verbs, the launcher and the client folder.</pre>
+    </div>
+  </section>
+
+  <section class=tab id=tab-settings>
+    <div class=card>
+      <h3>Game settings</h3>
+      <p class=note>These are written into <code>mabi.env</code> as one DXVK config line and take effect on the next start. DXVK 3.1 has no <code>DXVK_FRAME_RATE</code> any more.</p>
+      <div class=row>
+        <label>Frame cap (0 = uncapped)<input type=number id=cap min=0 step=1 value=144></label>
+        <label>FPS overlay<select id=hud><option>on</option><option>graph</option><option>full</option><option>off</option></select></label>
+        <button id=saveBtn>Save</button>
+      </div>
+      <pre id=setOut hidden></pre>
+    </div>
+  </section>
+
+  <section class=tab id=tab-log>
+    <div class=card>
+      <h3>Session log</h3>
+      <div class=row><button id=logRefresh>Refresh</button><button id=stopBtn>Stop the game</button><span class=pill id=logPill><i></i>—</span></div>
+      <pre class=log id=logOut></pre>
+    </div>
+  </section>
+</main>
+
+<div id=toast></div>
+
+<script>
+const API='/cgi-bin/mabi-api.sh/';
+const $=s=>document.querySelector(s);
+let st={}, jobTimer=null, logTimer=null, tab='home';
+
+const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const toast=(m)=>{const t=$('#toast');t.textContent=m;t.classList.add('on');setTimeout(()=>t.classList.remove('on'),2600)};
+
+async function api(action,arg){
+  const r=await fetch(API+action+(arg??''),{cache:'no-store',credentials:'same-origin'});
+  return r.json();
+}
+function paintpre(el,text){
+  el.innerHTML=text.split('\n').map(l=>{
+    const c=/\bFAIL\b|error|cannot|missing/i.test(l)?'bad-line':/^\s*\.\./.test(l)?'dim-line':/\bok\b/.test(l)?'ok-line':'';
+    return c?`<span class=${c}>${esc(l)}</span>`:esc(l);
+  }).join('\n');
+}
+function pill(el,cls,text){el.className='pill '+cls;el.innerHTML=`<i></i>${esc(text)}`}
+
+function renderState(){
+  const s=st;
+  $('#ver').textContent=s.version||'';
+  const running=(s.pids||'').trim();
+  pill($('#runpill'),running?'ok':'',running?'running: '+running:'not running');
+  $('#cSession').textContent=running?('pids '+running):'nothing running';
+  $('#cSessionPath').textContent=s.gpu?('dGPU '+s.gpu):'';
+  if(s.other) $('#cSessionPath').textContent+=' · other prefix: '+s.other;
+
+  const size=(v)=>String(v||'').split('\t');
+  const [pPath,pSize]=size(s.prefix), [lPath,lFiles]=size(s.launcher), [cPath,cSize]=size(s.client);
+  $('#cPrefix').textContent=pSize||'—'; $('#cPrefixPath').textContent=pPath;
+  $('#cLauncher').textContent=(s.state==='missing'?'not installed':s.state==='bootstrap'?'bootstrap only':lFiles||'—');
+  $('#cLauncherPath').textContent=lPath;
+  $('#cClient').textContent=(cSize&&cSize!=='0'?cSize:'not downloaded yet'); $('#cClientPath').textContent=cPath;
+
+  $('#strip').innerHTML=[['wine',s.wine],['DXVK',s.dxvk],['ntsync',s.ntsync],['d3d9',s.d3d9],
+                        ['cap',s.cap],['hud',s.hud],['game dir',s.gamedir]]
+                       .filter(x=>x[1]).map(([k,v])=>`<span>${k}: ${esc(v)}</span>`).join('');
+
+  const H={
+    missing:['Install the game environment',
+      'The prefix, the wine build, the runtime libraries and the Nexon launcher are set up here. The ~16 GB game client is downloaded by the Nexon launcher after you log in, never by this launcher.',
+      'Install',''],
+    bootstrap:['Set up, but the launcher has not run yet',
+      'NSIS only lays down the launcher bootstrap (4 files). Its own files — the launcher runtime and the client downloader, about 250 MB — are fetched the first time it runs, so start it once and let it finish before Play.',
+      'Run the launcher',''],
+    launcher:['Ready to install the game',
+      'The launcher is complete. Start it, log in, and press Install there to bring down the game client.',
+      'Run the launcher',''],
+    ready:['Ready to play',
+      'Host packages, wine build, dll pins, runtime verbs, launcher and client folder all check out. Start it, log in, press Play.',
+      'Run the game',''],
+  }[s.state]||['Checking this install…','Reading the prefix, the runner and the Nexon launcher.','',
+];
+  if(running){
+    $('#heroTitle').textContent='The game is running';
+    $('#heroText').textContent='A wine session is live in this prefix. Stop it here, or look at the session log.';
+    $('#primary').textContent='Open the session log'; $('#primary').dataset.act='logtab';
+    $('#secondary').textContent='Check everything'; $('#secondary').dataset.act='check';
+    $('#stop').hidden=false;
+  }else{
+    $('#heroTitle').textContent=H[0]; $('#heroText').textContent=H[1];
+    $('#primary').textContent=H[2]||'…'; $('#primary').dataset.act=s.state==='missing'?'install':'run';
+    $('#primary').disabled=!H[2]; $('#primary').classList.toggle('go',$('#primary').dataset.act==='run');
+    $('#secondary').textContent='Check everything'; $('#secondary').dataset.act='check';
+    $('#stop').hidden=true;
+  }
+  $('#heroNote').textContent=s.state==='missing'?'':
+    'Install never touches a running game, and it never downloads the game client.';
+  if(s.cap) $('#cap').value=s.cap;
+  if(s.hud) $('#hud').value=s.hud;
+}
+
+async function state(){ try{ st=await api('state'); renderState(); }catch(e){ pill($('#runpill'),'err','launcher not answering'); } }
+
+async function doInstall(){
+  const r=await api('install');
+  if(!r.ok){ toast(r.error||'install did not start'); return; }
+  $('#jobCard').hidden=false;
+  clearInterval(jobTimer);
+  jobTimer=setInterval(async()=>{
+    const j=await api('job');
+    paintpre($('#jobLog'),j.out||'');
+    $('#jobLog').scrollTop=$('#jobLog').scrollHeight;
+    if(j.running==='no'){
+      clearInterval(jobTimer);
+      $('.bar i').style.animationPlayState='paused';
+      toast('install finished (exit '+j.exit+')');
+      setTimeout(()=>{$('#jobCard').hidden=false; paintpre($('#jobLog'),j.out||'');},200);
+      state();
+    }
+  },1500);
+}
+
+async function runAction(act){
+  if(act==='install') return doInstall();
+  if(act==='logtab') return showTab('log');
+  const r=await api(act);
+  paintpre($('#setOut'),r.out); $('#setOut').hidden=false;
+  toast(act==='run'?(r.ok?'started':'did not start'):'stopped');
+  if(!r.ok) showTab('log');
+  setTimeout(state,1200);
+}
+
+$('#primary').onclick=()=>runAction($('#primary').dataset.act);
+$('#secondary').onclick=()=>runAction('check');
+$('#stop').onclick=()=>runAction('stop');
+$('#stopBtn').onclick=()=>runAction('stop');
+$('#checkBtn').onclick=async()=>{
+  pill($('#checkPill'),'','running…');
+  const r=await api('check');
+  paintpre($('#checkOut'),r.out);
+  pill($('#checkPill'),r.ok?'ok':'err',r.ok?'nothing missing':r.out.split('\n').filter(l=>/problem/.test(l)).join(' ')||'problems found');
+};
+$('#saveBtn').onclick=async()=>{
+  const a=await api('cap','?n='+encodeURIComponent($('#cap').value));
+  const b=await api('hud','?v='+encodeURIComponent($('#hud').value));
+  paintpre($('#setOut'),a.out+'\n'+b.out); $('#setOut').hidden=false; state();
+};
+async function showLog(){
+  const l=await api('log');
+  paintpre($('#logOut'),l.out||'(no session log yet: '+l.path+')');
+  $('#logOut').scrollTop=$('#logOut').scrollHeight;
+  pill($('#logPill'),'',(l.out||'').length?l.path.replace(/^.*\/([^/]+)$/,'$1'):'empty');
+}
+$('#logRefresh').onclick=showLog;
+$('#close').onclick=async()=>{ await api('shutdown'); document.body.innerHTML='<main style="padding:60px;text-align:center;color:#8d9aab">Launcher closed. The page can be closed now.</main>'; };
+
+function showTab(name){
+  tab=name;
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
+  document.querySelectorAll('main section').forEach(s=>s.classList.toggle('on',s.id==='tab-'+name));
+  clearInterval(logTimer);
+  if(name==='log'){ showLog(); logTimer=setInterval(showLog,4000); }
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
+
+state();
+setInterval(state,5000);
+</script>
+</body>
+</html>
