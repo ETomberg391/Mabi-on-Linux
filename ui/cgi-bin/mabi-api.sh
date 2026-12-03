@@ -20,7 +20,6 @@ INSTALL_SH="$CORE/install_mabi_debian.sh"
 
 WEB="$GAMEDIR/logs/web"
 SESSION_LOG="$GAMEDIR/logs/session.log"
-INSTALL_LOG=/tmp/mabi-install.log
 TOKF=$WEB/token
 ENVF=$WEB/env
 JOBPID=$WEB/jobpid
@@ -43,6 +42,27 @@ kv_json() { # kv_json <key=value lines> -> "k":"v",... (tab-separated path+size 
         out+="${out:+,}\"$(jesc "$k")\":\"$(jesc "$v")\""
     done
     printf '{%s}' "$out"
+}
+
+# --check text in, JSON out. The report is exactly what the CLI prints: "== N/6 stage" headers and
+# results prefixed "  ok    ", "  FAIL  ", "  ..    ", plus "  fix   " naming the command that would
+# clear a failure. Turning those lines into rows is what lets the window answer with a verdict and a
+# copyable fix instead of a wall of monospace the user has to read themselves.
+check_json() { # check_json < ansi-stripped --check output
+    awk '
+      function esc(s) { gsub(/\\/,"\\\\\\\\",s); gsub(/"/,"\\\"",s); gsub(/[\001-\037]/," ",s); return s }
+      function row(kind,text) {
+        rows = rows sprintf("%s{\"s\":\"%s\",\"stage\":\"%s\",\"t\":\"%s\"}", (n++ ? "," : ""), kind, esc(stage), esc(text))
+        if (kind=="bad") bad++; if (kind=="note") notes++
+      }
+      /^== [0-9]+\/[0-9]+/ { stage = substr($0,4); gsub(/^ +| +$/,"",stage); next }
+      /^  ok    /   { row("ok",   substr($0,9)); next }
+      /^  FAIL  /   { row("bad",  substr($0,9)); next }
+      /^  \.\.    / { row("note", substr($0,9)); next }
+      /^  fix   /   { fix = fix sprintf("%s%s", (nf++ ? "\\n" : ""), esc(substr($0,9))); next }
+      /^ERROR: /    { row("bad", substr($0,8)); next }
+      END { printf "\"problems\":%d,\"notes\":%d,\"stage\":\"%s\",\"rows\":[%s],\"fix\":\"%s\"", bad+0, notes+0, esc(stage), rows, fix }
+    '
 }
 
 # busybox httpd gives a CGI a bare environment: no DISPLAY, no Wayland socket, no dbus address.
@@ -110,7 +130,8 @@ case $action in
     ;;
 
   check)
-    run_core "$INSTALL_SH" --check --dir "$GAMEDIR"
+    out=$("$INSTALL_SH" --check --dir "$GAMEDIR" 2>&1 | sed -e 's/\x1b\[[0-9;]*m//g'); rc=${PIPESTATUS[0]}
+    json "{\"ok\":true,\"rc\":$rc,$(check_json <<<"$out"),\"out\":\"$(jesc "$out")\"}"
     ;;
 
   run)  need_token_or || exit 0; run_core "$START_SH" play ;;
@@ -158,7 +179,15 @@ case $action in
   job)
     running=no
     [[ -r $JOBPID ]] && kill -0 "$(head -1 "$JOBPID")" 2>/dev/null && running=yes
-    json "{\"running\":\"$running\",\"exit\":\"$([[ -r $JOBEXIT ]] && head -1 "$JOBEXIT" || echo -)\",\"out\":\"$(jesc "$(tail -n 60 "${JOBLOG:-/dev/null}" 2>/dev/null)")\"}"
+    jl=$(sed -e 's/\x1b\[[0-9;]*m//g' "$JOBLOG" 2>/dev/null)
+    stages=$(awk '/^== [0-9]+\/[0-9]+/ { stage=substr($0,4); gsub(/^ +| +$/,"",stage);
+              printf "%s\"%s\"", (c++ ? "," : ""), stage }' <<<"$jl")
+    fixes=$(awk '/^  fix   / { s=substr($0,9); gsub(/\\/,"\\\\\\\\",s); gsub(/"/,"\\\"",s);
+              printf "%s%s", (c++ ? "\\n" : ""), s }' <<<"$jl")
+    fails=$(grep -c '^  FAIL' <<<"$jl")
+    perm=no
+    grep -q 'administrator password\|no password given\|no terminal, no passwordless sudo' <<<"$jl" && perm=yes
+    json "{\"running\":\"$running\",\"exit\":\"$([[ -r $JOBEXIT ]] && head -1 "$JOBEXIT" || echo -)\",\"stages\":[${stages}],\"fails\":${fails:-0},\"perm\":\"$perm\",\"fixes\":\"${fixes}\",\"out\":\"$(jesc "$(tail -n 200 "$JOBLOG" 2>/dev/null)")\"}"
     ;;
 
   shutdown)

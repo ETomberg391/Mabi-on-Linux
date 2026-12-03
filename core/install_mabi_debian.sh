@@ -46,10 +46,17 @@ RUN_AT_END=1
 CHECK_ONLY=0
 CLIENT_DIR=''
 
-say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+# The report's line protocol, read by both interfaces: say() opens a stage with "== N/6 name", then
+# every finding is one line with a fixed eight-character prefix -- "  ok    ", "  FAIL  ", "  ..    "
+# (a note that is a state, not a fault) and "  fix   " naming the exact command that clears a failure.
+# ui/cgi-bin/mabi-api.sh parses those lines into the launcher window's health-check and install
+# windows, so the page and the terminal show the same report. Colour is only used on a terminal: a log
+# file or a window reading these lines gets clean text.
+say()  { if [ -t 1 ]; then printf '\n\033[1m== %s\033[0m\n' "$*"; else printf '\n== %s\n' "$*"; fi; }
 ok()   { printf '  ok    %s\n' "$*"; }
 bad()  { printf '  FAIL  %s\n' "$*"; }
 note() { printf '  ..    %s\n' "$*"; }
+fix()  { printf '  fix   %s\n' "$*"; }
 die()  { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 
 ask() { # ask <prompt> <default> - the question and the echoed answer go to **stderr**, stdout
@@ -187,10 +194,47 @@ case " ${ID:-} ${ID_LIKE:-} " in
   *) die "${PRETTY_NAME:-unknown distro} is not Debian-family; this script only handles apt systems" ;;
 esac
 command -v apt-get >/dev/null || die "apt-get not found"
-if [ -t 0 ] || sudo -n true 2>/dev/null; then SUDO=sudo; else
-  SUDO=''
-  note "no interactive terminal and no passwordless sudo: anything missing must be installed by hand"
+# Three ways to get the administrator password, in this order. Everything privileged goes through
+# as_root, so this is the one place that decides how.
+#   terminal            started from a terminal: sudo prompts there, as always
+#   passwordless sudo   the box allows it (CI, some setups): nothing to ask
+#   a password window   the desktop case - how the launcher and the AppImage start this script, with no
+#                       terminal anywhere. zenity asks for the sudo password; it is held in memory for
+#                       the run and handed to `sudo -S` over a pipe, never written to a file, and every
+#                       privileged call stays explicit so the prefix keeps belonging to the user. The
+#                       window needs a display, which is why the launcher hands DISPLAY, WAYLAND_DISPLAY,
+#                       XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS to the CGI that runs this job.
+# With none of the three, the installer prints the apt-get line to run by hand and stops.
+SUDO_MODE='' SUDO_PW=''
+if [ -t 0 ] || sudo -n true 2>/dev/null; then SUDO_MODE=sudo
+elif command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then SUDO_MODE=password
+else
+  note "no terminal, no passwordless sudo and no display for a password window: anything missing must be installed by hand"
 fi
+trap 'SUDO_PW=' EXIT          # the password is gone from the process environment as soon as we exit
+ask_password() {              # asked lazily: only when something is actually missing
+  local try
+  for try in 1 2; do
+    note "a password window is open on your desktop - the installer waits for it"
+    SUDO_PW=$(zenity --title 'Mabinogi installer - administrator password' \
+                     --text 'Packages have to be installed for Mabinogi to run.
+Enter your password for sudo.' --password 2>/dev/null)
+    [[ -n $SUDO_PW ]] || { note "no password given: install by hand with sudo apt-get install -y …"; return 1; }
+    # checked once here, so a typo costs one window and not one failure per package
+    if printf '%s\n' "$SUDO_PW" | sudo -k -S -p '' true 2>/dev/null; then return 0; fi
+    SUDO_PW=''; note "that password was not accepted"
+  done
+  note "no working password: install by hand with sudo apt-get install -y …"
+  return 1
+}
+as_root() {                   # as_root <command...>
+  case $SUDO_MODE in
+    sudo)     sudo "$@" ;;
+    password) [[ -n $SUDO_PW ]] || ask_password || return 1
+              printf '%s\n' "$SUDO_PW" | sudo -S -p '' "$@" ;;
+    *)        return 1 ;;
+  esac
+}
 # The NVIDIA PRIME pins below only make sense on an Intel/AMD + NVIDIA box; on anything else
 # they are harmless but pointless, so say which case this is.
 GPU_VMS=$(lspci -D 2>/dev/null | grep -cE 'VGA|3D controller')
@@ -212,22 +256,25 @@ done
 if [ ${#MISSING[@]} -eq 0 ]; then
   ok "curl, ca-certificates, tar, xz-utils, zstd, cabextract, libvulkan1, mesa-vulkan-drivers, vulkan-tools"
 else
-  if [ "$CHECK_ONLY" = 1 ]; then bad "missing: ${MISSING[*]}"; PROBLEMS=$((PROBLEMS+1));
-  elif [ -z "$SUDO" ]; then
-    printf '  run this yourself, then re-run the installer:\n    sudo apt-get install -y --no-install-recommends %s\n' "${MISSING[*]}"
+  if [ "$CHECK_ONLY" = 1 ]; then bad "missing: ${MISSING[*]}"; fix "sudo apt-get install -y --no-install-recommends ${MISSING[*]}"; PROBLEMS=$((PROBLEMS+1));
+  elif [ -z "$SUDO_MODE" ]; then
+    note "run this yourself, then re-run the installer:"
+    fix "sudo apt-get install -y --no-install-recommends ${MISSING[*]}"
     die "missing host packages"
   else
     note "installing: ${MISSING[*]}"
-    $SUDO apt-get update -qq || die "apt-get update failed"
-    $SUDO apt-get install -y --no-install-recommends "${MISSING[@]}" || die "package install failed"
+    as_root apt-get update -qq || die "apt-get update failed"
+    as_root apt-get install -y --no-install-recommends "${MISSING[@]}" || die "package install failed"
   fi
 fi
 
 # The launcher's own window (mabi-webview) opens WebKitGTK at run time. The interface still works
 # through WebKit's MiniBrowser or the user's browser when it is absent, so this is a note and never a
 # failure - the game does not care what draws the launcher.
-ldconfig -p 2>/dev/null | grep -q 'libwebkit2gtk-4\.[01]\.so' ||
-  note "no WebKitGTK: the launcher will open in a browser window instead of its own (sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0)"
+if ! ldconfig -p 2>/dev/null | grep -q 'libwebkit2gtk-4\.[01]\.so'; then
+  note "no WebKitGTK: the launcher will open in a browser window instead of its own"
+  fix "sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0"
+fi
 # 32-bit matters here: NexonLauncherSetup.exe, nexon_launcher.exe, nexon_client.exe and
 # Mabinogi.exe are all PE32 (only the newer Client.exe is PE32+). The build ships i386 unix-side
 # host libraries (files/lib/wine/i386-unix/*.so) and they link the system i386 libc
@@ -235,11 +282,11 @@ ldconfig -p 2>/dev/null | grep -q 'libwebkit2gtk-4\.[01]\.so' ||
 # not optional. The rest only matter if a 32-bit guest actually loads them: this box plays with
 # no libopenal1:i386 at all, so those are notes rather than failures.
 if ! dpkg --print-foreign-architectures | grep -qx i386; then
-  if [ "$CHECK_ONLY" = 1 ]; then bad "i386 multiarch not enabled"; PROBLEMS=$((PROBLEMS+1));
+  if [ "$CHECK_ONLY" = 1 ]; then bad "i386 multiarch not enabled"; fix "sudo dpkg --add-architecture i386 && sudo apt-get update"; PROBLEMS=$((PROBLEMS+1));
   else
     note "enabling i386 multiarch (the launcher and Mabinogi.exe are 32-bit)"
-    [ -n "$SUDO" ] || die "need sudo to add the i386 architecture"
-    $SUDO dpkg --add-architecture i386 && $SUDO apt-get update -qq
+    [ -n "$SUDO_MODE" ] || { fix "sudo dpkg --add-architecture i386 && sudo apt-get update"; die "need the administrator password to add the i386 architecture"; }
+    as_root dpkg --add-architecture i386 && as_root apt-get update -qq
   fi
 fi
 CORE32=(libc6:i386 libx11-6:i386)
@@ -248,26 +295,27 @@ EXTRA32=(libgl1:i386 libvulkan1:i386 mesa-vulkan-drivers:i386 libasound2t64:i386
          libopenal1:i386 libncurses6:i386)
 for p in "${CORE32[@]}"; do
   dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' && continue
-  if [ "$CHECK_ONLY" = 1 ]; then bad "missing $p (the build's i386 host libraries need it)"; PROBLEMS=$((PROBLEMS+1)); continue; fi
-  [ -n "$SUDO" ] || { bad "need sudo for $p"; continue; }
-  $SUDO apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
+  if [ "$CHECK_ONLY" = 1 ]; then bad "missing $p (the build's i386 host libraries need it)"; fix "sudo apt-get install -y --no-install-recommends $p"; PROBLEMS=$((PROBLEMS+1)); continue; fi
+  [ -n "$SUDO_MODE" ] || { bad "no way to get the administrator password for $p"; fix "sudo apt-get install -y --no-install-recommends $p"; continue; }
+  as_root apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
     die "could not install $p - the wine build's 32-bit side cannot work without it"
   ok "$p"
 done
 for p in "${EXTRA32[@]}"; do
   dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' && continue
   if [ "$CHECK_ONLY" = 1 ]; then note "$p absent (only needed if a 32-bit guest loads it)"; continue; fi
-  [ -n "$SUDO" ] && $SUDO apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
-    note "$p not installed (package name differs on this release, or no sudo) - continuing"
+  as_root apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
+    note "$p not installed (package name differs on this release, or no administrator password) - continuing"
 done
 # Ubuntu's nvidia-driver-* meta does not pull the 32-bit multilib set (Pop!_OS's does), so an
 # NVIDIA box can have a working 64-bit driver and nothing for a 32-bit process.
 NV64=$(dpkg -l 'libnvidia-gl-*' 2>/dev/null | awk '/^ii/{split($2,a,":"); if (a[2]!="i386") {print a[1]; exit}}')
 if [ -n "$NV64" ] && [ ! -e /usr/lib/i386-linux-gnu/libGLX_nvidia.so.0 ]; then
-  if [ -n "$SUDO" ] && $SUDO apt-get install -y --no-install-recommends "$NV64:i386" >/dev/null 2>&1; then
+  if [ -n "$SUDO_MODE" ] && as_root apt-get install -y --no-install-recommends "$NV64:i386" >/dev/null 2>&1; then
     ok "32-bit NVIDIA multilib installed: $NV64:i386"
   else
-    note "NVIDIA driver looks 64-bit only: sudo apt-get install -y $NV64:i386"
+    note "NVIDIA driver looks 64-bit only"
+    fix "sudo apt-get install -y $NV64:i386"
   fi
 fi
 [ -e /dev/ntsync ] && ok "/dev/ntsync present (Wine uses it directly)" ||
@@ -471,13 +519,14 @@ if [ "$CHECK_ONLY" = 1 ]; then
     ok "client folder: $client ($(du -sh "$client" 2>/dev/null | cut -f1))"
   else
     client=${CLIENT_DIR:-$INSTALL}
-    if [ ! -f "$BIN_DIR/nexon_client/nexon_client.exe" ]; then
-      # A prefix whose launcher has never run legitimately has no client: nexon_launcher.exe fetches
-      # it after login. That is a state, not a fault, so it must not fail the health check.
-      note "no client yet at $client -- log in and click Install; the launcher writes to $(winpath "$client")"
-    else
-      bad "no client at $client (and nothing under $(winpath "$INSTALL"))"
+    # A missing client is a state, not a fault: the ~16 GB download is the Nexon launcher's job
+    # (after login), never this installer's. It is only a failure when the user named a client
+    # folder that exists but holds no client -- that contradiction can be acted on.
+    if [ -n "$CLIENT_DIR" ] && [ -d "$CLIENT_DIR" ]; then
+      bad "no client in the folder you chose: $CLIENT_DIR (expected appdata/Client.exe inside it)"
       PROBLEMS=$((PROBLEMS+1))
+    else
+      note "no client yet at $client -- start the launcher, log in and press Install there; it writes to $(winpath "$client")"
     fi
   fi
 elif [ -n "$CLIENT_DIR" ]; then

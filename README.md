@@ -67,6 +67,13 @@ creates lives in `~/Games/mabinogi`, so replacing the AppImage never touches an 
 | the game | the installer's own list — `curl xz-utils zstd cabextract libvulkan1 mesa-vulkan-drivers vulkan-tools`, i386 multiarch with `libc6:i386`/`libx11-6:i386`, NVIDIA 32-bit multilib on hybrid boxes, optional `/dev/ntsync` | `cli deps`, or *Check everything*, names exactly what is missing |
 | building the AppImage | `curl`, `squashfs-tools`; `gcc` optional | `appimagetool` is fetched into `build/tools/`; without `gcc` the committed `mabi-webview` is used as-is |
 
+Where a package is missing the installer needs the administrator password: in a terminal that is the normal
+`sudo` prompt, and when it was started from the window or the AppImage — where there is no terminal at all —
+a **password window opens on your desktop**. It is asked only when something is actually missing, validated
+once, kept in memory and piped to `sudo -S`, and cleared when the installer exits. Only `apt-get`/`dpkg`
+calls are ever elevated, so the prefix and every game file stay yours. If neither a terminal nor a window is
+possible, the installer prints the exact `sudo apt-get install …` line and stops rather than guessing.
+
 ## The launcher
 
 ```bash
@@ -82,9 +89,9 @@ class `mabi-webview` sets, so the window and its taskbar icon belong to one entr
 
 | action | what it runs | the page |
 |---|---|---|
-| `deps` | `core/install_mabi_debian.sh --check --dir $GAMEDIR` | Check everything |
-| `install` | the installer with `--no-run`, output mirrored to `/tmp/mabi-install.log` | Install |
-| `stats` | `core/start_mabi.sh status` | Stats tab |
+| `deps` | `core/install_mabi_debian.sh --check --dir $GAMEDIR` | *Check everything* → its own report window |
+| `install` | the installer with `--no-run`, output mirrored to `$GAMEDIR/logs/web/install.log` | *Install / repair* → its own progress window |
+| `stats` | `core/start_mabi.sh status` | the Home cards and the strip under them |
 | `run` / `stop` | `core/start_mabi.sh play` / `stop` | Run the game / Stop |
 | `log` | last 150 lines of `$GAMEDIR/logs/session.log` | Session log tab |
 | `cap N` / `hud on\|graph\|full\|off` | rewrite the one `DXVK_CONFIG` line in `$GAMEDIR/mabi.env` | Settings tab |
@@ -123,6 +130,17 @@ nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi
 - **Long jobs.** `install` starts the installer detached, writes its pid to `$GAMEDIR/logs/web/jobpid` and its
   output to `…/web/install.log`; the page polls `job` and streams the log, so the window stays responsive
   through a 20-minute install and the exit status lands in `jobexit`.
+- **Two windows of their own.** *Check everything* and *Install / repair* do not write into the page; each opens
+  its own modal. The report window answers with a verdict (nothing missing / N notes / N problems), the findings
+  grouped by the installer's six stages, and, when something has to be done by hand, the exact command behind a
+  copy button. The install window follows the job: six stage pills, the live log, and on either end a verdict that
+  says what happened — exit code and the stage that failed, or what to do next. *Hide while it runs* leaves the job
+  running and turns the Home button into *Show install progress*, which re-attaches to it; closing the window never
+  stops the install.
+
+  Neither window keeps its own idea of what is wrong: `check` returns the installer's report lines already parsed
+  (`problems`, `notes`, `rows`, `fix`) and `job` returns `running`, `exit`, `stages`, `fails`, `perm`, `fixes` —
+  both derived from the same text `cli deps` and the install print, so the page cannot disagree with the terminal.
 - **The environment handoff.** busybox httpd hands a CGI a bare environment — no `DISPLAY`, no Wayland socket,
   no session bus. Before serving, the launcher writes the desktop-session keys it has to
   `$GAMEDIR/logs/web/env`, and the CGI reads them back **by name** (the file is data, never sourced). Without
@@ -137,7 +155,6 @@ nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi
 | `$GAMEDIR/logs/web/httpd.pid`, `httpd.log` | the server's pid and its own complaints |
 | `$GAMEDIR/logs/web/jobpid`, `jobexit`, `install.log` | the running install job |
 | `$GAMEDIR/logs/session.log` | the game session, written by `core/start_mabi.sh` |
-| `/tmp/mabi-install.log` | what the installer printed, for the page's Install tab |
 | `$GAMEDIR/mabi.env` | the toggles: one `DXVK_CONFIG` line (frame cap, HUD) |
 
 ## Environment overrides

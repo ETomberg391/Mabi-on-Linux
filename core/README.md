@@ -22,17 +22,32 @@ Measured on Pop!_OS 24.04, Intel/AMD iGPU + RTX 2070 Max-Q (hybrid, laptop panel
 | `--launcher-setup FILE` | use a local `NexonLauncherSetup.exe` instead of fetching it |
 | `--skip-launcher` | build the prefix only; install the launcher by hand |
 | `--client DIR` | where the ~16 GB client lives; asked interactively if not given |
-| `--check` | report what is missing, change nothing, exit non-zero |
+| `--check` | report what is missing, change nothing, exit non-zero; every finding carries the machine-readable prefix the launcher window parses |
 | `--no-run` | set everything up but do not launch at the end |
 
 ## What the installer does
 
-1. **platform** — Debian-family check, normal user, sudo probe, hybrid-GPU detection.
-2. **host packages** — `curl xz zstd cabextract libvulkan1 mesa-vulkan-drivers vulkan-tools`, then i386 multiarch with `libc6:i386`/`libx11-6:i386` as hard requirements and a list of optional 32-bit libraries as notes, the NVIDIA 32-bit multilib when the driver looks 64-bit only, `/dev/ntsync` and a `vulkaninfo` device check.
+1. **platform** — Debian-family check, normal user, how the administrator password will be obtained (terminal `sudo`, passwordless `sudo`, or a zenity password window when the launcher/AppImage started this with no terminal), hybrid-GPU detection. The window is opened lazily — only when something is actually missing — and the password is checked once there, so a typo costs one window rather than one failure per package; it is held in memory, piped to `sudo -S` for each privileged call, and cleared by an EXIT trap. Nothing in the install runs as root: only `apt-get`, `dpkg --add-architecture` and friends are elevated, so the prefix keeps belonging to you.
+2. **host packages** — `curl xz zstd cabextract libvulkan1 mesa-vulkan-drivers vulkan-tools`, then i386 multiarch with `libc6:i386`/`libx11-6:i386` as hard requirements and a list of optional 32-bit libraries as notes, the NVIDIA 32-bit multilib when the driver looks 64-bit only, `/dev/ntsync` and a `vulkaninfo` device check. Anything it cannot install itself prints a `fix` line with the exact `apt-get` command.
 3. **runner** — `dwproton` release tarball from the dawn-winery mirror plus its upstream `.sha512sum` asset (verified when reachable).
 4. **prefix** — bootstrapped by the build's own wine, then the DXVK / vkd3d-proton / dxvk-nvapi / ICU dlls are placed in `system32` and pinned `native` through `WINEDLLOVERRIDES` on every wine call. Then the runtime verbs the verified prefix needed: `vcrun2010 vcrun2012 vcrun2013 vcrun2015 d3dcompiler_43 d3dx9` (the runner's own `/bin/sh` winetricks at `protonfixes/winetricks`, not apt's — apt's `winetricks` would drag a second wine onto the box). It runs with winetricks' `-q`, which is what makes the redistributor bundles expand their `/q`: without it `vcrun*` opens eight installer windows on your desktop and waits for clicks. A verb already listed in `pfx/winetricks.log` is skipped, so re-running costs nothing.
 5. **launcher** — `NexonLauncherSetup.exe` from Nexon's own CDN (`download.nxfs.nexon.com`, NSIS self-extractor, 7.9 MB), installed silently with `/S`; that also registers the NGS anti-cheat service. NSIS lays down only the **bootstrap** — `nexon_launcher.exe`, `Uninstall.exe`, `logo.ico`, the legal notice: 4 files, 11 MB, measured. Its `bin/` (the launcher's own runtime and `nexon_client`, 308 files / 267 MB) is downloaded by `nexon_launcher.exe` on its **first run**, so the installer waits for the file count to stop moving (the copy outlives `setup.exe`) and then calls the bootstrap installed — waiting for `bin/` here would wait forever, and a `wineserver -k` fired mid-copy is what used to leave a 4-file husk that looked like a finished install.
 6. **config** — writes `mabi.env` defaults, then settles the client folder (see *Client* below).
+
+### The report lines
+
+Both interfaces read the same text. `say` opens a stage (`== N/6 name`), and each finding is one line
+with a fixed eight-character prefix: `  ok    `, `  FAIL  ` (a fault, counted in the exit code),
+`  ..    ` (a state that is not a fault — no client downloaded yet, an optional 32-bit library that
+this game never loads) and `  fix   `, the exact command that clears the failure above it. Colour is
+only emitted on a terminal, so the launcher window and `install.log` get the same report without
+escape codes. `ui/cgi-bin/mabi-api.sh` turns those lines into the health-check window's rows and the
+install window's stage list, and hands `  fix   ` lines to the copy button — which is why a failure
+that the window cannot fix itself (no terminal, no way to ask for the password) still ends with
+something you can paste into a terminal.
+
+A missing game client is a `..` note, never a `FAIL`: fetching ~16 GB is the Nexon launcher's job after
+login. It is only a fault when `--client DIR` named a folder that exists and holds no client.
 
 ## Running
 
@@ -96,7 +111,7 @@ The launcher verifies and patches the client on `Play`, so a partially downloade
   GLCache/             DXVK state cache (DXVK_STATE_CACHE_PATH)
   cache/               downloaded NexonLauncherSetup.exe
 ~/Games/runners/dwproton-11.0-17-x86_64/    the wine build
-/tmp/mabi-install.log  the last install run
+$GAMEDIR/logs/web/install.log   the last install run, which the install window reads
 ```
 
 ## Diagnostics

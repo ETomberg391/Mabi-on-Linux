@@ -62,7 +62,7 @@
   pre{margin:12px 0 0;padding:14px;border-radius:11px;background:var(--well);border:1px solid var(--line);
       color:#B7C2CE;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap}
   pre.log{max-height:52vh;overflow:auto}
-  .ok-line{color:#9CD46A}.bad-line{color:#E2776B}.dim-line{color:#8A919B}
+  .ok-line{color:#9CD46A}.bad-line{color:#E2776B}.dim-line{color:#8A919B}.fix-line{color:#C6D0DA}
   .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}
   label{font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:6px}
   input[type=number],select{font:inherit;background:var(--panel2);color:var(--fg);border:1px solid var(--line2);
@@ -71,6 +71,47 @@
   .bar i{display:block;height:100%;width:35%;border-radius:999px;background:linear-gradient(90deg,transparent,var(--accent),transparent);
          animation:slide 1.6s linear infinite}
   @keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(320%)}}
+  dialog{position:fixed;inset:0;margin:auto;width:min(780px,94vw);max-height:88vh;padding:0;display:none;
+         flex-direction:column;background:var(--bg);color:var(--fg);border:1px solid var(--line3);
+         border-radius:16px;box-shadow:0 30px 90px -18px #000e}
+  dialog[open]{display:flex}
+  dialog::backdrop{background:rgba(8,10,12,.68)}
+  .dlg-h{display:flex;align-items:center;gap:12px;padding:16px 20px;border-bottom:1px solid var(--line)}
+  .dlg-h h2{margin:0;font-size:18px;letter-spacing:-.2px}
+  .dlg-h button{margin-left:auto}
+  .dlg-b{padding:18px 20px;overflow:auto;flex:1 1 auto}
+  .dlg-f{display:flex;gap:10px;justify-content:flex-end;padding:14px 20px;border-top:1px solid var(--line)}
+  .verdict{display:flex;gap:14px;align-items:flex-start;padding:14px 16px;margin:0 0 16px;
+           border:1px solid var(--line2);border-radius:12px}
+  .verdict.none{display:none}
+  .verdict .vic{flex:none}
+  .verdict b{display:block;font-size:16px;margin-bottom:3px}
+  .verdict p{margin:0;color:var(--muted);font-size:13.5px}
+  .vic svg{width:30px;height:30px;display:block}
+  .verdict.ok{border-color:rgba(124,194,66,.45);background:rgba(124,194,66,.08)}   .verdict.ok .vic{color:var(--ok)}
+  .verdict.note{border-color:rgba(243,194,79,.4);background:rgba(243,194,79,.06)}  .verdict.note .vic{color:var(--warn)}
+  .verdict.bad{border-color:rgba(226,119,107,.5);background:rgba(226,119,107,.08)} .verdict.bad .vic{color:var(--err)}
+  .verdict.run{border-color:rgba(127,162,245,.4);background:rgba(127,162,245,.07)} .verdict.run .vic{color:var(--accent)}
+  .spin{animation:spin 1.1s linear infinite;transform-origin:50% 50%}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .stagepills{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 12px}
+  .st{display:inline-flex;align-items:center;font:12.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
+      color:var(--faint);border:1px solid var(--line);border-radius:999px;padding:8px 11px;background:var(--panel)}
+  .st.done{color:var(--ok);border-color:rgba(124,194,66,.4)}
+  .st.cur{color:var(--fg);border-color:var(--accent);background:rgba(127,162,245,.12)}
+  .st.bad{color:var(--err);border-color:rgba(226,119,107,.5);background:rgba(226,119,107,.1)}
+  .grp{margin:0 0 16px}
+  .grp h4{margin:0 0 5px;font-size:11.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+  .r{display:flex;gap:11px;align-items:flex-start;padding:8px 10px;border-radius:9px;font-size:14px;line-height:1.45}
+  .r+.r{margin-top:3px}
+  .r svg{width:18px;height:18px;flex:none;margin-top:1px}
+  .r.ok svg{color:var(--ok)}
+  .r.note svg{color:var(--warn)}
+  .r.bad svg{color:var(--err)}
+  .r.bad{background:rgba(226,119,107,.09);border:1px solid rgba(226,119,107,.26)}
+  .r.note{background:rgba(243,194,79,.05)}
+  pre.fix{border:1px dashed var(--line3);background:#0B0D10;color:#DCE3EA;user-select:all}
+  pre.instlog{max-height:38vh}
   #toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line2);
          padding:12px 18px;border-radius:11px;box-shadow:0 12px 40px -12px #000a;opacity:0;transition:opacity .2s;pointer-events:none}
   #toast.on{opacity:1}
@@ -84,7 +125,7 @@
   </div>
   <nav id=tabs>
     <button data-tab=home class=on>Home</button>
-    <button data-tab=files>Files</button>
+    <button data-tab=files>Health</button>
     <button data-tab=settings>Settings</button>
     <button data-tab=log>Session log</button>
   </nav>
@@ -101,7 +142,7 @@
       <p id=heroText>Reading the prefix, the runner and the Nexon launcher.</p>
       <div class=actions>
         <button class=primary id=primary disabled>…</button>
-        <button class=ghost id=secondary>Check everything</button>
+        <button class=ghost id=secondary data-act=check>Check everything</button>
         <button class="ghost danger" id=stop hidden>Stop the game</button>
       </div>
       <p class=note id=heroNote></p>
@@ -115,19 +156,15 @@
     </div>
 
     <div class=strip id=strip></div>
-
-    <div class=card id=jobCard hidden>
-      <h3>Install / repair</h3>
-      <div class=bar><i></i></div>
-      <pre id=jobLog></pre>
-    </div>
   </section>
 
   <section class=tab id=tab-files>
     <div class=card>
       <h3>Health check — nothing is changed by it</h3>
       <div class=row><button id=checkBtn>Run the check</button><span class=pill id=checkPill><i></i>not run yet</span></div>
-      <pre id=checkOut>Press “Run the check”: it looks at host packages (i386 libraries, Vulkan, ntsync), the wine build, the prefix, the runtime verbs, the launcher and the client folder.</pre>
+      <p class=note>The report opens in a window: what was checked, what is missing, and the exact command that would fix it. Nothing is changed by the check.</p>
+      <div class=row><button id=installBtn>Install / repair</button><span class=pill id=installPill><i></i>not running</span></div>
+      <p class=note>Builds the prefix, the wine build, the runtime libraries and the Nexon launcher again — safe to press when something looks wrong. It never downloads the game client and never touches a running game.</p>
     </div>
   </section>
 
@@ -155,25 +192,101 @@
 
 <div id=toast></div>
 
+<dialog id=dlg aria-modal=true>
+  <div class=dlg-h><h2 id=dlgTitle></h2><button class=ghost id=dlgX>Close</button></div>
+  <div class=dlg-b>
+    <div class="verdict none" id=dlgVerdict><span class=vic id=dlgVic></span><div><b id=dlgHead></b><p id=dlgSub></p></div></div>
+    <div id=dlgBody></div>
+  </div>
+  <div class=dlg-f id=dlgFoot></div>
+</dialog>
+
 <script>
 const API='/cgi-bin/mabi-api.sh/';
 const $=s=>document.querySelector(s);
-let st={}, jobTimer=null, logTimer=null, tab='home';
+let st={}, logTimer=null, tab='home';
 
 const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const toast=(m)=>{const t=$('#toast');t.textContent=m;t.classList.add('on');setTimeout(()=>t.classList.remove('on'),2600)};
 
 async function api(action,arg){
   const r=await fetch(API+action+(arg??''),{cache:'no-store',credentials:'same-origin'});
-  return r.json();
+  const t=await r.text();
+  try{ return JSON.parse(t); }
+  catch(e){ return {ok:false,error:'the launcher interface did not answer as expected (HTTP '+r.status+')',out:t.slice(0,600)}; }
 }
 function paintpre(el,text){
+  // the installer's own line prefixes decide the colour, word matching is only a fallback for logs
+  // that are not the installer's: a note saying "nothing is missing" is not an error line.
   el.innerHTML=text.split('\n').map(l=>{
-    const c=/\bFAIL\b|error|cannot|missing/i.test(l)?'bad-line':/^\s*\.\./.test(l)?'dim-line':/\bok\b/.test(l)?'ok-line':'';
+    const c=/^  FAIL  /.test(l)?'bad-line':/^  fix   /.test(l)?'fix-line':/^  \.\.    /.test(l)?'dim-line':
+          /^  ok    /.test(l)?'ok-line':/^== /.test(l)?'dim-line':/\bFAIL\b|^ERROR:/i.test(l)?'bad-line':'';
     return c?`<span class=${c}>${esc(l)}</span>`:esc(l);
   }).join('\n');
 }
 function pill(el,cls,text){el.className='pill '+cls;el.innerHTML=`<i></i>${esc(text)}`}
+
+// ------------------------------------------------------------------ modal windows
+// Both long flows -- the health check and the install -- open a window of their own: a verdict with an
+// icon up top, the report or the live log under it, and the actions that flow needs. Either one dumped
+// into a <pre> at the bottom of the page leaves the user reading a log to find out whether it went well.
+const dlg=$('#dlg');
+const ICON={
+  ok:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.2 12.4l2.7 2.7 5.1-5.5"/></svg>',
+  note:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.4 20.4 19H3.6z"/><path d="M12 10v4.2"/><path d="M12 16.9h.01"/></svg>',
+  bad:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.3 9.3l5.4 5.4M14.7 9.3l-5.4 5.4"/></svg>',
+  run:'<svg class=spin viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9" opacity=".22"/><path d="M21 12a9 9 0 0 0-9-9"/></svg>',
+};
+function dlgVerdict(kind,head,sub){
+  $('#dlgVerdict').className='verdict '+(kind||'none');
+  $('#dlgVic').innerHTML=ICON[kind]||''; $('#dlgHead').textContent=head||''; $('#dlgSub').textContent=sub||'';
+}
+function dlgOpen(title){
+  $('#dlgTitle').textContent=title; $('#dlgBody').innerHTML=''; $('#dlgFoot').innerHTML='';
+  dlgVerdict('','',''); dlg.showModal();
+}
+function dlgFoot(btns){
+  $('#dlgFoot').innerHTML=btns.map(b=>`<button class="${b.c||'ghost'}" data-f="${b.id}">${esc(b.t)}</button>`).join('');
+  btns.forEach(b=>{ const e=$(`[data-f="${b.id}"]`); if(e) e.onclick=b.fn; });
+}
+$('#dlgX').onclick=()=>dlg.close();
+function copyText(t){
+  const fallback=()=>{
+    const ta=document.createElement('textarea'); ta.value=t; document.body.appendChild(ta); ta.select();
+    let done=false; try{ done=document.execCommand('copy'); }catch(e){} ta.remove();
+    toast(done?'copied':'select the text and copy it by hand');
+  };
+  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(()=>toast('copied'),fallback);
+  else fallback();
+}
+async function doCheck(){
+  dlgOpen('Everything the launcher checks');
+  dlgVerdict('run','Checking this machine…','host packages · wine build · prefix · runtime libraries · launcher · client folder — nothing is changed');
+  pill($('#checkPill'),'','running…');
+  const r=await api('check');
+  if(!r||!Array.isArray(r.rows)||!r.rows.length){
+    dlgVerdict('bad','The check did not answer',(r&&(r.error||r.out))||'the launcher interface is not replying');
+    dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'a',t:'Check again',c:'primary',fn:doCheck}]);
+    pill($('#checkPill'),'err','no answer'); return;
+  }
+  const groups=[];
+  r.rows.forEach(x=>{ const g=groups[groups.length-1]; if(g&&g.stage===x.stage) g.rows.push(x); else groups.push({stage:x.stage,rows:[x]}); });
+  let h=groups.map(g=>`<div class=grp><h4>${esc(g.stage||'setup')}</h4>`+
+    g.rows.map(x=>`<div class="r ${x.s}">${ICON[x.s]||''}<span>${esc(x.t)}</span></div>`).join('')+`</div>`).join('');
+  if(r.fix) h+=`<div class=grp><h4>Copy this into a terminal</h4><pre class=fix>${esc(r.fix)}</pre>`+
+               `<div class=row><button data-f="copy">Copy command</button></div></div>`;
+  $('#dlgBody').innerHTML=h;
+  const cp=$('[data-f="copy"]'); if(cp) cp.onclick=()=>copyText(r.fix);
+  const bad=r.problems||0, notes=r.notes||0;
+  dlgVerdict(bad?'bad':(notes?'note':'ok'),
+    bad?`${bad} problem${bad>1?'s':''}`:(notes?`Nothing missing, ${notes} note${notes>1?'s':''}`:'Everything the game needs is here'),
+    bad?'Run the command above, or press Install in the launcher window, which asks for the password in a window of its own. Then check again.'
+       :'The game client itself is downloaded by the Nexon launcher after you log in, never by this launcher.');
+  dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},
+           ...(bad?[{id:'i',t:'Install / repair',c:'primary',fn:doInstall}]:[]),
+           {id:'a',t:'Check again',c:bad?'':'primary',fn:doCheck}]);
+  pill($('#checkPill'),bad?'err':(notes?'warn':'ok'),bad?`${bad} problem${bad>1?'s':''}`:(notes?`${notes} notes`:'nothing missing'));
+}
 
 function renderState(){
   const s=st;
@@ -225,51 +338,114 @@ function renderState(){
   }
   $('#heroNote').textContent=s.state==='missing'?'':
     'Install never touches a running game, and it never downloads the game client.';
+  if(s.job==='yes'){
+    $('#secondary').textContent='Show install progress'; $('#secondary').dataset.act='jobwin';
+    pill($('#installPill'),'warn','running');
+  }else pill($('#installPill'),'','idle');
   if(s.cap) $('#cap').value=s.cap;
   if(s.hud) $('#hud').value=s.hud;
 }
 
 async function state(){ try{ st=await api('state'); renderState(); }catch(e){ pill($('#runpill'),'err','launcher not answering'); } }
 
+const STAGE_NAMES=['platform','host packages','wine build','prefix','Nexon Launcher','config'];
+let instTimer=null, silent=0;
+function instPaint(labels,finished,fails){
+  const el=$('#stagePills'); if(!el) return;                     // hidden while it runs: no nodes to paint
+  const have={}; labels.forEach(l=>{ have[String(parseInt(l,10))]=l; });
+  const ns=Object.keys(have); const cur=ns.length?ns[ns.length-1]:null;
+  let h='';
+  for(let n=1;n<=6;n++){
+    const k=String(n); let cls='st';
+    if(finished){ if(have[k]) cls+=(fails&&cur===k)?' bad':' done'; }   // stages the run never reached stay plain
+    else if(cur===k) cls+=' cur'; else if(cur&&n<Number(cur)) cls+=' done';
+    h+=`<span class="${cls}">${esc(have[k]||(k+'/6 '+STAGE_NAMES[n-1]))}</span>`;
+  }
+  el.innerHTML=h;
+}
+function instOpen(){
+  dlgOpen('Install / repair');
+  $('#dlgBody').innerHTML='<div class=stagepills id=stagePills></div><div class=bar><i></i></div>'+
+                          '<pre class="log instlog" id=instLog></pre>';
+  instPaint([],false,0);
+  dlgVerdict('run','Setting up…','the wine build is downloaded and the prefix is built. If system packages are missing, a password window opens on your desktop and the installer waits for it.');
+  dlgFoot([{id:'h',t:'Hide while it runs',fn:()=>dlg.close()}]);
+  clearInterval(instTimer); instTimer=setInterval(instPoll,1500); instPoll();
+}
+async function instPoll(){
+  const j=await api('job');
+  if(!j||j.running===undefined){
+    // the payload came back unparseable: keep watching a few times, then say so instead of
+    // sitting there with a spinner forever (the install itself carries on in the background)
+    if(++silent>3){
+      clearInterval(instTimer); instTimer=null;
+      dlgVerdict('bad','The launcher stopped reporting progress',
+        'the window can no longer read the install job. The install carries on in the background: open the Session log, or run core/install_mabi_debian.sh in a terminal.');
+      dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'w',t:'Keep watching',c:'primary',fn:instOpen}]);
+    }
+    return;
+  }
+  silent=0;
+  const labels=(j.stages||[]).filter(s=>typeof s==='string'), fails=+j.fails||0;
+  const log=$('#instLog');
+  if(log){ paintpre(log,j.out||''); log.scrollTop=log.scrollHeight; }
+  if(j.running==='yes'){ instPaint(labels,false,fails); return; }
+  clearInterval(instTimer); instTimer=null;
+  const code=(j.exit==='-'||j.exit==='')?null:Number(j.exit);
+  instPaint(labels,true,fails);
+  const bar=$('#dlgBody .bar'); if(bar) bar.remove();          // the run is over: stop the moving bar
+  if(code===null&&!labels.length){
+    dlgVerdict('note','No install has run here yet','Nothing is running and there is no install log to read. Press Install to build the environment.');
+    dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'i',t:'Install',c:'primary',fn:doInstall}]);
+    return;
+  }
+  if(code===0){
+    dlgVerdict('ok','Setup finished','Prefix, wine build, runtime libraries and the Nexon launcher are in place. Start the launcher, log in, and it downloads the game client (~16 GB).');
+    dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'r',t:'Run the launcher',c:'primary go',
+      fn:async()=>{ dlg.close(); const r=await api('run'); toast(r.ok?'started':(r.out||'it did not start')); setTimeout(state,1500); }}]);
+  }else{
+    const fixes=(j.fixes||'').trim(), perm=j.perm==='yes';
+    dlgVerdict('bad','Setup stopped',`the installer exited with code ${code===null?'?':code}${fails?` after ${fails} failed step(s)`:''}. The log below shows where.`);
+    if(fixes){
+      $('#dlgBody').insertAdjacentHTML('beforeend',
+        `<div class=grp><h4>${perm?'The installer could not get the administrator password':'Clear it with this command'}</h4><pre class=fix>${esc(fixes)}</pre>`+
+        `<div class=row><button data-f="copy">Copy command</button></div>`+
+        `<p class=note>${perm?'Run that in a terminal and press Install again, or open the launcher inside your desktop session: there it asks for the password in a window of its own.':'Run that in a terminal, then press Install again.'}</p></div>`);
+      const cp=$('[data-f="copy"]'); if(cp) cp.onclick=()=>copyText(fixes);
+    }
+    dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'i',t:'Install again',c:'primary',fn:doInstall}]);
+  }
+  state();
+}
 async function doInstall(){
   const r=await api('install');
-  if(!r.ok){ toast(r.error||'install did not start'); return; }
-  $('#jobCard').hidden=false;
-  clearInterval(jobTimer);
-  jobTimer=setInterval(async()=>{
-    const j=await api('job');
-    paintpre($('#jobLog'),j.out||'');
-    $('#jobLog').scrollTop=$('#jobLog').scrollHeight;
-    if(j.running==='no'){
-      clearInterval(jobTimer);
-      $('.bar i').style.animationPlayState='paused';
-      toast('install finished (exit '+j.exit+')');
-      setTimeout(()=>{$('#jobCard').hidden=false; paintpre($('#jobLog'),j.out||'');},200);
-      state();
-    }
-  },1500);
+  if(!r){ dlgOpen('Install'); dlgVerdict('bad','The launcher interface is not answering',
+        'the page could not reach its own server. Restart the launcher, or run core/install_mabi_debian.sh in a terminal.');
+        dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()}]); return; }
+  if(!r.ok&&r.job!=='yes'){ dlgOpen('Install'); dlgVerdict('bad','The install did not start',r.error||r.out||'unknown reason');
+        dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'i',t:'Try again',c:'primary',fn:doInstall}]); return; }
+  instOpen();               // r.job==='yes' means a job is already running: this window just follows it
 }
 
 async function runAction(act){
+  if(!act) return;                       // the hero button is still deciding what it means
   if(act==='install') return doInstall();
+  if(act==='check') return doCheck();
+  if(act==='jobwin') return instOpen();
   if(act==='logtab') return showTab('log');
   const r=await api(act);
-  paintpre($('#setOut'),r.out); $('#setOut').hidden=false;
-  toast(act==='run'?(r.ok?'started':'did not start'):'stopped');
+  paintpre($('#setOut'),r.out||r.error||''); $('#setOut').hidden=false;
+  toast(act==='run'?(r.ok?'started':(r.error||'did not start')):'stopped');
   if(!r.ok) showTab('log');
   setTimeout(state,1200);
 }
 
 $('#primary').onclick=()=>runAction($('#primary').dataset.act);
-$('#secondary').onclick=()=>runAction('check');
+$('#secondary').onclick=()=>runAction($('#secondary').dataset.act);
 $('#stop').onclick=()=>runAction('stop');
 $('#stopBtn').onclick=()=>runAction('stop');
-$('#checkBtn').onclick=async()=>{
-  pill($('#checkPill'),'','running…');
-  const r=await api('check');
-  paintpre($('#checkOut'),r.out);
-  pill($('#checkPill'),r.ok?'ok':'err',r.ok?'nothing missing':r.out.split('\n').filter(l=>/problem/.test(l)).join(' ')||'problems found');
-};
+$('#checkBtn').onclick=doCheck;
+$('#installBtn').onclick=doInstall;
 $('#saveBtn').onclick=async()=>{
   const a=await api('cap','?n='+encodeURIComponent($('#cap').value));
   const b=await api('hud','?v='+encodeURIComponent($('#hud').value));

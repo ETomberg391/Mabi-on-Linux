@@ -19,3 +19,4 @@ build/tools/
 
 # the AppImage is a release artifact: attach it to a GitHub release, do not commit it
 dist/
+cache/NexonLauncherSetup.exe
