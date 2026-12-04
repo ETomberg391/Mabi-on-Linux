@@ -10,9 +10,9 @@
 #   ./start_mabi.sh winetricks VERB...    winetricks verb in this prefix (vcrun2015, d3dx9, ...)
 #   ./start_mabi.sh probe                 key=value state for the web interface (one per line)
 #
-# No Python anywhere in this project. umu-launcher is a Python program and so is Proton's own
-# `proton` wrapper (#!/usr/bin/env python3), so both are out: the dwproton build's wine is
-# called directly against the prefix, for setup as well as for play. Measured on this prefix:
+# No Python anywhere in this project, at install time or at play time. umu-launcher and Proton's own
+# `proton` wrapper (#!/usr/bin/env python3) are both out: the runner build's wine is called directly
+# against the prefix, and the prefix is seeded from that build's default_pfx by install_mabi_debian.sh.
 # `files/bin/wine cmd /c ver` answers "Microsoft Windows 10.0.22000" in 1.3 s and prints
 # "ntsync: up and running", i.e. Wine takes ntsync from the kernel by itself without Proton's env juggling.
 #
@@ -57,8 +57,8 @@ WINESERVER="$RUNNER/files/bin/wineserver"
 WT="$RUNNER/protonfixes/winetricks"
 EXE="$PREFIX/drive_c/Program Files (x86)/Nexon/Nexon Launcher/nexon_launcher.exe"
 # The set below is exactly what the installs verified working on this box run the launcher with
-# (GE-Proton11-16, prefix created by that build's own proton tool). Three switches are known-bad and
-# must not come back:
+# (GE-Proton11-16, both arch trees pinned to that build's DXVK copies). Three switches are known-bad
+# and must not come back:
 #   --in-process-gpu  kills the Electron coreapp ~10 s in:
 #                       wine: Unhandled exception 0x80000003 ... nexon_client+0x4980099: int3
 #   --disable-gpu     the login page loads (did-finish-load in nexon_runtime_debug.log) and the window
@@ -69,9 +69,11 @@ EXE="$PREFIX/drive_c/Program Files (x86)/Nexon/Nexon Launcher/nexon_launcher.exe
 # render correctly were started with.
 ARGS=(${MABI_ARGS:---no-sandbox --disable-gpu-sandbox --disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling})
 # The launcher UI is now Nexon's Electron coreapp (bin/nexon_client/nexon_client.exe), not the old
-# CEF page. Its GPU child dies on start under this wine ("GPU process exited unexpectedly:
-# exit_code=1", retried three times); --disable-gpu-sandbox is forwarded by the bootstrap to the
-# client and stops that crash loop (measured: 0 GPU crashes with it, 3 without).
+# CEF page. Its GPU child can die on start ("GPU process exited unexpectedly: exit_code=1", retried
+# three times) -- the shape that reproduces is a SysWOW64 left on Wine's builtin i386 d3d9/dxgi, which
+# the pinning below replaces. --disable-gpu-sandbox is forwarded by the bootstrap to the client and is
+# kept because the verified setup carries it: the measurement here that credited it alone with stopping
+# the crash loop was taken on a prefix with that file pair wrong, so it is inherited, not re-verified.
 # --in-process-gpu, the flag the old CEF launcher needed, must stay away: it moves the GPU code into
 # the client process itself, where it dies on an int3 (wine: Unhandled exception 0x80000003 in
 # Chrome_InProcGpuThread) and the launcher window vanishes seconds after "Loading Nexon Launcher".
@@ -237,36 +239,48 @@ cfg_set() { # cfg_set KEY VALUE; VALUE=__unset__ drops the key from the config l
     CFG=$out
 }
 
-link_src() { # link_src <dll> -> the build's own copy, or nothing if this build has none
-    local dll=$1 dir
+# Each arch needs its own copy. nexon_client.exe is PE32: the launcher's GPU process loads d3d9/dxgi from
+# SysWOW64, and Wine uses whatever is there instead of the 64-bit dll in system32. Leaving the seeded
+# symlink to Wine's builtin i386 dll in place is what keeps the login window from ever appearing.
+link_src() { # link_src <dll> <x86_64|i386> -> the build's own copy for that arch, if it ships one
+    local dll=$1 arch=$2 dir
+    case $arch:$dll in i386:nvapi64) dll=nvapi ;; i386:nvofapi64) return 1 ;; esac
     for dir in "$RUNNER/files/lib/wine/dxvk" "$RUNNER/files/lib/wine/vkd3d-proton" "$RUNNER/files/lib/vkd3d" "$RUNNER/files/lib/wine/nvapi" "$RUNNER/files/lib/wine/icu"; do
-        [[ -f $dir/x86_64-windows/$dll.dll ]] && { printf '%s/x86_64-windows/%s.dll' "$dir" "$dll"; return 0; }
+        [[ -f $dir/$arch-windows/$dll.dll ]] && { printf '%s/%s-windows/%s.dll' "$dir" "$arch" "$dll"; return 0; }
     done
     return 1
 }
 d3d_dlls() { # d3d_dlls - the dlls this build can actually supply, prefixed or not
     local dll
-    for dll in $DXVK_DLLS $VKD3D_DLLS $VKD3D_LIBS $EXTRA_DLLS; do link_src "$dll" >/dev/null && printf '%s ' "$dll"; done
+    for dll in $DXVK_DLLS $VKD3D_DLLS $VKD3D_LIBS $EXTRA_DLLS; do link_src "$dll" x86_64 >/dev/null && printf '%s ' "$dll"; done
 }
-dxvk_stale() { # dxvk_stale -> 0 when a prefix d3d dll is missing or not the runner's build
-    local f want
-    for dll in $(d3d_dlls); do
-        f="$PREFIX/drive_c/windows/system32/$dll.dll"
-        [[ -f $f ]] || return 0
-        want=$(md5sum "$(link_src "$dll")" | cut -d' ' -f1)
-        [[ $want == $(md5sum "$f" | cut -d' ' -f1) ]] || return 0
+dxvk_stale() { # dxvk_stale -> 0 when a pinned d3d dll is missing or is not the runner's build copy
+    local pair dll src archdir arch f want
+    for pair in system32:x86_64 syswow64:i386; do
+        archdir=${pair%%:*}; arch=${pair##*:}
+        for dll in $(d3d_dlls); do
+            src=$(link_src "$dll" "$arch") || continue
+            f="$PREFIX/drive_c/windows/$archdir/$dll.dll"
+            [[ -f $f ]] || return 0
+            want=$(md5sum "$src" | cut -d' ' -f1)
+            [[ $want == $(md5sum "$f" | cut -d' ' -f1) ]] || return 0
+        done
     done
     return 1
 }
 link_dxvk() {
-    # Wine >= 9 runs 32-bit apps on the 64-bit host dlls (new WoW64), so system32 alone is what
-    # the 32-bit launcher and Mabinogi.exe use; that is how the verified prefix is laid out
-    # (its SysWOW64 has no d3d9.dll and the 32-bit client still renders on the dGPU).
-    # --remove-destination: a prefix may hold a symlink into the runner here (Lutris/Proton lay
-    # prefixes out that way); plain cp would follow it and rewrite the runner's own file.
-    local dll
-    for dll in $(d3d_dlls); do
-        cp --remove-destination -f "$(link_src "$dll")" "$PREFIX/drive_c/windows/system32/$dll.dll"
+    # Pin both trees: system32 gets the build's x86_64 copies, syswow64 its i386 copies. A runner
+    # upgrade, a launcher update or the seed's own symlinks can leave either side pointing at Wine's
+    # builtins, and 32-bit and 64-bit then disagree about who implements D3D.
+    # --remove-destination: a prefix may hold a symlink into the runner here; plain cp would follow it
+    # and rewrite the runner's own file.
+    local pair dll src archdir arch
+    for pair in system32:x86_64 syswow64:i386; do
+        archdir=${pair%%:*}; arch=${pair##*:}
+        for dll in $(d3d_dlls); do
+            src=$(link_src "$dll" "$arch") || continue
+            cp --remove-destination -f "$src" "$PREFIX/drive_c/windows/$archdir/$dll.dll"
+        done
     done
 }
 
@@ -456,24 +470,14 @@ case $cmd in
         [[ -z $other ]] || echo "other prefix: $other"
         echo "dGPU        : $(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null)"
         if dxvk_stale; then
-            echo "d3d9 in use : NOT the runner's DXVK build -- '$0 play' re-links it before launching"
+            echo "d3d9 in use : NOT the runner's DXVK build in both arch trees -- '$0 play' re-pins system32 and syswow64 before launching"
         else
-            echo "d3d9 in use : DXVK $(stat -c%s "$PREFIX/drive_c/windows/system32/d3d9.dll") bytes, md5-matches the runner's build (pinned native: $DXVK_DLLS)"
+            echo "d3d9 in use : DXVK $(stat -c%s "$PREFIX/drive_c/windows/system32/d3d9.dll") bytes 64-bit / $(stat -c%s "$PREFIX/drive_c/windows/syswow64/d3d9.dll") bytes 32-bit, md5-matches the runner's build (pinned native: $DXVK_DLLS)"
         fi
         if runtime_stale; then
             echo "ucrtbase    : NOT $RUNNER's copy -- '$0 play' re-pins it, the way Proton keeps a prefix"
         else
             echo "ucrtbase    : $RUNNER's copy, md5-matches (re-pinned after any winetricks vcrun*)"
-        fi
-        # Whether the runner build's own proton tool created this prefix is what decides if the launcher
-        # ever paints, so check for what only that tool leaves behind: the creation guard at the prefix root
-        # and its vrclient/openxr trees. A prefix seeded from default_pfx (or bootstrapped by wine) has
-        # neither, installs and updates perfectly, and never shows a window - no --type=gpu-process child,
-        # every launcher window IsUnMapped. Measured twice, and reproduced in the other direction.
-        if [ -e "$PREFIX/creation_sync_guard" ] || [ -e "$PREFIX/drive_c/vrclient/bin/vrclient_x64.dll" ]; then
-            echo "prefix origin: ${RUNNER##*/}'s proton tool (creation guard, vrclient, openxr) -- the origin that renders"
-        else
-            echo "prefix origin: no proton tool (no creation guard, no vrclient/openxr) -- installs and updates, but the launcher windows never map; rebuild it with core/install_mabi_debian.sh"
         fi
         echo "prefix fonts: $(ls "$PREFIX/drive_c/windows/Fonts" 2>/dev/null | wc -l) entries in drive_c/windows/Fonts"
         export_toggles >/dev/null

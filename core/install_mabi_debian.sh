@@ -13,10 +13,10 @@
 #   ./install_mabi_debian.sh --no-run        set everything up but do not launch
 #   ./install_mabi_debian.sh --vc-verbs    apply the VC++/XAudio winetricks verbs (off by default)
 #
-# The prefix is laid down by the wine build's own Proton tool (a Python 3 program): that is the origin
-# whose launcher renders on this box. --no-proton-prefix, or a box with no python3, falls back to seeding
-# the build's files/share/default_pfx and booting that with wine. Either way the d3d dlls are placed by
-# hand -- the same linking start_mabi.sh re-applies on every launch. apt's winetricks is avoided -- it
+# The prefix is seeded from the wine build's own files/share/default_pfx and booted with that build's
+# wine: no Python anywhere, at install time or at play time. The d3d/vkd3d/nvapi dlls the seed inherits
+# are Wine's builtins, so they are replaced by hand in both arch trees -- the same linking start_mabi.sh
+# re-applies on every launch. apt's winetricks is avoided -- it
 # Depends: wine, which drops a second Wine on the box -- and the runner ships a /bin/sh winetricks at
 # protonfixes/winetricks instead.
 # Two measurements fix that default (both against the NA live server, BlackCipher loaded):
@@ -35,13 +35,11 @@
 #                     PE), NVIDIA 32-bit multilib when a 64-bit driver is present, /dev/ntsync note
 #   3 runner          dwproton release tarball + upstream .sha512sum asset, extracted to
 #                     ~/Games/runners/<name>
-#   4 prefix          created by the build's own proton tool (needs python3; the origin that renders
-#                     the launcher here). --no-proton-prefix, or no python3, falls back to seeding
-#                     from the build's own files/share/default_pfx (the skeleton its Proton
-#                     tool lays down) and booting that with wine; then the DXVK/vkd3d/nvapi/ICU dlls
-#                     are copied into system32 and pinned native through WINEDLLOVERRIDES on every
-#                     wine call. No winetricks verb runs unless --vc-verbs asks for it: the one
-#                     prefix on this box that reaches the login page has no winetricks.log at all.
+#   4 prefix          seeded from the build's own files/share/default_pfx (the skeleton its Proton
+#                     tool would start from) and booted with that build's wine -- no python needed.
+#                     Then the DXVK/vkd3d/nvapi/ICU dlls are copied into system32 AND syswow64 and
+#                     pinned native through WINEDLLOVERRIDES on every wine call. No winetricks verb
+#                     runs unless --vc-verbs asks for it: the login page renders without any.
 #   5 launcher        NexonLauncherSetup.exe from Nexon's own CDN, installed silently (this also
 #                     registers the NGS anti-cheat service inside the prefix)
 #   6 finish          mabi.env defaults, then the client folder: the launcher downloads ~16 GB from
@@ -65,7 +63,6 @@ SKIP_LAUNCHER=0
 RUN_AT_END=1
 CHECK_ONLY=0
 VC_VERBS=0
-PROTON_PREFIX=1
 CLIENT_DIR=''
 DIR_GIVEN=0
 
@@ -124,7 +121,6 @@ while [ $# -gt 0 ]; do
     --check)          CHECK_ONLY=1; RUN_AT_END=0; shift ;;
     --no-run)         RUN_AT_END=0; shift ;;
     --vc-verbs)       VC_VERBS=1; shift ;;
-    --no-proton-prefix) PROTON_PREFIX=0; shift ;;
     -h|--help)        awk 'NR>1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *)                die "unknown option $1 (try --help)" ;;
   esac
@@ -198,10 +194,11 @@ DXVK_DLLS='d3d9 d3d11 d3d10core dxgi d3d8'
 VKD3D_DLLS='d3d12 d3d12core'
 VKD3D_LIBS='libvkd3d-1 libvkd3d-shader-1 libvkd3d-utils-1'
 EXTRA_DLLS='nvapi64 nvofapi64 openvr_api_dxvk icuin68 icuuc68 icudt68'
-link_src() { # link_src <dll> -> the build's own copy, or nothing when this build has none
-  local dll=$1 dir src
+link_src() { # link_src <dll> <x86_64|i386> -> the build's own copy for that arch, if it ships one
+  local dll=$1 arch=$2 dir src
+  case $arch:$dll in i386:nvapi64) dll=nvapi ;; i386:nvofapi64) return 1 ;; esac
   for dir in "$RUNNER/files/lib/wine/dxvk" "$RUNNER/files/lib/wine/vkd3d-proton" "$RUNNER/files/lib/vkd3d" "$RUNNER/files/lib/wine/nvapi" "$RUNNER/files/lib/wine/icu"; do
-    src=$dir/x86_64-windows/$dll.dll
+    src=$dir/$arch-windows/$dll.dll
     [ -f "$src" ] && { printf '%s' "$src"; return 0; }
   done
   return 1
@@ -460,62 +457,38 @@ mkdir -p "$PREFIX"
 if [ -f "$PREFIX/system.reg" ]; then
   ok "prefix exists: $PREFIX"
 else
-  # Two ways to lay a prefix down, and the order is not arbitrary: a prefix created by the build's own
-  # Proton tool is the origin that has never failed to render the launcher on this box, while one seeded
-  # from default_pfx installs, updates, downloads bin/ and the client correctly yet shows a blank
-  # launcher page (core/README.md's troubleshooting table: no Chromium gpu process; mechanism unknown).
-  # The proton wrapper is a python program, so that path needs python3; --no-proton-prefix opts out.
-  PROTON_TOOL=$RUNNER/proton
-  made_by_proton=0
-  if [ $PROTON_PREFIX = 1 ] && [ -x "$PROTON_TOOL" ] && command -v python3 >/dev/null 2>&1; then
-    note "creating $PREFIX with $RUNNER_NAME's own proton tool (~2 min)"
-    # proton puts its prefix at $STEAM_COMPAT_DATA_PATH/pfx, which is exactly $PREFIX in this layout.
-    if STEAM_COMPAT_DATA_PATH="$GAMEDIR" STEAM_COMPAT_CLIENT_INSTALL_PATH="$GAMEDIR" \
-         "$PROTON_TOOL" run cmd /c ver >"$LOGS/pfx-create.log" 2>&1 && [ -f "$PREFIX/system.reg" ]; then
-      made_by_proton=1
-      pfx_settle
-      ok "prefix created by $RUNNER_NAME's proton tool"
-    else
-      note "the proton tool left no prefix at $PREFIX (see $LOGS/pfx-create.log): seeding instead - a"
-      note "  seeded prefix is the one shape that has never rendered the launcher on this box"
-    fi
-  elif [ $PROTON_PREFIX = 1 ]; then
-    note "no python3 or no proton script in $RUNNER_NAME: seeding the prefix instead - install python3"
-    note "  for the verified origin, since a seeded prefix leaves the launcher page blank"
+  # Seeded from the build's own prefix skeleton rather than by running its proton wrapper: that wrapper
+  # is a python3 program, and nothing here needs an interpreter. The skeleton carries the hives, so wine
+  # does not have to build a whole Windows tree from nothing. Every d3d dll inside it is Wine's builtin,
+  # which is why the pinning step further down (and start_mabi.sh on every launch) replaces them.
+  SEED=$RUNNER/files/share/default_pfx
+  if [ -d "$SEED" ]; then
+    # Proton's own prefix skeleton, hives included: the prefixes this project verified through the
+    # tarball's Proton tool started from this, and a from-scratch wineboot does not reproduce it.
+    note "seeding $PREFIX from $RUNNER_NAME's default_pfx, then booting it"
+    cp -a "$SEED/." "$PREFIX/" || die "could not seed $PREFIX from $SEED"
+    # The seed's Wine dlls are *relative* symlinks into the runner tree (../../../../../lib/wine/
+    # x86_64-windows/kernel32.dll). Relocated, all 1595 of them dangle and wine dies on kernel32
+    # (status c0000135), so rewrite each to the runner's absolute path - which is how the verified
+    # prefix stores them (1339 links, none dangling).
+    find "$PREFIX" -type l | while read -r link; do
+      target=$(readlink "$link")
+      case $target in /*) continue ;; esac
+      rel=$(printf '%s' "$target" | sed 's|^\(\.\./\)*||')
+      if [ -e "$RUNNER/files/$rel" ]; then ln -sfn "$RUNNER/files/$rel" "$link"; else rm -f "$link"; fi
+    done
+    # default_pfx ships an empty dosdevices/: wine only lays down the drive links when it creates a
+    # prefix itself, and a prefix that already has system.reg is left as it is - no C:, no Z:, and
+    # every later wine call fails to find its working directory or the file it was given.
+    mkdir -p "$PREFIX/dosdevices"
+    ln -sfn ../drive_c "$PREFIX/dosdevices/c:"
+    ln -sfn / "$PREFIX/dosdevices/z:"
+  else
+    note "no default_pfx in $RUNNER_NAME: bootstrapping $PREFIX with its wine (~1 min)"
   fi
-  if [ $made_by_proton = 0 ]; then
-    SEED=$RUNNER/files/share/default_pfx
-    if [ -d "$SEED" ]; then
-      # Proton's own prefix skeleton, hives included: the prefixes this project verified through the
-      # tarball's Proton tool started from this, and a from-scratch wineboot does not reproduce it.
-      note "seeding $PREFIX from $RUNNER_NAME's default_pfx, then booting it"
-      cp -a "$SEED/." "$PREFIX/" || die "could not seed $PREFIX from $SEED"
-      # The seed's Wine dlls are *relative* symlinks into the runner tree (../../../../../lib/wine/
-      # x86_64-windows/kernel32.dll). Relocated, all 1595 of them dangle and wine dies on kernel32
-      # (status c0000135), so rewrite each to the runner's absolute path - which is how the verified
-      # prefix stores them (1339 links, none dangling).
-      find "$PREFIX" -type l | while read -r link; do
-        target=$(readlink "$link")
-        case $target in /*) continue ;; esac
-        rel=$(printf '%s' "$target" | sed 's|^\(\.\./\)*||')
-        if [ -e "$RUNNER/files/$rel" ]; then ln -sfn "$RUNNER/files/$rel" "$link"; else rm -f "$link"; fi
-      done
-      # default_pfx ships an empty dosdevices/: wine only lays down the drive links when it creates a
-      # prefix itself, and a prefix that already has system.reg is left as it is - no C:, no Z:, and
-      # every later wine call fails to find its working directory or the file it was given.
-      mkdir -p "$PREFIX/dosdevices"
-      ln -sfn ../drive_c "$PREFIX/dosdevices/c:"
-      ln -sfn / "$PREFIX/dosdevices/z:"
-    else
-      note "no default_pfx in $RUNNER_NAME: bootstrapping $PREFIX with its wine (~1 min)"
-    fi
-    wine_run cmd /c ver >"$LOGS/pfx-create.log" 2>&1 ||
-      { tail -12 "$LOGS/pfx-create.log"; die "prefix creation failed"; }
-    pfx_settle
-    bad "this prefix was not made by a Proton tool. The launcher installs, updates and downloads into it"
-    bad "  correctly, but its window never appears: no --type=gpu-process child, and every launcher window"
-    bad "  stays IsUnMapped. Install python3 (or use a build whose proton script is present) and re-run."
-  fi
+  wine_run cmd /c ver >"$LOGS/pfx-create.log" 2>&1 ||
+    { tail -12 "$LOGS/pfx-create.log"; die "prefix creation failed"; }
+  pfx_settle
   [ -f "$PREFIX/system.reg" ] || { tail -12 "$LOGS/pfx-create.log"; die "wine created no prefix at $PREFIX"; }
   ok "prefix up: $(grep -m1 '#arch=' "$PREFIX/system.reg" 2>/dev/null), $WVER"
 fi
@@ -546,31 +519,35 @@ if [ "$fonts_linked" -gt 0 ]; then ok "linked $fonts_linked fonts into drive_c/w
 elif [ -n "$(ls -A "$PREFIX/drive_c/windows/Fonts" 2>/dev/null)" ]; then
   ok "drive_c/windows/Fonts already populated ($(ls "$PREFIX/drive_c/windows/Fonts" | wc -l) entries)"
 else bad "no fonts linked into the prefix ($RUNNER ships none in files/share/fonts)"; PROBLEMS=$((PROBLEMS+1)); fi
-# Wine's own prefix creation drops *builtin* stub files named d3d9/dxgi/d3d11/d3d12... into system32,
-# so an existence check proves nothing - the fresh prefix on this box had seven of them and none of
-# them were DXVK's. The test is per-dll md5 against the runner's copy. Wine >= 9 serves 32-bit apps
-# from the 64-bit host dlls, so system32 alone is enough - that is how the verified prefix is laid out
-# (its SysWOW64 has no d3d9.dll and the 32-bit launcher still renders on the dGPU).
+# Wine's own prefix creation drops *builtin* stub files named d3d9/dxgi/d3d11/d3d12... into system32 and
+# syswow64 alike, so an existence check proves nothing - the fresh prefix on this box had seven of them
+# and none of them were DXVK's. The test is per-dll md5 against the runner's copy, per arch tree: a
+# 32-bit process loads the SysWOW64 file, and nexon_client.exe (the launcher) is PE32. Left as Wine's
+# builtin i386 d3d9/dxgi, its GPU process dies and the login window is never shown - the page loads and
+# the renderer runs, nothing composites - which is what a "blank launcher" prefix looks like.
 mismatch='' linked=''
-for dll in $DXVK_DLLS $VKD3D_DLLS $VKD3D_LIBS $EXTRA_DLLS; do
-  if ! src=$(link_src "$dll"); then note "$dll not shipped by $RUNNER_NAME - skipped"; continue; fi
-  dst="$PREFIX/drive_c/windows/system32/$dll.dll"
-  if [ -f "$dst" ] && [ "$(md5sum "$dst" | cut -d' ' -f1)" = "$(md5sum "$src" | cut -d' ' -f1)" ]; then
-    continue
-  fi
-  if [ "$CHECK_ONLY" = 1 ]; then mismatch="${mismatch:+$mismatch }$dll"; continue; fi
-  cp --remove-destination -f "$src" "$dst" && linked="${linked:+$linked }$dll"
+for pair in system32:x86_64 syswow64:i386; do
+  archdir=${pair%%:*}; arch=${pair##*:}
+  for dll in $DXVK_DLLS $VKD3D_DLLS $VKD3D_LIBS $EXTRA_DLLS; do
+    src=$(link_src "$dll" "$arch") || continue   # this build ships no 32-bit copy of some (nvofapi64)
+    dst="$PREFIX/drive_c/windows/$archdir/$dll.dll"
+    if [ -f "$dst" ] && [ "$(md5sum "$dst" | cut -d' ' -f1)" = "$(md5sum "$src" | cut -d' ' -f1)" ]; then
+      continue
+    fi
+    if [ "$CHECK_ONLY" = 1 ]; then mismatch="${mismatch:+$mismatch }$dll/$archdir"; continue; fi
+    cp --remove-destination -f "$src" "$dst" && linked="${linked:+$linked }$dll/$archdir"
+  done
 done
 if [ "$CHECK_ONLY" = 1 ]; then
   if [ -n "$mismatch" ]; then
     bad "prefix d3d dlls are not $RUNNER_NAME's copies: $mismatch"; PROBLEMS=$((PROBLEMS+1))
   else
-    ok "d3d dlls are $RUNNER_NAME's copies ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"
+    ok "d3d dlls are $RUNNER_NAME's copies in system32 and syswow64 ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"
   fi
 elif [ -n "$linked" ]; then
-  ok "linked into system32: $linked"
+  ok "pinned into system32/syswow64: $linked"
 else
-  ok "d3d dlls already this build's copies ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"
+  ok "d3d dlls already this build's copies in both arch trees ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"
 fi
 # The VC++/XAudio verbs are opt-in. The only prefix on this box that reaches the launcher's login page
 # (built by the tarball's own Proton tool) has no winetricks.log, while every prefix carrying these

@@ -20,3 +20,16 @@ build/tools/
 # the AppImage is a release artifact: attach it to a GitHub release, do not commit it
 dist/
 cache/NexonLauncherSetup.exe
+
+# local scratch on the working box: experiment prefixes, A/B runs, downloaded client, the proton
+# wrapper's bookkeeping, and dumps of Nexon's own files (their code, their logs - never publish those)
+client/
+tmp/
+updates/
+coworker_files/
+ab-*/
+pfx-*/
+pfx.*
+config_info
+version
+tracked_files
