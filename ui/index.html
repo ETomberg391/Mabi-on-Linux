@@ -166,6 +166,15 @@
       <div class=row><button id=installBtn>Install / repair</button><span class=pill id=installPill><i></i>not running</span></div>
       <p class=note>Builds the prefix, the wine build, the runtime libraries and the Nexon launcher again — safe to press when something looks wrong. It never downloads the game client and never touches a running game.</p>
     </div>
+    <div class=card>
+      <h3>Where the game lives</h3>
+      <div class=row>
+        <label>Game folder<input type=text id=dirInput size=46 spellcheck=false></label>
+        <button id=dirBtn>Save</button>
+        <span class=pill id=dirPill><i></i>—</span>
+      </div>
+      <p class=note>The prefix, the logs, the toggles and the game client all go under this folder, and the terminal commands use the same one (<code>mabi-launcher.sh cli dir PATH</code>, saved in <code>~/.config/mabinogi-launcher/config</code>). Saving a different folder does not move an existing install: Install / repair then builds the new folder up from nothing.</p>
+    </div>
   </section>
 
   <section class=tab id=tab-settings>
@@ -446,6 +455,17 @@ $('#stop').onclick=()=>runAction('stop');
 $('#stopBtn').onclick=()=>runAction('stop');
 $('#checkBtn').onclick=doCheck;
 $('#installBtn').onclick=doInstall;
+async function dirShow(){
+  try{ const d=await api('dir');
+    $('#dirInput').value=d.gamedir; pill($('#dirPill'),'',d.free+' free');
+  }catch(e){ pill($('#dirPill'),'err','launcher not answering'); }
+}
+$('#dirBtn').onclick=async()=>{
+  const r=await api('setdir','?dir='+encodeURIComponent($('#dirInput').value));
+  toast(r.ok?('game folder is now '+r.gamedir):(r.out||'that path will not work'));
+  if(r.ok){ $('#dirInput').value=r.gamedir; pill($('#dirPill'),'',r.free+' free'); state(); }
+};
+dirShow();
 $('#saveBtn').onclick=async()=>{
   const a=await api('cap','?n='+encodeURIComponent($('#cap').value));
   const b=await api('hud','?v='+encodeURIComponent($('#hud').value));

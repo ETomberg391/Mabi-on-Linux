@@ -28,17 +28,53 @@
 
 set -uo pipefail
 
-# MABI_GAMEDIR / MABI_RUNNER let install_mabi_debian.sh drive a different prefix during setup;
-# play and status on this box need neither.
-GAMEDIR=${MABI_GAMEDIR:-$HOME/Games/mabinogi}
+# Where the game lives and which wine build runs it are one setting, saved at
+# ~/.config/mabinogi-launcher/config by the launcher's folder control (`dir`), and read the same way by
+# the interface's CGI and by install_mabi_debian.sh. Precedence: explicit environment (what the launcher
+# exports when it calls this script, and what install_mabi_debian.sh uses to drive a prefix under test),
+# then the saved choice, then the default -- so running this file from a terminal cannot end up driving a
+# different prefix from the one the window is showing.
+SETTINGF=${XDG_CONFIG_HOME:-$HOME/.config}/mabinogi-launcher/config
+setting_get() { [[ -r $SETTINGF ]] && sed -n "s/^$1=//p" "$SETTINGF" | tail -1; }
+GAMEDIR=${MABI_GAMEDIR:-$(setting_get GAMEDIR)}; GAMEDIR=${GAMEDIR:-$HOME/Games/mabinogi}
 PREFIX="$GAMEDIR/pfx"
 INSTALL="$PREFIX/drive_c/Nexon/Library/mabinogi"
-RUNNER=${MABI_RUNNER:-$HOME/Games/runners/dwproton-11.0-17-x86_64}
+# Measured: the client only ever starts from the launcher (the /P: token it hands Mabinogi.exe lives
+# ~3600 s, so `wine Mabinogi.exe /P:...` straight out of the client folder just exits).
+# Both wine builds on this box play the game once the launcher window paints; the note this replaces
+# blamed dwproton-11.0-17 for wedging at "Starting launcher", and that was the window detector, not the
+# build. Precedence matches ui/cgi-bin/mabi-api.sh: explicit $MABI_RUNNER, then the build that created
+# this prefix ($PREFIX/.mabi-runner, written by install_mabi_debian.sh), then the settings file. The
+# marker is what keeps play on the same build whose copies the prefix's d3d and VC++ dlls are pinned to;
+# a second build re-pins them and the prefix stops matching its own installer.
+RUNNER=${MABI_RUNNER:-$(cat "$PREFIX/.mabi-runner" 2>/dev/null)}
+RUNNER=${RUNNER:-$(setting_get RUNNER)}; RUNNER=${RUNNER:-$HOME/Games/runners/GE-Proton11-16-x86_64}
+# A bare build name (what --runner and the web picker speak) resolves under ~/Games/runners; a path is
+# taken as given.
+[[ $RUNNER == /* ]] || RUNNER="$HOME/Games/runners/$RUNNER"
 WINE="$RUNNER/files/bin/wine"
 WINESERVER="$RUNNER/files/bin/wineserver"
 WT="$RUNNER/protonfixes/winetricks"
 EXE="$PREFIX/drive_c/Program Files (x86)/Nexon/Nexon Launcher/nexon_launcher.exe"
-ARGS=(--in-process-gpu)   # the launcher's UI is a CEF page; the flag it was verified with
+# The set below is exactly what the installs verified working on this box run the launcher with
+# (GE-Proton11-16, prefix created by that build's own proton tool). Three switches are known-bad and
+# must not come back:
+#   --in-process-gpu  kills the Electron coreapp ~10 s in:
+#                       wine: Unhandled exception 0x80000003 ... nexon_client+0x4980099: int3
+#   --disable-gpu     the login page loads (did-finish-load in nexon_runtime_debug.log) and the window
+#                     maps, but the frame never presents correctly: white with black bands.
+#   --enable-logging=stderr (with --v=1)  nexon_runtime talks ZeroMQ over stdio (nrt.log: "zmq mode :
+#                     stdio"), so Chromium's log lines corrupt the launcher's IPC and the tree dies ~20 s in.
+# Nothing below has been shown to be individually necessary; these are the switches the installs that
+# render correctly were started with.
+ARGS=(${MABI_ARGS:---no-sandbox --disable-gpu-sandbox --disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling})
+# The launcher UI is now Nexon's Electron coreapp (bin/nexon_client/nexon_client.exe), not the old
+# CEF page. Its GPU child dies on start under this wine ("GPU process exited unexpectedly:
+# exit_code=1", retried three times); --disable-gpu-sandbox is forwarded by the bootstrap to the
+# client and stops that crash loop (measured: 0 GPU crashes with it, 3 without).
+# --in-process-gpu, the flag the old CEF launcher needed, must stay away: it moves the GPU code into
+# the client process itself, where it dies on an int3 (wine: Unhandled exception 0x80000003 in
+# Chrome_InProcGpuThread) and the launcher window vanishes seconds after "Loading Nexon Launcher".
 ENVF="$GAMEDIR/mabi.env"
 LOG="$GAMEDIR/logs/session.log"   # one log per game folder: two prefixes on one box must not overwrite each other's session
 GAME_PAT='nexon_launcher\.exe|nexon_runtime\.exe|nexon_client\.exe|xalia\.exe|Mabinogi\.exe|Client\.exe'
@@ -49,9 +85,10 @@ GAME_PAT='nexon_launcher\.exe|nexon_runtime\.exe|nexon_client\.exe|xalia\.exe|Ma
 #  - with no pins Wine answers with its builtin dxgi: the launcher runs on the iGPU (0 MiB on the
 #    RTX 2070), and a prefix without the libvkd3d trio dies at once
 #    (err:module:import_dll Library wined3d.dll ... not found).
-#  - with d3d12/d3d12core pinned native the launcher's CEF GPU process dies ~12 s in, in every
-#    prefix; unpinned it stays up with 129 MiB on the dGPU. Mabinogi's client is D3D9, so a native
-#    D3D12 buys nothing here.
+#  - the d3d12 pair is copied in but left *unpinned*: a fresh GE-Proton prefix built on this box reaches
+#    the launcher UI on Wine's builtin d3d12, and Mabinogi's client is D3D9, so a native D3D12 buys
+#    nothing here. Lutris pins it native and works as well; the older note here ("pinning it kills the
+#    launcher's GPU process in every prefix") came from the pre-Electron launcher and does not reproduce.
 DXVK_DLLS='d3d9 d3d11 d3d10core dxgi d3d8'
 VKD3D_DLLS='d3d12 d3d12core'
 VKD3D_LIBS='libvkd3d-1 libvkd3d-shader-1 libvkd3d-utils-1'
@@ -68,25 +105,68 @@ mkdir -p "$GAMEDIR/logs"          # session.log lives here; created before anyth
 # wine_env. Without that second test a second prefix on the box -- a scratch install, a second game --
 # would be listed by play and killed by stop.
 HOST_WRAP='^(python3?|wine|wine64|wine-preloader|start\.exe|explorer\.exe|sh|bash|env)$'
-game_pids() {
-    local pid comm out=''
-    for pid in $(pgrep -f "$GAME_PAT" 2>/dev/null); do
+game_pids() { # game_pids [PATTERN] - this prefix's Windows processes; PATTERN narrows to one role
+    local pat=${1:-$GAME_PAT} pid comm st out=''
+    for pid in $(pgrep -f "$pat" 2>/dev/null); do
         comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
         [[ $comm =~ $HOST_WRAP ]] && continue
-        [[ $(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -cxF "WINEPREFIX=$PREFIX") == 1 ]] || continue
+        st=$(ps -o stat= -p "$pid" 2>/dev/null); [[ $st == Z* ]] && continue
+        [[ $(cat "/proc/$pid/environ" 2>/dev/null | tr '\0' '\n' | grep -cxF "WINEPREFIX=$PREFIX") == 1 ]] || continue
         out+=$pid$'\n'
     done
     printf '%s' "${out%$'\n'}"
 }
 game_ps() { ps -o pid=,comm= -p "$(game_pids | tr '\n' ',')" 2>/dev/null | head -6; }
 
-# The same game running from a *different* prefix on this box. Nexon's launcher is single-instance
-# per machine: while another session holds it, a fresh launcher exits a few seconds in without ever
-# drawing its window, and nothing in the log says why. One line per other prefix.
+# launcher_window -> 0 as soon as this prefix owns a mapped window big enough to be the launcher's UI.
+# The proof has to come from the X server: the launcher's UI today is Nexon's Electron/CEF coreapp, which
+# renders through OpenGL, so DXVK never logs a frame for it. Measured on a fresh prefix: its window was up
+# at 1432x776 (owner pid = the prefix's own process) while session.log held nothing but two "ntsync"
+# lines -- the DXVK-only test below called that healthy launcher dead and restarted it. Wine publishes the
+# owning process in _NET_WM_PID, which is how the window is tied to *this* prefix and not the other one.
+launcher_window() {
+    local line wid geo w h pids pid
+    [[ -n ${DISPLAY:-} ]] || return 1
+    command -v xwininfo >/dev/null && command -v xprop >/dev/null || return 1
+    pids=$(game_pids)
+    [[ -n $pids ]] || return 1
+    while IFS= read -r line; do
+        line=${line#"${line%%[![:space:]]*}"}          # xwininfo indents one level per child window
+        wid=${line%% *}
+        geo=$(printf '%s\n' "$line" | grep -oE '[0-9]+x[0-9]+\+[0-9-]+\+[0-9-]+' | head -1)
+        [[ -n $geo ]] || continue
+        geo=${geo%%+*}                                   # 1432x776+4+30 -> 1432x776
+        w=${geo%x*}; h=${geo#*x}
+        (( w >= 200 && h >= 150 )) || continue           # skip 1x1 IME/utility windows
+        owner=$(xprop -id "$wid" _NET_WM_PID 2>/dev/null)      # "_NET_WM_PID(CARDINAL) = 12345"
+        owner=${owner##* }
+        for pid in $pids; do [[ $owner == "$pid" ]] && return 0; done
+    done < <(xwininfo -root -tree 2>/dev/null | grep -E '\("[a-z_0-9]+\.exe"')
+    return 1
+}
+# wait_rendered <seconds> -> 0 on either proof: a window of ours on screen, or DXVK drawing a frame.
+# The second is what Mabinogi.exe (D3D9 through DXVK) produces, and the only one available when there is
+# no X display to ask -- headless serve, or a box without x11-utils.
+wait_rendered() {
+    local end=$((SECONDS + $1))
+    while (( SECONDS < end )); do
+        sleep 2
+        if launcher_window || grep -q 'Presenter: Changing present mode' "$LOG"; then return 0; fi
+    done
+    return 1
+}
+
+# The same game running from a *different* prefix on this box. Two launcher sessions do coexist (measured:
+# two prefixes up side by side for 13+ minutes, each with its own window), so this is a caution and not a
+# veto -- but they share Nexon's download servers, the game folder if it is the same one, and a box that
+# has already seen a second launcher die within seconds while another session was up. One line per prefix.
 other_sessions() {
-    local pid wp seen='' out=''
+    local pid comm wp st seen='' out=''
     for pid in $(pgrep -f "$GAME_PAT" 2>/dev/null); do
-        wp=$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | sed -n 's/^WINEPREFIX=//p' | head -1)
+        comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
+        [[ $comm =~ $HOST_WRAP ]] && continue
+        st=$(ps -o stat= -p "$pid" 2>/dev/null); [[ $st == Z* ]] && continue
+        wp=$(cat "/proc/$pid/environ" 2>/dev/null | tr '\0' '\n' | sed -n 's/^WINEPREFIX=//p' | head -1)
         [[ -n $wp && $wp != "$PREFIX" && $seen != *"|$wp|"* ]] || continue
         seen+="|$wp|"
         out+="${out:+; }pid $pid in $wp"
@@ -182,9 +262,41 @@ link_dxvk() {
     # Wine >= 9 runs 32-bit apps on the 64-bit host dlls (new WoW64), so system32 alone is what
     # the 32-bit launcher and Mabinogi.exe use; that is how the verified prefix is laid out
     # (its SysWOW64 has no d3d9.dll and the 32-bit client still renders on the dGPU).
+    # --remove-destination: a prefix may hold a symlink into the runner here (Lutris/Proton lay
+    # prefixes out that way); plain cp would follow it and rewrite the runner's own file.
     local dll
     for dll in $(d3d_dlls); do
-        cp -f "$(link_src "$dll")" "$PREFIX/drive_c/windows/system32/$dll.dll"
+        cp --remove-destination -f "$(link_src "$dll")" "$PREFIX/drive_c/windows/system32/$dll.dll"
+    done
+}
+
+# The VC++ runtime set the launcher's Electron coreapp loads (through ffi-napi), kept in the two
+# arch layouts the runner ships: system32 (x86_64) and syswow64 (i386). Proton re-copies these on
+# every launch via its config_info builtin_dll_copy list; winetricks' vcrun verbs put Microsoft's
+# copies there instead, and on those the coreapp kills itself during its own startup (4 MiB stack
+# overflow, 0xc00000fd, right after the version line in nexon_runtime_debug.log). So they are
+# re-pinned here exactly like DXVK's dlls: the fix is "the runner's copy wins", not a flag.
+# The older msvcr* names are what Mabinogi.exe's own D3DX9/XAudio side loads; the runner ships them for
+# both arches, so they belong in the same "the runner's copy wins" sweep as the 2015+ set.
+RUNTIME_DLLS='ucrtbase msvcp140 msvcp140_1 msvcp140_2 msvcp140_codecvt_ids vcruntime140 vcruntime140_1 vccorlib140 concrt140 msvcr80 msvcr90 msvcr100 msvcr110 msvcr120 msvcr120_app'
+runtime_src() { # runtime_src <arch> <dll> -> the runner's copy, when this build ships one
+    local f="$RUNNER/files/lib/wine/$1-windows/$2.dll"
+    [[ -f $f ]] && printf '%s' "$f"
+}
+runtime_stale() { # runtime_stale -> 0 when a runtime dll is missing or is not the runner's build
+    local dll src
+    for dll in $RUNTIME_DLLS; do
+        src=$(runtime_src x86_64 "$dll") || continue
+        [[ -f $PREFIX/drive_c/windows/system32/$dll.dll ]] || return 0
+        [[ $(md5sum "$PREFIX/drive_c/windows/system32/$dll.dll" | cut -d' ' -f1) == $(md5sum "$src" | cut -d' ' -f1) ]] || return 0
+    done
+    return 1
+}
+link_runtime() {
+    local dll src
+    for dll in $RUNTIME_DLLS; do
+        src=$(runtime_src x86_64 "$dll") && cp --remove-destination -f "$src" "$PREFIX/drive_c/windows/system32/$dll.dll"
+        src=$(runtime_src i386 "$dll") && cp --remove-destination -f "$src" "$PREFIX/drive_c/windows/syswow64/$dll.dll"
     done
 }
 dll_overrides() { # dll_overrides - DXVK's five, and only the ones the prefix really holds
@@ -196,8 +308,11 @@ dll_overrides() { # dll_overrides - DXVK's five, and only the ones the prefix re
 }
 wine_env() { # wine_env - the environment every Wine process in this prefix gets
     export_toggles
+    # DXVK_STATE_CACHE_PATH below points here, and a game dir this project creates has no GLCache until
+    # something writes it; Proton's tool creates it as part of prefix setup, so do the same here.
+    mkdir -p "$GAMEDIR/GLCache"
     WINEPREFIX="$PREFIX" \
-    WINEDEBUG=-all \
+    WINEDEBUG="${WINEDEBUG:--all}" \
     WINEDLLOVERRIDES="$(dll_overrides)" \
     PROTON_USE_XALIA=1 XALIA_SUPPORTED_ONLY=1 \
     DXVK_STATE_CACHE_PATH="$GAMEDIR/GLCache" \
@@ -225,23 +340,44 @@ case $cmd in
         # bin/ is a first run, not a broken install.
         [[ -f ${EXE%/*}/bin/nexon_client/nexon_client.exe ]] ||
             echo "  note: bootstrap only -- the launcher downloads bin/ (runtime + client, ~250 MB) on this first run"
-        if dxvk_stale; then link_dxvk; echo "re-linked DXVK into the prefix ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"; fi
+        # MABI_NO_PIN=1 leaves the prefix's own dlls exactly as they are. Self-healing is right for a
+        # player and wrong for a comparison: the good Lutris prefix came out of a play run with a
+        # different DXVK build than Lutris had linked into it, which silently changes what the two
+        # routes are being asked to do.
+        if [[ ${MABI_NO_PIN:-0} = 1 ]]; then
+            echo "  note: MABI_NO_PIN=1 -- leaving this prefix's DXVK and VC++ dlls untouched"
+        else
+            if dxvk_stale; then link_dxvk; echo "re-linked DXVK into the prefix ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"; fi
+            if runtime_stale; then link_runtime; echo "re-pinned the VC++ runtime dlls to $RUNNER's copies (that is what Proton keeps in a prefix)"; fi
+        fi
         other=$(other_sessions)
         [[ -z $other ]] ||
-            echo "warning: another launcher session is up ($other) -- Nexon's launcher is single-instance per machine, so this start may exit within seconds"
+            echo "warning: another launcher session is up ($other) -- the two can coexist, but run '$0 stop' in that folder first if this one dies early or its download stalls"
         echo "launching $EXE"
         echo "  wine $WINE ($("$WINE" --version 2>/dev/null))"
         wine_env setsid "$WINE" "$EXE" "${ARGS[@]}" >"$LOG" 2>&1 </dev/null &
-        for _ in {1..45}; do
-            sleep 1
-            pids=$(game_pids)
-            [[ -n $pids ]] && break
+        # A live nexon_client.exe proves nothing: the Chromium children outlive a dead browser process,
+        # and a windowless launcher sits there for minutes looking alive. What proves the launcher came up
+        # is its window on screen (launcher_window), or DXVK drawing a frame for the game. Startup is
+        # erratic as well: the same install drew its window at 10 s and refused at 20 s in repeated runs,
+        # so a miss restarts the launcher once before calling it broken.
+        rendered=''
+        for attempt in 1 2; do
+            if [[ $attempt -eq 2 ]]; then
+                echo "  no window after 90 s -- Nexon's launcher starts erratically, restarting it once" >&2
+                "$0" stop >/dev/null 2>&1
+                wine_env setsid "$WINE" "$EXE" "${ARGS[@]}" >>"$LOG" 2>&1 </dev/null &
+            fi
+            wait_rendered 90 && { rendered=1; break; }
         done
-        if [[ -n $pids ]]; then
-            echo "up (pid ${pids//$'\n'/ }); click Play in the launcher to enter the game"
+        if [[ -n $rendered ]]; then
+            echo "up (pid $(game_pids | tr '\n' ' ')); click Play in the launcher to enter the game"
             grep -E '^(DXVK_|PROTON_)' "$ENVF" | sed 's/^/  /'
+            grep -q 'err:virtual:virtual_setup_exception' "$LOG" &&
+                echo "note: a helper thread faulted (see $LOG) -- the launcher itself is up"
+            exit 0        # that grep is a note, not a verdict: without this a good start exits 1
         else
-            echo "did not come up -- last lines of $LOG:" >&2
+            echo "the launcher's processes are up but nothing was ever drawn -- last lines of $LOG:" >&2
             tail -12 "$LOG" >&2
             exit 1
         fi
@@ -258,10 +394,12 @@ case $cmd in
             echo "still up, forcing: $(echo "$pids" | tr '\n' ' ')"
             for pid in $pids; do kill -KILL "$pid" 2>/dev/null; done
         fi
-        # No pressure-vessel to chase any more: wineserver owns the session of exactly this
-        # prefix, so WINEPREFIX-scoped -k takes the rest of the wine tree with it.
-        pids=$(game_pids)
-        if [[ -n $pids && -x $WINESERVER ]]; then
+        # Always take the wineserver down, even when every game process answered SIGTERM: wine keeps
+        # services.exe/winedevice.exe/xalia registered afterwards, and the next start then opens a
+        # *second* wineserver for the same prefix (measured: two live wineservers, one per prefix
+        # inode, both holding their own copy of system.reg). Measured on this prefix: 'stop' printed
+        # "stopped" and left 1 wineserver + 2 winedevice.exe behind every time.
+        if [[ -x $WINESERVER ]]; then
             wine_env "$WINESERVER" -k >/dev/null 2>&1
             sleep 1
         fi
@@ -322,6 +460,14 @@ case $cmd in
         else
             echo "d3d9 in use : DXVK $(stat -c%s "$PREFIX/drive_c/windows/system32/d3d9.dll") bytes, md5-matches the runner's build (pinned native: $DXVK_DLLS)"
         fi
+        if runtime_stale; then
+            echo "ucrtbase    : NOT $RUNNER's copy -- '$0 play' re-pins it, the way Proton keeps a prefix"
+        else
+            echo "ucrtbase    : $RUNNER's copy, md5-matches (re-pinned after any winetricks vcrun*)"
+        fi
+        # Proton's tool links its bundled fonts into the prefix and default_pfx carries none, so an
+        # empty Fonts dir means a seeded (never Proton-created) prefix has no registered fonts at all.
+        echo "prefix fonts: $(ls "$PREFIX/drive_c/windows/Fonts" 2>/dev/null | wc -l) entries in drive_c/windows/Fonts (0 = a seeded prefix never had Proton's font links made)"
         export_toggles >/dev/null
         env | grep -E '^(DXVK|PROTON)_' | sort | sed 's/^/  /'
         echo "  gpu pin   : VK_LOADER_DRIVERS_SELECT='*nvidia*' DXVK_FILTER_DEVICE_NAME=NVIDIA (eDP sits on the iGPU)"

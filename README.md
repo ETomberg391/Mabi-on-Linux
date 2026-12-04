@@ -3,9 +3,10 @@
 
 Mabinogi has no Linux build. This repository is a reproducible, script-only way to run the 32-bit Nexon
 launcher and the D3D9 client on Debian-family desktops (Debian, Ubuntu, Pop!_OS): a pinned wine build
-(`dwproton-11.0-17`), DXVK's five `d3d*` dlls pinned `native` in the prefix and checked by md5, the VC++
-runtime verbs the client needs, NVIDIA PRIME pins for hybrid laptops — and one launcher window that drives
-all of it: dependency check, install, wine-environment stats, frame cap and HUD toggles, and Run.
+(`GE-Proton11-16-x86_64`; `dwproton-11.0-17-x86_64` is still selectable with `--runner`), DXVK's five `d3d*` dlls
+pinned `native` in the prefix and checked by md5, the VC++ runtime taken from that build rather than from
+winetricks, NVIDIA PRIME pins for hybrid laptops — and one launcher window that drives all of it: dependency
+check, install, wine-environment stats, frame cap and HUD toggles, and Run.
 
 Nothing here is affiliated with Nexon. The launcher and the game client are downloaded from Nexon's own CDN
 (`download.nxfs.nexon.com`) on your machine, and the NGS anti-cheat that ships with that launcher runs inside
@@ -163,7 +164,7 @@ nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi
 |---|---|---|
 | `MABI_CORE` | `<launcher dir>/core` (the AppImage sets it to the `core/` inside itself) | where the two core scripts live |
 | `MABI_GAMEDIR` | `~/Games/mabinogi` | the game folder: prefix, logs, toggles |
-| `MABI_RUNNER` | `~/Games/runners/dwproton-11.0-17-x86_64` | the wine build |
+| `MABI_RUNNER` | `~/Games/runners/GE-Proton11-16-x86_64` | the wine build |
 | `MABI_PORT` | `41777` | first port to try (+1…+3 after it) |
 | `MABI_VERSION` | `$PWD/version`, else `development` | header pill; `build/appimage.sh` writes that file |
 
@@ -209,8 +210,8 @@ and packs it with `appimagetool` under `APPIMAGE_EXTRACT_AND_RUN=1` (no FUSE or 
 
 ## Status
 
-Working end to end on the development box (Pop!_OS 24.04, RTX 2070 + UHD 630 hybrid, `dwproton-11.0-17`):
-dependency check, install (packages, runner download and checksum, prefix, runtime verbs, Nexon launcher
+Working end to end on the development box (Pop!_OS 24.04, RTX 2070 + UHD 630 hybrid, `GE-Proton11-16-x86_64`):
+dependency check, install (packages, runner download and checksum, prefix, the build's own VC++ set, Nexon launcher
 bootstrap), `status`/`probe` reporting the real prefix, the launcher and the game running on the dGPU with
 DXVK's `d3d9` md5-matching the runner's build, frame cap and HUD toggles, and clean stop. `core/README.md`
 holds the installer's step-by-step detail, the dll-pinning rationale, and the failure table.

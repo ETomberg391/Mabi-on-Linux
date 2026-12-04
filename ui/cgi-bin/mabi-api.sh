@@ -13,12 +13,32 @@ set -uo pipefail
 HERE=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)      # .../main/ui/cgi-bin
 UI=${HERE%/*}                                                      # .../main/ui
 CORE=${MABI_CORE:-"${UI%/*}/core"}                                # .../main/core
-GAMEDIR=${MABI_GAMEDIR:-"$HOME/Games/mabinogi"}
-RUNNER=${MABI_RUNNER:-"$HOME/Games/runners/dwproton-11.0-17-x86_64"}
+# The game folder and the wine build are a *setting* the page can change, resolved here the same way
+# mabi-launcher.sh resolves them: real environment, then ~/.config/mabinogi-launcher/config, then the
+# default. Nothing else in the interface gets to pick a prefix.
+CFGDIR=${XDG_CONFIG_HOME:-$HOME/.config}/mabinogi-launcher
+CFGF=$CFGDIR/config
+cfg_get() { [[ -r $CFGF ]] && sed -n "s/^$1=//p" "$CFGF" | tail -1; }
+cfg_set() { # cfg_set KEY VALUE -- one key rewritten, the others kept, and never a blank
+  local key=$1 val=$2
+  [[ -n $val ]] || return 1
+  mkdir -p "$CFGDIR" 2>/dev/null || return 1
+  { grep -v "^$key=" "$CFGF" 2>/dev/null; printf '%s=%s\n' "$key" "$val"; } >"$CFGF.tmp" &&
+    mv "$CFGF.tmp" "$CFGF"
+}
+GAMEDIR=${MABI_GAMEDIR:-$(cfg_get GAMEDIR)}; GAMEDIR=${GAMEDIR:-"$HOME/Games/mabinogi"}
+# pfx/.mabi-runner (written by the installer) outranks the saved choice: the saved choice is one
+# setting for every folder, and a prefix driven by a different wine build than built it gets its d3d
+# and VC++ dlls re-pinned to the other build's copies. $MABI_RUNNER still wins. Same order as
+# mabi-launcher.sh and core/start_mabi.sh, so the page and the terminal pick the same prefix.
+RUNNER=${MABI_RUNNER:-$(cat "$GAMEDIR/pfx/.mabi-runner" 2>/dev/null)}
+RUNNER=${RUNNER:-$(cfg_get RUNNER)}; RUNNER=${RUNNER:-"$HOME/Games/runners/GE-Proton11-16-x86_64"}
+# A bare build name resolves under ~/Games/runners; a path is taken as given (same as setrunner).
+[[ $RUNNER == /* ]] || RUNNER="$HOME/Games/runners/$RUNNER"
 START_SH="$CORE/start_mabi.sh"
 INSTALL_SH="$CORE/install_mabi_debian.sh"
 
-WEB="$GAMEDIR/logs/web"
+WEB=$CFGDIR/web                    # token, httpd log, install job log/pid: the interface's own state
 SESSION_LOG="$GAMEDIR/logs/session.log"
 TOKF=$WEB/token
 ENVF=$WEB/env
@@ -43,6 +63,7 @@ kv_json() { # kv_json <key=value lines> -> "k":"v",... (tab-separated path+size 
     done
     printf '{%s}' "$out"
 }
+urldec()  { local s=${1-}; s=${s//+/ }; s=${s//%/\\x}; printf '%b' "$s"; }   # a folder may hold a space
 
 # --check text in, JSON out. The report is exactly what the CLI prints: "== N/6 stage" headers and
 # results prefixed "  ok    ", "  FAIL  ", "  ..    ", plus "  fix   " naming the command that would
@@ -76,7 +97,7 @@ load_session_env() {
         case $k in
           DISPLAY|WAYLAND_DISPLAY|XDG_SESSION_TYPE|XDG_RUNTIME_DIR|XDG_SEAT|XDG_VTNR|\
           DBUS_SESSION_BUS_ADDRESS|XAUTHORITY|GDK_BACKEND|QT_QPA_PLATFORM|LANG|LC_ALL|PATH|\
-          MABI_CORE|MABI_GAMEDIR|MABI_RUNNER|MABI_VERSION) export "$k=$v" ;;
+          MABI_CORE|MABI_VERSION) export "$k=$v" ;;
         esac
     done <"$ENVF"
 }
@@ -114,6 +135,9 @@ need_token_or() { # need_token_or -> answers the request itself when the cookie 
 }
 
 load_session_env
+# The core scripts take the folder and the build from the environment: export what was resolved above so
+# play/stop/probe all act on the folder the page is showing.
+export MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER"
 init_token || exit 0
 
 case $action in
@@ -148,6 +172,43 @@ case $action in
     need_token_or || exit 0
     v=${QUERY_STRING#v=}
     case $v in on|graph|full|off) run_core "$START_SH" hud "$v" ;; *) json '{"ok":false,"out":"hud takes on|graph|full|off"}' ;; esac
+    ;;
+  dir)
+    free=$(df -Pk "$GAMEDIR" 2>/dev/null | awk 'NR==2{printf "%.1f GiB", $4/1048576}')
+    json "{\"ok\":true,\"gamedir\":\"$(jesc "$GAMEDIR")\",\"free\":\"${free:-unknown}\",\"cfg\":\"$(jesc "$CFGF")\",\"saved\":\"$([ -r "$CFGF" ] && grep -q '^GAMEDIR=' "$CFGF" && echo yes || echo no)\"}"
+    ;;
+
+  setdir)
+    need_token_or || exit 0
+    d=$(urldec "${QUERY_STRING#dir=}")
+    d=${d/#\~/"$HOME"}
+    d=${d%/}
+    if [[ $d != /* || -z $d || $d == / ]]; then
+      json '{"ok":false,"out":"give an absolute path, or one starting with ~/. A new folder is a new install, not a move."}'; exit 0
+    fi
+    mkdir -p "$d" 2>/dev/null || { json "{\"ok\":false,\"out\":\"cannot create $(jesc "$d")\"}"; exit 0; }
+    mkdir -p "$CFGDIR" 2>/dev/null || { json '{"ok":false,"out":"cannot write the settings folder"}'; exit 0; }
+    cfg_set GAMEDIR "$d" || { json '{"ok":false,"out":"cannot write the settings file"}'; exit 0; }
+    GAMEDIR=$d; export MABI_GAMEDIR
+    free=$(df -Pk "$d" 2>/dev/null | awk 'NR==2{printf "%.1f GiB", $4/1048576}')
+    json "{\"ok\":true,\"gamedir\":\"$(jesc "$d")\",\"free\":\"${free:-unknown}\",\"out\":\"saved in $(jesc "$CFGF"). Install / repair and Run now act on it; nothing was moved, so an empty folder is installed from nothing.\"}"
+    ;;
+
+  runner)
+    json "{\"ok\":true,\"runner\":\"$(jesc "$RUNNER")\",\"built_by\":\"$(jesc "$(cat "$GAMEDIR/pfx/.mabi-runner" 2>/dev/null)")\",\"saved\":\"$(jesc "$(cfg_get RUNNER)")\"}"
+    ;;
+
+  setrunner)
+    need_token_or || exit 0
+    r=$(urldec "${QUERY_STRING#runner=}")
+    r=${r/#\~/"$HOME"}
+    [[ $r == /* ]] || r="$HOME/Games/runners/$r"
+    if [[ ! -x $r/files/bin/wine ]]; then
+      json "{\"ok\":false,\"out\":\"no wine build at $(jesc "$r") -- install it first (core/install_mabi_debian.sh --runner $(jesc "${r##*/}"))\"}"; exit 0
+    fi
+    cfg_set RUNNER "$r" || { json '{"ok":false,"out":"cannot write the settings file"}'; exit 0; }
+    RUNNER=$r; export MABI_RUNNER
+    json "{\"ok\":true,\"runner\":\"$(jesc "$r")\",\"out\":\"saved in $(jesc "$CFGF"). A prefix built by another wine build keeps using its own unless \$MABI_RUNNER says otherwise.\"}"
     ;;
 
   log)
