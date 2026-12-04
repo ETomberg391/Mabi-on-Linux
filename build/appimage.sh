@@ -30,6 +30,7 @@ command -v curl >/dev/null || die "curl missing"
   die "run this from a checkout that has mabi-launcher.sh, core/ and ui/"
 
 if [ ! -x "$TOOL" ]; then
+  mkdir -p "$HERE/tools"
   printf 'fetching appimagetool (one time, ~11 MB)\n'
   curl -fsSL --retry 3 -o "$TOOL.part" \
     "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage" &&
