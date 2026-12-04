@@ -13,12 +13,12 @@
 #   ./install_mabi_debian.sh --no-run        set everything up but do not launch
 #   ./install_mabi_debian.sh --vc-verbs    apply the VC++/XAudio winetricks verbs (off by default)
 #
-# No Python anywhere: the prefix is bootstrapped by the wine build's own wine and the d3d dlls are
-# placed by hand -- the same linking start_mabi.sh re-applies on every launch. The tarball does ship a
-# Proton/UMU compatibility tool next to the wine build (a Python 3 program that also reaches out to
-# NVIDIA's servers for its DLSS dlls); nothing in this project calls it. apt's winetricks is avoided
-# -- it Depends: wine, which drops a second Wine on the box -- and the runner ships a /bin/sh
-# winetricks at protonfixes/winetricks instead.
+# The prefix is laid down by the wine build's own Proton tool (a Python 3 program): that is the origin
+# whose launcher renders on this box. --no-proton-prefix, or a box with no python3, falls back to seeding
+# the build's files/share/default_pfx and booting that with wine. Either way the d3d dlls are placed by
+# hand -- the same linking start_mabi.sh re-applies on every launch. apt's winetricks is avoided -- it
+# Depends: wine, which drops a second Wine on the box -- and the runner ships a /bin/sh winetricks at
+# protonfixes/winetricks instead.
 # Two measurements fix that default (both against the NA live server, BlackCipher loaded):
 #  - GE-Proton11-16-x86_64 is the build that reaches 100: the launcher logs in, downloads and installs
 #    the client, and Mabinogi.exe runs with its anti-cheat and the DXVK fps HUD. The dwproton-11.0-17
@@ -476,10 +476,12 @@ else
       pfx_settle
       ok "prefix created by $RUNNER_NAME's proton tool"
     else
-      note "the proton tool left no prefix at $PREFIX (see $LOGS/pfx-create.log): seeding instead"
+      note "the proton tool left no prefix at $PREFIX (see $LOGS/pfx-create.log): seeding instead - a"
+      note "  seeded prefix is the one shape that has never rendered the launcher on this box"
     fi
   elif [ $PROTON_PREFIX = 1 ]; then
-    note "no python3 or no proton script in $RUNNER_NAME: seeding the prefix instead"
+    note "no python3 or no proton script in $RUNNER_NAME: seeding the prefix instead - install python3"
+    note "  for the verified origin, since a seeded prefix leaves the launcher page blank"
   fi
   if [ $made_by_proton = 0 ]; then
     SEED=$RUNNER/files/share/default_pfx
@@ -510,6 +512,9 @@ else
     wine_run cmd /c ver >"$LOGS/pfx-create.log" 2>&1 ||
       { tail -12 "$LOGS/pfx-create.log"; die "prefix creation failed"; }
     pfx_settle
+    bad "this prefix was not made by a Proton tool. The launcher installs, updates and downloads into it"
+    bad "  correctly, but its window never appears: no --type=gpu-process child, and every launcher window"
+    bad "  stays IsUnMapped. Install python3 (or use a build whose proton script is present) and re-run."
   fi
   [ -f "$PREFIX/system.reg" ] || { tail -12 "$LOGS/pfx-create.log"; die "wine created no prefix at $PREFIX"; }
   ok "prefix up: $(grep -m1 '#arch=' "$PREFIX/system.reg" 2>/dev/null), $WVER"

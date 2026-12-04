@@ -465,9 +465,17 @@ case $cmd in
         else
             echo "ucrtbase    : $RUNNER's copy, md5-matches (re-pinned after any winetricks vcrun*)"
         fi
-        # Proton's tool links its bundled fonts into the prefix and default_pfx carries none, so an
-        # empty Fonts dir means a seeded (never Proton-created) prefix has no registered fonts at all.
-        echo "prefix fonts: $(ls "$PREFIX/drive_c/windows/Fonts" 2>/dev/null | wc -l) entries in drive_c/windows/Fonts (0 = a seeded prefix never had Proton's font links made)"
+        # Whether the runner build's own proton tool created this prefix is what decides if the launcher
+        # ever paints, so check for what only that tool leaves behind: the creation guard at the prefix root
+        # and its vrclient/openxr trees. A prefix seeded from default_pfx (or bootstrapped by wine) has
+        # neither, installs and updates perfectly, and never shows a window - no --type=gpu-process child,
+        # every launcher window IsUnMapped. Measured twice, and reproduced in the other direction.
+        if [ -e "$PREFIX/creation_sync_guard" ] || [ -e "$PREFIX/drive_c/vrclient/bin/vrclient_x64.dll" ]; then
+            echo "prefix origin: ${RUNNER##*/}'s proton tool (creation guard, vrclient, openxr) -- the origin that renders"
+        else
+            echo "prefix origin: no proton tool (no creation guard, no vrclient/openxr) -- installs and updates, but the launcher windows never map; rebuild it with core/install_mabi_debian.sh"
+        fi
+        echo "prefix fonts: $(ls "$PREFIX/drive_c/windows/Fonts" 2>/dev/null | wc -l) entries in drive_c/windows/Fonts"
         export_toggles >/dev/null
         env | grep -E '^(DXVK|PROTON)_' | sort | sed 's/^/  /'
         echo "  gpu pin   : VK_LOADER_DRIVERS_SELECT='*nvidia*' DXVK_FILTER_DEVICE_NAME=NVIDIA (eDP sits on the iGPU)"
