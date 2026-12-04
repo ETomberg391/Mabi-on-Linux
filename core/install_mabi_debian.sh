@@ -166,10 +166,13 @@ BIN_DIR=$LAUNCH_DIR/bin
 # prefix's dll pins are that build's copies. So: an explicit $MABI_RUNNER or --runner wins, then the
 # marker, then the saved setting, then the default. Without the marker a repair re-pinned every d3d and
 # VC++ dll to a second wine build and the prefix stopped matching the install that made it.
+# The quotes on -n are load-bearing: [ -n $RUNNER ] expands to [ -n ] for an empty variable, which is
+# true, so every fallback below it was dead code and $WINE came out as runners//files/bin/wine.
 RUNNER=${MABI_RUNNER:-}
-[ -n $RUNNER ] || [ $RUNNER_GIVEN = 1 ] || RUNNER=$(cat "$PREFIX/.mabi-runner" 2>/dev/null)
-[ -n $RUNNER ] || RUNNER=$(setting_get RUNNER)
-[ -n $RUNNER ] || RUNNER=$RUNNERS/$RUNNER_NAME
+[ -n "$RUNNER" ] || [ $RUNNER_GIVEN = 0 ] || RUNNER=$RUNNERS/$RUNNER_NAME
+[ -n "$RUNNER" ] || RUNNER=$(cat "$PREFIX/.mabi-runner" 2>/dev/null)
+[ -n "$RUNNER" ] || RUNNER=$(setting_get RUNNER)
+[ -n "$RUNNER" ] || RUNNER=$RUNNERS/$RUNNER_NAME
 # $MABI_RUNNER, the marker and the saved setting take a full path or a bare build name under $RUNNERS:
 # --runner and the web picker both speak in bare names, and a bare name here used to turn $WINE into a
 # relative path that died deep inside step 4 with "No such file or directory".
@@ -513,9 +516,10 @@ else
 fi
 # Which wine build this prefix belongs to: mabi-launcher.sh and the web interface read this file and
 # let it outrank the global setting, because driving a prefix with a different build than built it
-# re-pins its d3d and VC++ dlls to the other build's copies. Written on every run, so a --runner
-# switch keeps the record honest.
-printf '%s\n' "$RUNNER" >"$PREFIX/.mabi-runner"
+# re-pins its d3d and VC++ dlls to the other build's copies. Written on every real run, so a
+# --runner switch keeps the record honest; --check reports and changes nothing, so it must not
+# rewrite it - a dependency check would otherwise move an existing prefix onto another build.
+[ "$CHECK_ONLY" = 1 ] || printf '%s\n' "$RUNNER" >"$PREFIX/.mabi-runner"
 
 # Proton's tool links its bundled fonts into the prefix (proton's create_fonts_symlinks, and its
 # default_pfx carries none), so seeding a prefix is not enough: a fresh prefix here had an empty
