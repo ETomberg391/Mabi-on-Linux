@@ -105,7 +105,27 @@ WINE="$RUNNER/files/bin/wine"
 WINESERVER="$RUNNER/files/bin/wineserver"
 WT="$RUNNER/protonfixes/winetricks"
 EXE="$PREFIX/drive_c/Program Files (x86)/Nexon/Nexon Launcher/nexon_launcher.exe"
-ARGS=(--in-process-gpu)   # the launcher's UI is a CEF page; the flag it was verified with
+# The set below is exactly what the installs verified working on this box run the launcher with
+# (GE-Proton11-16, both arch trees pinned to that build's DXVK copies). Three switches are known-bad
+# and must not come back:
+#   --in-process-gpu  kills the Electron coreapp ~10 s in:
+#                       wine: Unhandled exception 0x80000003 ... nexon_client+0x4980099: int3
+#   --disable-gpu     the login page loads (did-finish-load in nexon_runtime_debug.log) and the window
+#                     maps, but the frame never presents correctly: white with black bands.
+#   --enable-logging=stderr (with --v=1)  nexon_runtime talks ZeroMQ over stdio (nrt.log: "zmq mode :
+#                     stdio"), so Chromium's log lines corrupt the launcher's IPC and the tree dies ~20 s in.
+# Nothing below has been shown to be individually necessary; these are the switches the installs that
+# render correctly were started with.
+ARGS=(${MABI_ARGS:---no-sandbox --disable-gpu-sandbox --disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling})
+# The launcher UI is now Nexon's Electron coreapp (bin/nexon_client/nexon_client.exe), not the old
+# CEF page. Its GPU child can die on start ("GPU process exited unexpectedly: exit_code=1", retried
+# three times) -- the shape that reproduces is a SysWOW64 left on Wine's builtin i386 d3d9/dxgi, which
+# the pinning below replaces. --disable-gpu-sandbox is forwarded by the bootstrap to the client and is
+# kept because the verified setup carries it: the measurement here that credited it alone with stopping
+# the crash loop was taken on a prefix with that file pair wrong, so it is inherited, not re-verified.
+# --in-process-gpu, the flag the old CEF launcher needed, must stay away: it moves the GPU code into
+# the client process itself, where it dies on an int3 (wine: Unhandled exception 0x80000003 in
+# Chrome_InProcGpuThread) and the launcher window vanishes seconds after "Loading Nexon Launcher".
 ENVF="$GAMEDIR/mabi.env"
 LOG="$GAMEDIR/logs/session.log"   # one log per game folder: two prefixes on one box must not overwrite each other's session
 # The game client is appdata\client.exe -- lowercase, and a different exe from the launcher's own
@@ -404,7 +424,7 @@ wine_env() { # wine_env - the environment every Wine process in this prefix gets
     # something writes it; Proton's tool creates it as part of prefix setup, so do the same here.
     mkdir -p "$GAMEDIR/GLCache"
     WINEPREFIX="$PREFIX" \
-    WINEDEBUG=-all \
+    WINEDEBUG="${WINEDEBUG:--all}" \
     WINEDLLOVERRIDES="$(dll_overrides)" \
     PROTON_USE_XALIA=1 XALIA_SUPPORTED_ONLY=1 \
     DXVK_STATE_CACHE_PATH="$GAMEDIR/GLCache" \

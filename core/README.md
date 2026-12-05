@@ -68,7 +68,6 @@ login. It is only a fault when `--client DIR` named a folder that exists and hol
 ./core/start_mabi.sh ngs [status|start|stop|run|keep|chain|dbg|install|stub|real] the Nexon Game Security Service
 ```
 
-`play` re-links the d3d dlls if they drift (self-healing) and launches `nexon_launcher.exe --in-process-gpu` detached, logging to `$GAMEDIR/logs/session.log` — one log per game folder, so two prefixes on one box cannot overwrite each other's session. Everything is scoped to one prefix: processes are only counted when they carry `WINEPREFIX=$PREFIX` in their environment, so `stop` is a `wineserver -k` plus kills for *this* prefix and can never take down a second install. `play` warns when another prefix already has a launcher session up. An unknown subcommand prints the script's own header as usage and exits 1; `hud`/`cap` only rewrite `mabi.env`, so they do nothing to a running game.
 `play` re-links the d3d dlls in both arch trees if they drift (self-healing) and launches `nexon_launcher.exe` with the switch set in the table below, detached, logging to `$GAMEDIR/logs/session.log` — one log per game folder, so two prefixes on one box cannot overwrite each other's session. `MABI_ARGS` overrides the whole set. Everything is scoped to one prefix: processes are only counted when they carry `WINEPREFIX=$PREFIX` in their environment, so `stop` is a `wineserver -k` plus kills for *this* prefix and can never take down a second install. `play` warns when another prefix already has a launcher session up. An unknown subcommand prints the script's own header as usage and exits 1; `hud`/`cap` only rewrite `mabi.env`, so they do nothing to a running game.
 
 ### The configuration verified working on this box
@@ -152,7 +151,7 @@ $GAMEDIR/logs/web/install.log   the last install run, which the install window r
 | symptom | cause / fix |
 |---|---|
 | unlocked frame rate despite `DXVK_FRAME_RATE` | DXVK 3.1.x ignores that variable; use `cap N` / `dxvk.maxFrameRate` |
-| launcher window never paints, gone in ~15 s, no CEF processes | the prefix's `d3d9.dll` is wine's builtin stub, not DXVK's: `status` says `NOT the runner's DXVK build` and `play` re-links it |
+| launcher window never paints, gone in ~15 s, no `nexon_client.exe` | the prefix's `d3d9.dll` is Wine's builtin, not DXVK's — in either arch tree: `status` says `NOT the runner's DXVK build in both arch trees` and `play` re-pins `system32` and `SysWOW64` |
 | launcher starts and exits while another install is running | Nexon's launcher is single-instance per machine; `status` prints `other prefix: pid … in …`, close that session first |
 | launcher up but 0 MiB on the dGPU | the five DXVK pins are missing, so wine's builtin `dxgi` answers |
 | launcher dies in ~12 s, `app.gpu-process-crashed` | `d3d12`/`d3d12core` pinned native — they must stay unpinned |
