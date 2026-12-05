@@ -1,0 +1,557 @@
+# NGS / BlackCipher status report — Mabinogi on Wine
+
+Written 2026-12-05, updated 00:40 local. Box: Pop!_OS 24.04, kernel 7.2.6-76070206-generic,
+RTX 2070 Max-Q, prefix `~/Games/mabinogi/pfx`, client `pfx/drive_c/Nexon/Library/mabinogi`,
+runner `dwproton-11.0-17` (wine-11.0 CachyOS); also present: `GE-Proton11-16` (wine-11.0 Staging),
+`dwproton-10.0-26` (wine-10.0).
+
+Symptom: the client enters the world, then dies **10–25 min later** — no Wine crash dialog, no
+Windows error window, game settings saved ~12 s before death. Measured facts are marked with the
+time they were taken; anything inferred is marked *(inference)*.
+
+---
+
+## 1. What the anti-cheat is, in our own files
+
+| component | where | role (from its own strings/symbols) |
+|---|---|---|
+| `BlackCall64.aes` | `appdata/BlackCipher/` (45.6 MB, DLL, loaded into `client.exe`) | `OpenServiceW`, `StartService` ×2, `QueryServiceStatus`, `QueryServiceConfigW`, `DeleteService`, `CloseServiceHandle`, `CreateNamedPipe`, `ConnectNamedPipe`, `PeekNamedPipe`, `DeviceIoControl`, `CreateToolhelp32Snapshot`, `QueryPerformanceCounter`, `GetTickCount` ×3, `NGService` ×2; PDBs `D:\Work_NGS\NGS_04\_Build\NGService\x86\…`, `NGS-REL562-NB\_Build\BlackCall\x64\BlackCall64.pdb` → **it supervises the `NGS` service and polls it over a named pipe** |
+| `BlackCipher64.aes` / `BlackCipher.aes` | same folder (53 MB / 42.9 MB, **PE executables**) | the shield body; rebecca's notes run the same file type as a tool (`start blackcipher.aes /showinstance`) |
+| `BlackXchg.aes`, `BlackCall.aes`, `NGClient64.aes`, `NGGate.bin` | same folder / `appdata/` | exchange/prepare stage, 32-bit caller, in-process client module |
+| `config.bc` | same folder, 17 448 B | hex-encoded ciphertext; no readable strings |
+| `NGService.exe` (4 299 144 B) | `C:\ProgramData\Nexon\NGS\`, self-copy in `NGS\temp\` | the service broker |
+| registry `Services\NGS` | `pfx/system.reg` | `Type 0x110`, `Start=3`, `WOW64=1`, `ObjectName=LocalSystem`, **`ImagePath`** (see §3) |
+| kernel driver | **absent** (`find pfx -iname '*.sys' \| grep -iE 'ngs\|black\|shield'` → 0) | Wine cannot load a kernel driver; nothing to load |
+
+All four `appdata/BlackCipher/*.log` files and `NGS/NGService.log` are ciphertext. `BlackXchg.log`
+and `NGClient64.log` share the keystream run `3f6c b100 5365 3c45 ba02 9455` at different offsets →
+one key/keystream across modules; not decryptable cheaply.
+
+Rebecca (`tmp/rebecca`, cloned 2026-12-04 23:5x) supplies the shape of the checks:
+- `files/config.xml` (BlackCipher2 config): **`<protected_files>`** with `name/size/version/date`
+  per DLL (file integrity), `<fingerprint>` (machine blob),
+  `<connection><random>true</random><retry>10</retry></connection>` (random pipe names),
+  `<servers>…/blackcipher2/patchset</servers>`, `<development>false</development>`.
+- `src/libyara/modules/pe.c` + `pe_utils.c` + Poco XML → **YARA rules with the PE module over PE
+  images**: the module list of the game process is a scan target.
+- `notes/crc.c`: CRC loops over its own module and four over the client (`module 1 crc`,
+  `client crc 1..4`, `BlackCall.aes+32C39`); `notes/strings.c` marks a "code integ unmatched
+  location — will see error on tamper detection" and `restart - %userappdata%\RestartApp.exe`
+  (no `RestartApp.exe` anywhere in our prefix).
+- `src/NGS/BlackCipher/IocpPipeConnection.cpp`: pipe+IOCP class with
+  `WaitForSingleObject(handle, 5000)` and a failure path whose string, decoded from the byte-wise
+  build, is `"[+] Process is terminated because Thread [%x] is running (id: %d, object: %x)"`
+  followed by **`ExitProcess(0xE0300000)`** → a watchdog that kills the process when a monitored
+  thread has not finished. That is a quiet death with exit handlers running, which is exactly what
+  our "settings saved 12 s before death" looks like. *(inference)*
+
+## 2. What the service does here (all 2026-12-04 23:5x → 2026-12-05 00:3x)
+
+| time | probe | result |
+|---|---|---|
+| 00:08 | `wine sc start NGS` + fast `/proc` poll | **Wine's SCM does pass the ImagePath argument**: `cmdline=[C:\ProgramData\Nexon\NGS\NGService.exe -service]`, ppid=wineserver. `sc query` immediately: `STATE 4 RUNNING / WIN32_EXIT_CODE 0`; ~2 s later: `STATE 1 STOPPED / WIN32_EXIT_CODE 1077`. Trust `/proc`, never the SCM. |
+| 00:07 | direct `NGService.exe -service` / no args / `temp\` copy | exits **rc=9 in 4 s** / **rc=0 in 7 s** / **rc=5 in 12 s** |
+| 00:27 | `ngs chain` (watcher running *before* the start) | SCM path: broker **does** appear (`C:\windows\NGService.exe -service`, ppid 1). Direct path: broker appears. **No `.aes` helper process is ever created and no BlackCipher/NGClient log grows.** |
+| 00:27 | `ngs install` = Nexon's own `NGService.exe -install` | the broker **copied itself to `C:\windows\NGService.exe` and repointed `Services\NGS!ImagePath` to `C:\windows\NGService.exe -service`**; `NGService.log` grew 964→1 976 B; drivers still 0 |
+| 00:30 | `ngs status` | service not running, image `C:\windows\NGService.exe -service`, helper list empty, driver count 0 |
+
+From `logs/ngs-run2.log` (8 166 lines, `+file +seh`, service run standalone):
+- tid `004c` faults twice at the **same** `rip=ffffefffff6a8fce` (non-canonical → corrupted
+  function pointer). NGS's own VEH at `00006FFFFF6AB7E0` returns `ffffffff` and **the process
+  continues** → the fault is caught by Nexon's handler, not fatal by itself.
+- The last calls before each fault are the two queries Wine does not answer:
+  `NtCreateFile …\drivers\mountmgr.sys` + `NtFsControlFile(…, 0x0009009c)` =
+  `IOCTL_MOUNTMGR_QUERY_POINTS`, answered by `fixme:mountmgr:harddisk_ioctl` (×2) /
+  `fixme:mountmgr:query_property`; and `NtCreateFile "\??\Nsi"` → **`c00000cb`
+  (STATUS_NOT_SUPPORTED)** yet `CreateFileW` still returns handle `0x54`, followed by
+  `DeviceIoControl(0x54, 0x121000, in=56 B, out=122 628 B)` — the iphlpapi/NSI idiom (56-byte input)
+  used to verify that IP Helper's own code is unmodified, i.e. part of the machine fingerprint.
+- Another thread reads raw disks through Wine's mapping — `CreateFileW "\\?\unix/dev/nvme0n1p1"`,
+  `dm-0`, `nvme0n1p2`, `sda` — all `c0000022` (ACCESS_DENIED: `<user>` is not in group `disk`,
+  `brw-rw---- root disk`). *(inference)* this is the same fingerprint routine re-entered from a
+  different path.
+- Only Wine gaps on this path: `mountmgr`, `ver:GetCurrentPackageId`,
+  `process:WTSGetActiveConsoleSessionId`, oleacc/uiautomation noise. `iphlpapi.dll.so` in all three
+  runners contains **no NSI symbols**.
+
+## 3. The chain, and where ours stops (sourced 2026-12-05 00:2x)
+
+A healthy run is not "the service is running"; it is **broker → helper `.aes` process that stays
+alive for the session → named-pipe session**:
+
+- `dspp779/CyderBits`, *MapleStory V280 (BlackCipher64.aes) under CrossOver 25*, updated 2026-07-20:
+  the game itself creates `BlackXchg.aes "100"` at **+7.5 s** and `BlackCipher64.aes … <game pid>`
+  at **+9.9 s**, and *both stay alive through 20 minutes of play*; `NGClient64.aes`/`nps64.dll` are
+  in-process instead. Hard preconditions they list: correct **cwd**, code page set **at prefix
+  creation**, one consistent Wine engine generation. Nexon's own support docs treat launcher +
+  game + BlackCipher as one process tree and say a **leftover/stuck BlackCipher breaks the next NGS
+  init** (NGS Initialization Error 0xe1600301).
+- `CW-B-W/msclassic-linux` (GRAP/NGS-X, MapleStory Classic, patched wine 11.10-staging), 2026-08-27:
+  their break was recorded as **helper absent and its log frozen** (`grap-core64.aes` missing,
+  `grap-core64.log` unchanged) plus `Failed to open RpcSs service`; root cause = a prefix whose
+  `Services` key held only `MountMgr` + `Tcpip` (no `RpcSs`/`PlugPlay`/`NGS`) from a `wineboot -u`
+  that timed out. Repair = a fully initialized prefix, then the **vendor's own
+  `NGService.exe -install`** (rc 0), after which `NGService.exe` "spawned at 21:07:00 and **exited
+  after handing off**" and `grap-core64.aes` stayed alive into a live map. Chain they document:
+  `game → grap64.dll → Wine SCM → NGService.exe → WinVerifyTrust(grap-updater.aes, grap-core64.aes)
+  → CreateProcess(…) → \\.\pipe\grap-core64\2982`. Their explicit rejections: **no fake NGS registry
+  entries**, no invented per-session arguments, no patching the security module, one variable per
+  trial. They also carry `patches/wine-11.10-ntdll-frame-walk-page-fault-guard.patch`, which wraps
+  `RtlVirtualUnwind2` inside `RtlWalkFrameChain` in `__EXCEPT_PAGE_FAULT`, because an unwinder page
+  fault otherwise escaped as a crash next to the security module.
+- **Our prefix does not have their root cause**: `pfx/system.reg` holds **42** service keys
+  including `RpcSs`, `PlugPlay`, `MountMgr`, `MSTCP`, `NDIS`, `nsiproxy`, `Winmgmt`, `Eventlog`.
+  So the RPC/SCM baseline is present; `NGService.exe -install` has also been run (00:27).
+- What we cannot yet prove either way: whether `client.exe` creates `BlackXchg.aes` /
+  `BlackCipher64.aes` **processes** during play. `BlackXchg.log` (9 444 B) was written at the
+  23:18 session start, so at least that stage ran; the 23:18→23:29 watcher only sampled 11 s and
+  its pattern did not include `.aes`, so this was invisible at the time. `ngs status`, `watch`
+  (new `aes_procs` column + `bc_census` children block) and `stop` now cover `.aes` processes.
+
+## 4. Community data for this exact symptom (ProtonDB app 212200, accessed 2026-12-05)
+
+- Polyox (~2026-10): "the game kicks you out after 15-20 minutes after logging into the game for
+  security… since the **September 24 maintenance**".
+- Hike (~2026-10, DW-Proton): "Anti-Cheat Software keeps flagging me after about 20-30min… after
+  nearly 2 months of stability".
+- BuckPrivate (~2026-05, Proton 10.0-3 + Lutris): "After the April QOL patch, you will only be able
+  to play for a short while before NGS kicks you".
+- Fae (~2026-05): "Works Great using DWProton… on GE Proton it crashes after a few minutes due to
+  NGS — however I have not had that issue while launching through DWProton".
+- Alice (~2026-09): works on Proton-CachyOS 11 with a **standard** kernel, but "under the **LTS
+  kernel**, Nexon game security would kick me".
+- AegisCat_ (~2026-07): 3 months clean on Lutris + Nexon Launcher; "the korean devs recently added
+  DXVK as an official rendering option… they will not ban for this compatibility layer".
+- GamingOnLinux NGS vendor table (2025-07-04): Blue Archive = works with Proton; MapleStory =
+  broken. AreWeAntiCheatYet: The First Descendant (NGS+EAC) = Running. Sudden Attack Zero Point:
+  BlackCipher **kernel driver** fails to initialise (0xC00001001) — the kernel half is a dead end
+  under Wine for every report found.
+
+Reading: the 15–30 min NGS kick is a **2026-wide, Linux-side NGS regression window** (April and
+September 2026 changes), reported both on GE-Proton and DW-Proton, with kernel choice and runner
+choice reported as variables. Our box is inside that window; nothing in our prefix is broken that
+the reports do not also describe. *(inference)*
+
+## 5. Hypotheses, ranked by what the evidence supports
+
+> Superseded for hypothesis 1 by §10 (2026-12-05 14:59): the helper stage *did* complete and stayed alive for
+> 12m29s, and the session was dropped anyway. The ranking below is from before that measurement.
+
+1. **The BlackCipher helper stage does not complete (or does not stay alive) in our sessions**, so
+   the shield reports an incomplete state to Nexon and the account/session is dropped at the next
+   periodic check (10–25 min). Supports: CyderBits/msclassic define the helper process as the
+   session-critical piece; our own `BlackCipher64.log` cannot be tied to the 23:18 session while
+   `BlackXchg.log` and `BlackCall64.log`/`NGClient64.log` can; and rebecca's watchdog gives the
+   mechanism for a quiet local kill (`ExitProcess 0xE0300000`).
+2. **Wine's unanswered fingerprint/integrity queries (`\\.\Nsi` → `c00000cb`,
+   `IOCTL_MOUNTMGR_QUERY_POINTS` → fixme, raw-disk opens → ACCESS_DENIED) push NGS's own
+   obfuscated code through a bad pointer** — proven to happen here twice in one run, though caught
+   by NGS's own handler. Whether the same happens inside `client.exe` later in a session is
+   unmeasured; the same fault inside the client would look exactly like our death.
+3. A runner-version variable (GE-Proton vs DW-Proton vs wine 10 vs a 11.10+ build carrying the
+   ntdll frame-walk guard). Reports disagree; cheap to A/B.
+4. Host-side variables reported by others: kernel flavour (standard vs LTS), group `disk` access for
+   the fingerprint path, leftover BlackCipher from a previous session breaking the next init
+   (`stop` now kills `.aes` processes for that reason).
+5. **Ruled out for now**: msclassic's incomplete-service-baseline cause (we have 42 keys incl.
+   `RpcSs`/`PlugPlay`); file integrity of the client (2 912/2 912 files matched Nexon's manifest in
+   an earlier check); `RestartApp.exe` restarts (absent).
+
+## 6. Tooling in `core/start_mabi.sh` now
+
+- `runner [NAME|--list]` (added 2026-12-05) — lists every build under `~/Games/runners` with the wine/DXVK/vkd3d
+  each ships, and picking one **saves it and re-pins this prefix's d3d + VC++ dlls in the same step**. It refuses
+  while the prefix owns processes (overwriting a mapped d3d dll turns the session into a segfault that would then
+  be blamed on the anti-cheat), and it warns rather than claiming success for a build that ships no DXVK.
+  `--list` answers tab-separated for the page's Settings → *Wine build* dropdown.
+- Resolution order, now identical in `start_mabi.sh`, `mabi-api.sh`, `mabi-launcher.sh` and
+  `install_mabi_debian.sh`: `$MABI_RUNNER` → the saved `RUNNER=` setting → the prefix's `.mabi-runner` record →
+  built-in default. Two defects had made the picker decorative: the marker outranked the saved choice, and
+  `mabi-launcher.sh` exported `MABI_RUNNER` into the long-lived `busybox httpd`, so every page request re-used the
+  build the window had booted with (measured: the picker wrote wine 10, the next request reported wine 11).
+  `MABI_GAMEDIR` had the same staleness and is no longer exported either.
+- `gpu show|hide|default` (added 2026-12-05) — writes `dxgi.hideNvidiaGpu` / `d3d9.hideNvidiaGpu` into the one
+  DXVK config line, mirrored as a Settings dropdown. §8 says why that switch exists.
+- `ngs [status|start|stop|run|keep|chain|dbg|install|stub|real]`
+  - `status` — service state from `/proc` **and** `sc`, the registered `ImagePath`, the list of
+    `.aes` helper processes, driver count.
+  - `chain` — the §3 experiment: start the broker through the SCM *and* directly (cwd = the game's
+    `BlackCipher` folder), watching every process this prefix gains at 0.2 s resolution, then print
+    each module log's byte delta. A helper that never appears = the chain is broken.
+  - `install` — Nexon's own `NGService.exe -install` (this is what fixed msclassic's chain; here it
+    re-registered the service as `C:\windows\NGService.exe -service`).
+  - `keep` — relaunch the broker every 5 s for a whole session (diagnostic only: msclassic shows the
+    broker is *meant* to exit after handing off, and `stub`-style tricks are exactly what they reject).
+  - `stub`/`real` — point `Services\NGS!ImagePath` at a copy of Wine's `winedevice.exe` named
+    `NGService.exe`, or restore it. **Probe, not fix**: the real chain needs
+    `WinVerifyTrust`+`CreateProcess` of the vendor helper, which a stand-in cannot do. Note the
+    broker (`winedevice.exe`) does not stay alive either when started this way.
+- `watch [EVERY [UNTIL]]` → `logs/ngs-watch-*.csv` (15 columns: epoch, launcher_s, game_s, procs,
+  launcher_ui, game, launcher, shield, anticheat_bytes, other_prefix, **bc_mods** (anti-cheat images
+  mapped in the client), **g_threads**, **g_tcp**, **g_sockets**, **aes_procs** (`.aes` helper
+  processes)) **plus `logs/ngs-watch-*-detail.txt`**: one `bc_census` block per sample — the client's
+  mapped non-system images, its handle inventory, its TCP sessions, its **child processes** (where
+  the `.aes` helpers would appear), and every thread's `wchan`. All of it is `/proc` reading:
+  invisible to the anti-cheat, unlike ptrace or a debugger (msclassic measured that native Linux
+  ptrace breaks Wine's `GetThreadContext`; a Windows debugger inside the same Wine server was fine).
+- `.aes` is now part of `GAME_PAT` matching, so `play`'s running-check, `status` and **`stop`**
+  include the helper processes (Nexon: a leftover BlackCipher breaks the next NGS init).
+- Verified after the last edits: `bash -n` clean; watcher with a fake client + fake
+  `BlackCipher64.aes` child → 15 CSV fields, `aes_procs=1`, children block lists the helper;
+  `ngs chain`/`install`/`status` runs above.
+
+### Broker A/B across wine builds (measured 2026-12-05, `logs/ngs-seh-*.log`)
+
+The only variable was the runner (`MABI_RUNNER=...`); the command was the registered image
+`C:\windows\NGService.exe -service`, cwd the client's `appdata/BlackCipher`, `WINEDEBUG=-all,+seh`,
+`timeout 25`. Lifetime was the same everywhere because the run ends on its own.
+
+| wine build | runs | AV records (`code=c0000005`) | faults with non-canonical `rip` | other exceptions | lifetime |
+|---|---|---|---|---|---|
+| dwproton-11.0-17 (wine 11.0) | 3 | 8, 9, 9 | same as AV count | 5 (3×`40010006`, `4001000a`, `6ba`) | 14 s |
+| GE-Proton11-16 (wine 11.0 GE) | 1 | 7 | 7 | 5 (same set) | 15 s |
+| dwproton-10.0-26 (wine 10.0) | 3 | 0, 0, 0 | 0 | 5 (same set) | 13 s |
+
+What it says: wine 10 reaches the *same* checkpoint (identical set of non-AV exceptions, same
+lifetime) and never takes an access violation inside NGS; both wine 11 builds do, 3 of 3 and 1 of 1
+reproduced. Every wine-11 AV reports a non-canonical `rip` (`ffff…`), so the context Wine hands to
+NGS's own VEH is not a valid guest address — consistent with msclassic's observation that these AVs
+are caught by NGS and the service continues, and inconsistent with a plain bad dereference. Either
+way the fault is build-specific and the cheapest remaining variable that could touch the in-game
+kick. `[INFERENCE]` that the in-game faults are the same ones — not measured in the client process.
+
+Also measured: `NGService.exe` narrates itself through `OutputDebugString`, and Wine surfaces the
+debug channel on its `+seh` channel, so `core/start_mabi.sh ngs dbg` prints it — the whole standalone
+story is three lines:
+`[NGS][00036] [SERVICE] Command : ...`, `[SERVICE] Service start`,
+`[SERVICE] StartServiceRoutine : 0 (1063)`. 1063 is `ERROR_FAILED_SERVICE_CONTROLLER_CONNECT`:
+started outside the SCM the dispatcher fails at once, which is the complete explanation for the
+broker always exiting immediately (rc 5) in the direct-mode probes — that exit is *not* a Wine bug.
+The debug channel must never be enabled while the game runs (debugger-facing; BlackCipher looks for
+that class of thing, and msclassic measured native ptrace breaking Wine's `GetThreadContext`).
+
+## 7. Next experiments (cheapest first)
+
+0. **In progress, 2026-12-05 14:13** — baseline build (GE-Proton11-16, DXVK v3.2-11) with
+   `dxgi.hideNvidiaGpu = False; d3d9.hideNvidiaGpu = False` (§8). Pass criterion for the config itself: no
+   `Hiding actual GPU` line in `logs/session.log`. The question that matters: does the 10-25 min drop still
+   happen? Recording to `logs/ngs-watch-20261205-141320.csv`.
+1. **One real session with `watch` running** (it costs nothing during play) → the CSV answers
+   hypothesis 1 directly: `aes_procs` for the whole session, `bc_mods`, and the death-minute
+   `detail.txt` block (children, threads/wchan, sockets, BC log bytes freezing).
+   `./start_mabi.sh watch 10 7200 & ./start_mabi.sh play`
+2. `NGService.exe -uninstall` then `-install` from a clean state and compare which `ImagePath` the
+   launcher's own repair leaves, then play with each (one variable per trial).
+3. DONE (see the A/B table in §6): the broker's access violations are wine-11-only, and the runner
+   choice is the live variable. **Next: A/B *play*, one variable — `core/start_mabi.sh runner
+   dwproton-10.0-26-x86_64` (or Settings → *Wine build* in the launcher window; both save the choice and
+   re-pin the prefix's d3d/VC++ dlls in the same step), then `./start_mabi.sh watch 10 7200 &
+   ./start_mabi.sh play`, and compare CSV
+   `game_s`/`aes_procs` against the dwproton-11.0-17 session. This also matches the ProtonDB reports
+   where the runner choice alone changed NGS behaviour (GE-Proton kicked, DWProton did not).
+4. Grant real disk access for the fingerprint path, then re-run `ngs chain` and look for
+   `\\?\unix/dev/...` succeeding: `sudo usermod -aG disk <user>` (needs re-login), or per boot
+   `sudo setfacl -m u:<user>:rw /dev/nvme0n1 /dev/nvme0n1p1 /dev/nvme0n1p2`. Also possible per the
+   Raven device-passthrough notes: a `pfx/dosdevices/physicaldrive0 -> /dev/nvme0n1` symlink makes
+   `\\.\PhysicalDrive0` open the real block device. Security trade-off; A/B only.
+5. Kernel variable: this box runs a standard (non-LTS) 7.2.6 kernel already, matching the one
+   report where LTS broke NGS — nothing to change, but note it when comparing reports.
+6. If a helper *does* appear and still dies: compare our mapped image list against a known-good
+   CrossOver list (CyderBits' `+loaddll` phase) to see which foreign modules (DXVK native d3d9/dxgi,
+   nvofapi64, xalia) are in our scan target set.
+
+## 8. 2026-12-05 daytime — DXVK answers with a different GPU than NVAPI
+
+Raised while answering "which DXVK is best if we stay on wine 11": the version is the lesser variable, the
+GPU identity is the bigger one.
+
+- Every DXVK on this box (v3.2-11-ga541938e3, v3.1.1-198-g829e377, v2.7.1-564-ge3d3f69) carries the
+  `Hiding actual GPU, reporting:` string **and `d3d9.hideNvidiaGpu` in `d3d9.dll` as well as `dxgi.dll`** —
+  and the game client is D3D9, so the client itself can be on the receiving end.
+- Upstream default is `Auto`; DXVK's own config reference says for DXGI it hides NVIDIA "unless NVAPI support
+  is explicitly enabled through Proton", and on the D3D8/9 side only for games known to misbehave on NVIDIA.
+Measured at 15:2x with `gpucheck` instead of reasoning about it — the build's own `xalia.exe` under
+`DXVK_LOG_LEVEL=info` with the prefix idle (wine 10 + DXVK v3.2-11 pinned), each arm ~6 s:
+
+| `DXVK_CONFIG` | what DXGI answers |
+|---|---|
+| `Auto` (hud + maxFrameRate only) | `Found device: NVIDIA GeForce RTX 2070 with Max-Q Design (NVIDIA 595.104.2)` — no hiding |
+| `dxgi.hideNvidiaGpu = False; d3d9.hideNvidiaGpu = False` | identical to `Auto` |
+| both `= True` (positive control) | `DXGI: Hiding actual GPU, reporting: vendor ID: 0x1002 / device ID: 0x73df` |
+
+So with the environment scrubbed (`export_toggles` drops inherited `DXVK_*`/`PROTON_*`/`WINE*` before exporting
+this project's own values), **`Auto` does not hide the GPU here**; the spoof appears only when something asks
+for it. The 2026-12-03 sessions really did log `0x1002 / 0x73df` with no `dxvk.conf` anywhere, and the difference
+between then and now is the inherited shell environment — `DXVK_ENABLE_NVAPI=1`, `DXVK_LOG_LEVEL=error`, and a
+`DXVK_CONFIG` carrying the non-existent key `dxgi.hideNvidiaGpuInfo` — none of which is inherited any more.
+`[INFERENCE]`: which of those caused the old hiding is not established, and it no longer matters.
+
+The hypothesis itself is what matters, and it is closed: the full-chain session that got kicked at 12m29s had
+`hideNvidiaGpu = False` read back out of its own `/proc/1676270/environ`, and `Auto` measures as no-hiding too,
+so in every session that was kicked DXGI, D3D9 and NVAPI agreed on the real RTX 2070 Max-Q. There was no
+two-identity mismatch to detect. `gpu show|hide` stays in the script as a control, `gpu default` is the
+configured state.
+- No `dxgi.hideNvidiaGpuInfo` string exists in any of those dlls (0 hits), so that key in the Lutris test
+  config (`~/.var/app/net.lutris.Lutris/config/lutris/games/mabinogi-lutris-test.yml`) was a silent no-op:
+  the experiment it looks like it configured never changed anything.
+- Tooling: `core/start_mabi.sh gpu show|hide|default` and the Settings dropdown. Pass criterion after a
+  session: `grep -c 'Hiding actual GPU' logs/session.log` — 0 with `show`, ≥1 with `hide`.
+- First A/B run: 14:13:20, baseline GE-Proton11-16 with `gpu show`, recorder `logs/ngs-watch-20261205-141320.csv`.
+
+The wine-10 play attempt this morning was lost to a contaminated run: my launcher tree came up at 14:04:56
+(pid 1575350…) and a **second** launcher tree at 14:05:38 (pid 1591283…) in the same prefix, so two sessions
+overlapped — the multi-instance pattern NGS itself reads. The client died at 67 s and nothing is provable from
+it. Two things are salvageable from those 109 s (`logs/ngs-watch-20261205-140518{.csv,-1.txt,-detail.txt}`):
+
+- `aes_procs=1` while the first tree's `appdata\client.exe` was up — the first `.aes` helper process ever seen
+  on this box (CyderBits' healthy-session signature, §4). Never yet observed across a whole session.
+- `appdata\client.exe` can appear about 1 s after the launcher with no click at all, which is how one `play`
+  produced a client that fast; two trees therefore mean two clients.
+
+### Which DXVK, if we stay on wine 11
+
+| build | wine | DXVK (`files/lib/wine/dxvk`) | vkd3d-proton (answers `d3d12.dll`) | upstream vkd3d | note |
+|---|---|---|---|---|---|
+| GE-Proton11-16-x86_64 — default; what the prefix pins hold | 11.0 Staging | v3.2-11-ga541938e3 | vkd3d-1.1-5788-g020fc9441 (the session log prints `v3.1-102-g020fc9441-GE-Proton`, same commit) | vkd3d-2.2-59 | newest on this box; renders the launcher, has held 10-25 min sessions |
+| dwproton-11.0-17-x86_64 | 11.0 CachyOS | v3.1.1-198-g829e377 | vkd3d-1.1-5718-gdb5628e | vkd3d-2.1-225 | one branch behind |
+| dwproton-10.0-26-x86_64 | 10.0 CachyOS | v2.7.1-564-ge3d3f69 | vkd3d-1.1-5180-g7373c84 | vkd3d-1.19-139 | two majors older, pre-3.0 D3D9 work; why a wine-10 A/B is not single-variable |
+
+Two corrections that table forced out of the tooling: `runner` used to print the **upstream** vkd3d number
+under a vkd3d-proton label (`files/lib/vkd3d/version`), now `vkd3d_ver()` reads
+`files/lib/wine/vkd3d-proton/version` and both call sites say `vkd3d-proton`. And the 14:13 session's pins were
+checked rather than assumed: `play` re-pinned `d3d9`, `dxgi`, `d3d11` in **both** arch trees byte-identical to
+GE-Proton11-16's files (mtime 14:13:27, `cmp` clean on all six), so the GPU A/B really is single-variable.
+Caveat on the pass criterion: `logs/session.log` only carries GPU-layer output for processes whose stderr this
+script owns, and this launcher tree logged vkd3d-proton init but no DXVK lines at all — so a clean
+`grep -c 'Hiding actual GPU'` proves the setting reached the processes we capture, not that the client agreed.
+The client's own GPU string still needs an in-game read (DXVK HUD `devinfo`) or its log location.
+
+Read: keep **v3.2-11 (GE-Proton11-16)** — newest GPU side verified here, and the community Lutris config pins
+the same build (`dxvk_version: ge-proton11-16`). Don't chase older DXVK releases for the NGS problem: no
+version change has ever moved the kick, and if a wine-10 session ever wins, de-confound by hand-pinning v3.2's
+d3d dlls into that prefix rather than accepting 2.7.1.
+
+### The launcher is not crashing: it is sitting on a rejected auto-login
+
+- Its own Electron breadcrumbs (`pfx/drive_c/users/steamuser/AppData/Roaming/NexonLauncher/sentry/scope_v2.json`)
+  end with `POST https://www.nexon.com/api/account/v1/login/launcher/autologin` → **HTTP 400** at 14:13:41, then
+  `app.browser-window-focus`, then one more `app.gpu-info-update` at 14:15:40 — and nothing else for 15 minutes
+  while the watcher held `launcher=8`, `game=-1`. Sentry logged no exception and no `render-process-gone`: this is
+  a login wall, not a crash. Read that file first whenever "the launcher comes up and then nothing happens"; it
+  separates "Nexon said no" from "the renderer died" with no debugger involved.
+- The window side agrees: `Nexon Global Launcher` is `IsViewable` at 1024x648 and focused, and the 800x300
+  `NexonLauncher` splash is unmapped, i.e. start-up finished. (A root-window `x11grab` of this desktop came back
+  pure black with no panel in it — Mutter composites and the root pixmap is stale, so that capture proves
+  nothing. Don't chase it.)
+
+### The shell leaks a whole Proton environment into every session
+
+`printenv` in the terminal these sessions get started from holds variables nothing in this project wrote:
+`DXVK_CONFIG` (carrying `dxgi.hideNvidiaGpuInfo`, a key that does not exist), `DXVK_ENABLE_NVAPI=1`,
+`DXVK_LOG_LEVEL=error`, `PROTON_DXVK_D3D8=1`, `WINEESYNC=1`, `WINEDEBUG=-all`, `WINEDLLOVERRIDES`,
+`WINEPREFIX`, `PROTON=…`. Three real consequences: `DXVK_ENABLE_NVAPI` is exactly the switch DXVK's `Auto`
+GPU-spoof rule keys on, `WINEESYNC=1` asks Wine for esync on a box that has ntsync, and `DXVK_LOG_LEVEL=error`
+is why `Hiding actual GPU` stopped appearing in `logs/session.log` — which silently voided the log-based pass
+criterion. `export_toggles` now scrubs `DXVK_ PROTON_ WINE_ VK_ __VK_ __GLX_ __NV_` from the inherited
+environment before exporting this project's own values, and keeps a `WINEDEBUG=+…` typed on the command line as
+an escape hatch. New `gpucheck` answers the spoofing question directly instead of hoping a session log shows it:
+it runs the runner's `xalia.exe` (the process whose DXVK header every readable session log has carried, and which
+maps `system32/dxgi.dll`) under `DXVK_LOG_LEVEL=info`, and refuses while a session is up — verified, it listed the
+9 live pids and stopped.
+- Column check on the §8 `aes_procs` claim, because the CSV has 15 fields and it is the last one: the 14:05 run
+  holds `aes_procs=1` **and** `bc_mods=2` for the whole life of `appdata\client.exe` (rows at 1, 14, 27, 42, 56 s)
+  and drops both to 0 when it dies at 67 s. The live launcher-only session has `aes_procs=0` in all 49 rows, as
+  expected with no client. So the `.aes` helper and two BlackCipher-mapped modules appear exactly while a client
+  exists — the closest thing to CyderBits' healthy signature this box has produced.
+
+## 9. Unknowns that decide the endgame
+
+- Whether the server needs a *signed handshake* from the shield (kernel-driver-backed) or only the
+  user-mode helper's report. If the former, no Wine-side arrangement can work and the answer is a
+  Windows host/VM with the driver — every "kernel driver fails to initialize" report points there.
+- The exact BlackCipher pipe name/session for Mabinogi (rebecca: `<random>true</random>`, so names
+  are per-session; the `detail.txt` handle/`ss` inventory is how we catch it).
+- Whether `client.exe` ever exits with `0xE0300000` (rebecca's watchdog status). Not observable from
+  the host without ptrace; the closest proxies are the BC log byte freeze at the death second, the
+  launcher surviving while the client dies, and the thread `wchan` blocks in the last sample.
+
+## 10. 2026-12-05 14:47-14:59 — the first session with the whole chain up, and it was still kicked
+
+The GPU A/B session: baseline GE-Proton11-16 (DXVK v3.2-11) with `dxgi.hideNvidiaGpu = False` and
+`d3d9.hideNvidiaGpu = False`. Not assumed: both keys were read back from the **client's own**
+`/proc/1676270/environ`, and that process maps the pinned `system32/d3d9.dll` + `dxgi.dll`.
+
+| time | event | source |
+|---|---|---|
+| 14:13:41 | launcher `autologin` → HTTP 400, sat on the login wall for 33 min | `sentry/scope_v2.json` breadcrumbs |
+| 14:46:59 | `ui.click div.ownedBt > button.mainBt.playBt` | same |
+| 14:47:00 | `POST /api/passport/v2/passport` 200, then `Launch command: C:\Nexon\Library\mabinogi\appdata\client.exe code:1622 verstr:248 ver:248 locale:USA env:Regular … logip:35.162.171.43 logport:11000 chatip:54.214.176.167 chatport:8002 -NXAL /P:NP12:us:0:<account-id>:<token> -bgloader`, `app launched: 10200` | same |
+| 14:47:10 | `BlackXchg.log` written (the handshake) and never touched again after that | BC dir mtimes |
+| 14:47→14:59 | watcher steady: `aes_procs=1` (`BlackCipher64.aes`, pid 1677136, alive the whole 12m19s), `bc_mods=2`, `g_threads=68`, `g_tcp=5`; chat socket to `54.214.176.167:8002` `ESTAB` in every sample | `ngs-watch-20261205-141320.csv`, `-detail.txt` |
+| 14:59:22.77 | `BlackCall64.log` and `NGClient64.log` both written | `…-145104-1.txt` |
+| 14:59:24.98 | `BlackCipher64.log` written | same |
+| 14:59:31 | client gone after **753 s** of play; launcher and xalia survive; sockets still `ESTAB` in the last sample; no `.dmp` anywhere on the prefix | watcher, `find -iname '*.dmp'` |
+| 14:59:53 | launcher reports the ended session to `nxl.log.nexon.io` and `api/nxlog` | breadcrumbs |
+| on screen | `Server cannot be reached.` / `You have been kicked by Nexon Game Security for suspicious game or client behavior.` over the client's own login window, which it fell back to | user screenshot |
+
+What that kills:
+
+- **§5 hypothesis 1 — the helper stage does not complete — is false.** For the first time on this box the
+  `.aes` helper lived for the entire session with two BlackCipher-mapped modules in the client, and the drop
+  still landed. The healthy-looking chain is not sufficient.
+- **The GPU-identity mismatch is not the trigger.** With both hide keys explicitly `False`, verified inside the
+  client, the drop came at 12m29s — the same band as the default/Auto sessions (10m41s and 24m58s).
+  `gpu show|hide` stays as a control, but it is not the variable.
+- **It was not a dropped connection.** The chat socket was still `ESTAB` in the final sample, no CrashReporter
+  dump exists, and the client returned to its own login UI with the NGS text: it was told, then exited itself,
+  ~9 s after the BC logs were last written.
+
+Kick clock: 10m41s, 12m29s, 24m58s — no fixed interval, so a periodic check whose *content* decides, not its timing.
+
+Still different from a reported-working session, best-supported first:
+
+1. **No NGS service and no kernel driver, in every session** (`NGS service: not running`; the SCM hand-off makes
+   the host exit, §3). Tonight proves the user-mode helper alone does not substitute for it.
+2. **What the fingerprint stage cannot open.** Tonight's `detail.txt` shows Wine's `\\?\unix/...` module paths and
+   `/dev/nvidia*`, but nothing that proves a *failed* open. Answer it without ptrace — attaching strace to a
+   BC-protected process is itself a debugger signature and could cause the kick:
+   `WINEDEBUG=-all,+file ./start_mabi.sh play`, then grep for failed opens of `\\.\PhysicalDrive*`, other `\\.\`
+   devices, and service pipes.
+3. Foreign-module scan hits (`x86_64-unix/ntdll.so`, `win32u.so`, `winex11.so`, `winepulse`/`winealsa`, DXVK's
+   `d3d9`/`dxgi`) — CrossOver sessions carry the same set, so this only matters as part of a composite.
+
+Dead end, so nobody re-tries it: the BC logs are not single-byte or fixed-period XOR — sweeping all single bytes
+and key lengths 1-16 over the last 20 KB of `BlackCipher64.log`, `BlackCall64.log`, `NGClient64.log` and
+`BlackXchg.log` produced no ASCII candidate. What the client reported has to come from the client-side channel or
+the server's answer, not these files.
+
+Method note: this run still carried the leaked `DXVK_ENABLE_NVAPI=1` / `DXVK_LOG_LEVEL=error` (the launcher was
+started before `export_toggles` began scrubbing). The next run is the first with a fully owned environment:
+`gpucheck` both ways first, then one controlled play.
+
+## 11. 2026-12-05 15:23-17:00 — wine 10 with the GPU side pinned: four times the fuse, same kick
+
+`gpupin` (§8) is what made this A/B possible: the wine build changed and the GPU side did not. Same prefix,
+same launcher install, same 16 GB client, same account, same launcher switches, same `DXVK_CONFIG` (hud fps +
+144 cap, GPU reporting left at DXVK's own Auto).
+
+| | this run | the §10 run kicked at 12m29s |
+|---|---|---|
+| wine | `dwproton-10.0-26-x86_64` (wine-10.0 CachyOS) — `WINELOADER=` read out of the client's own `/proc/1950761/environ` | GE-Proton11-16 (wine-11.0 Staging) |
+| GPU dlls | `system32/d3d9.dll` + `dxgi.dll` mapped by the client, md5 `e1ecbe81…`, identical to GE-Proton11-16's DXVK v3.2-11 (`gpupin`) | same build, same md5 |
+| VC++ | dwproton-10's own copies, `ucrtbase` md5-matched in `status` | GE's copies |
+| inherited environment | scrubbed: no `DXVK_ENABLE_NVAPI`, no `WINEESYNC`, no `DXVK_LOG_LEVEL`, no stale `DXVK_CONFIG` in the client's environ | all three leaked (§10 method note) |
+| NGS service | not running (SCM hand-off, §3) | not running |
+| BC chain | `aes_procs=1` (`BlackCipher64.aes`), `bc_mods=2`, client threads 66-67 — the same in all 258 samples | same signature |
+
+| time | event | source |
+|---|---|---|
+| 15:23:33 | watcher starts, 10 s period | `ngs-watch-20261205-152333.csv` |
+| 15:24:3x | `client.exe` pid 1950761, `code:1622 verstr:248 ver:248 locale:USA env:Regular` | watcher, launcher cmdline |
+| 16:04:53 | `BlackCipher64.log` written — BC's periodic reporting still running 40 min in, no consequence | BC dir mtimes |
+| 16:22:48 | `BlackCipher64.log` written again, 58 min in | same |
+| 17:00:03→17:00:22 | the game socket (`35.160.179.201:11021`) and the chat socket (`54.214.176.167:8002`) both gone; `g_tcp` 3 → 2, client threads 66 → 65 | `ngs-watch-20261205-162410.csv` |
+| ~17:00:4x | the same two dialogs as §10 on the client's own login window: "Server cannot be reached." / "You have been kicked by Nexon Game Security for suspicious game or client behavior." | user screenshot |
+| 17:01:05 | `BlackCipher64.log` written ~45 s *after* the sockets died | BC dir mtimes |
+| 17:01:39 | client process still alive at that modal (pid 1950761, 5810 s, RSS 5.6 GB), `aes=1`, `bc_mods=2`; two sockets left (443 and the log endpoint `35.166.21.177:8913`); no `.dmp` | watcher, `ps`, `ss`, `find` |
+
+Kick at **95m30s** of client uptime (client started 15:24:48, session dropped between 17:00:03 and 17:00:22).
+Every kick on this box is now 10m41s, 12m29s, 24m58s (wine 11) and 95m30s (wine 10): wine 10 did **not**
+remove the kick, it pushed it out roughly four times. Right up to the drop the chain looked exactly like §10's
+— `aes=1`, `bc_mods=2`, 65-66 client threads, no helper loss, no dump — and it again began with the game and
+chat sockets vanishing. Two differences from §10 worth recording: BC wrote *after* the event rather than
+freezing ~9 s before it, and the client stayed alive at the modal instead of exiting.
+
+What this changes:
+
+1. **No fix, a longer fuse.** Wine 10 with the GPU side pinned survives every previously recorded kick point
+   and then receives the same one. `dwproton-10.0-26` + `gpupin GE-Proton11-16` stays the shipped default as
+   the configuration with the longest measured sessions, and every place that implied it got past the kick
+   now says kicked at 95m30s (README, `core/README.md`, both script headers).
+2. **Two variables moved between §10 and §11**, so the 4× was not yet attributable to the wine build: §10 also
+   carried the leaked `WINEESYNC=1` / `DXVK_ENABLE_NVAPI=1` / `DXVK_LOG_LEVEL=error` / stale `DXVK_CONFIG`. §12
+   settles it: with the environment scrubbed, wine 11 was kicked **sooner**, not later.
+3. The kick is still best described as *server-side revocation*: sockets cut first, chain otherwise intact,
+   no crash artifact, BC reporting afterwards. Nothing local died.
+4. Whether the in-client exception records (`WINEDEBUG=-all,+seh`) match the non-canonical-rip access
+   violations the standalone broker takes on wine 11 (§6): tested in §12. They do not.
+
+Closing detail at 17:08:32, 7½ min after the kick: the whole tree went down in one sample — launcher, runtime,
+utility, `xalia.exe`, `BlackCall64.aes` and both BC module mods all zero, `thr=0`, `tcp=0` — with
+`BlackCipher64.log` written at 17:08:25 as BC's teardown report and still no `.dmp` and no
+`CrashReporter.ini`. On wine 10 the kick therefore leaves a *living* client sitting at the modal until the user
+closes it (process lifetime 1h43m28s, playable session 95m30s), where §10's wine-11 client closed itself ~9 s
+after its BC logs froze. Recorder note for the next run: the watcher's `-1.txt` snapshot is header-only,
+because by the time it fires the client's `/proc` maps are already gone; the module map is in the
+`-detail.txt` written at the previous interval.
+
+## 12. 2026-12-05 17:18-18:31 — the control: wine 11 with the environment scrubbed, kicked *sooner*
+
+One variable moved from §11: `runner GE-Proton11-16-x86_64` puts wine 11 (GE-Proton11-16 Staging) back in
+charge, the GPU side staying md5-pinned to that same build's copies, and this time the environment came from a
+clean shell. Read off the launched process rather than assumed (`/proc/<pid>/environ`):
+`DXVK_CONFIG=dxvk.maxFrameRate = 144; dxvk.hud = fps`, `DXVK_FILTER_DEVICE_NAME=NVIDIA`,
+`DXVK_STATE_CACHE_PATH=…/GLCache`, `PROTON_USE_XALIA=1`, PRIME offload to the dGPU, `WINEDEBUG=-all,+seh` —
+and **no** `WINEESYNC`, **no** `DXVK_ENABLE_NVAPI`, **no** `DXVK_LOG_LEVEL`, **no** `dxgi.hideNvidiaGpu`. That
+last one matters on its own: when it was set (from the Lutris profile, §7/§10) DXVK reported
+`vendor ID 0x1002 / device ID 0x73df` — an AMD identity on an NVIDIA card, with NVAPI and the driver still
+saying NVIDIA. It is now out of every launch path, and `grep 'Hiding actual GPU' logs/session.log` is 0 hits
+for every run since. Account: a spare character (`sashjin`), not the §10/§11 one.
+
+| time | event | source |
+|---|---|---|
+| 17:18:41 | `play` under wine 11 | session start |
+| 17:20:53 | `client.exe` pid 2925397 | watcher, `ps -o lstart` |
+| 17:23:07 | world entered: game `35.160.179.201:11021` (fd 735) and chat `54.214.176.167:8002` (fd 621) established — the same two endpoints as §11 | 2 s endpoint log |
+| 17:29:02 | both endpoints still `ESTAB` | endpoint log |
+| **17:29:05** | game fd 735 gone; chat fd 621 gone in the next sample | endpoint log |
+| 17:29:17 / 17:30:16 | watcher `g_tcp` 4 → 3 → 2, with `aes=1`, `bc_mods=2`, 67 threads before, during and after | CSV |
+| 18:31:11-13 | BC's three logs written at teardown, when the tree was closed; no `.dmp`, no `CrashReporter.ini` | mtimes, `find` |
+
+**Kick: 5m56s of play (17:23:07 → 17:29:05), 8m10s of client uptime.** All recorded kicks now:
+
+| wine | environment | play time to the kick |
+|---|---|---|
+| 11 (GE-Proton11-16) | leaked Lutris env (`WINEESYNC=1`, nvapi, `hideNvidiaGpu`) | 10m41s |
+| 11 | leaked Lutris env, full chain | 12m29s |
+| 11 | leaked Lutris env | 24m58s |
+| 11 | **scrubbed** | **5m56s** |
+| 10 (dwproton-10.0-26) | scrubbed | **95m30s** |
+
+What that decides:
+
+1. **The wine build is the variable, not the environment.** Scrubbing made wine 11 *worse* (5m56s against a
+   10-25 min band), so `WINEESYNC=1` next to ntsync was never saving anything, and wine 10's 95m30s is not an
+   environment artifact. One sample per row, but the spread is 16× and the direction is consistent.
+2. Wine 11 clusters in 6-25 min however it is configured; wine 10 has not been kicked in under an hour. Two
+   runs still owed: wine 10 on the *same spare account* (rules out the account), and wine 11 without `+seh`
+   (removes tonight's tracing confound).
+3. **§6's access-violation link is dead for the client.** 40.5 MB of `+seh` trace over the session, `err:seh`
+   count **0** — no unhandled exception in the client at all, and the kick landed anyway. The non-canonical-rip
+   violations remain what §6 measured: an artefact of the standalone `NGService.exe` broker probe.
+4. The same signature a fourth time: game and chat sockets cut within ~3 s of each other, chain intact before
+   and after, no local process dying, BC writing only at teardown. The client again sat at the modal (17:29 →
+   closed at 18:31) rather than exiting by itself.
+5. Measurement note: `+seh` is not a free observer. The trace is front-loaded (30 MB in the first four minutes,
+   mostly startup unwinding, 40.5 MB for the whole 73-minute session), and unwinding every exception costs CPU
+   in a session whose length is the quantity being measured. Leave it off for kick-timing experiments.
+
+Recorder upgrades that came out of this run, now inside `start_mabi.sh watch`: a `g_peers` column naming every
+endpoint as `local>peer`, and a 2 s endpoint log in the same stem (`$out-sockets.txt`) — that is what pinned
+this drop to 3 s instead of §11's 19 s window. `$out-$snaps-census.txt` now keeps the last live
+module/endpoint census, because a snapshot fired after `client.exe` is gone reads an empty `/proc`.
+
+One lead for the wine 10 vs 11 mechanism, from the two runs' own censuses (`bc_census` maps only
+`client.exe`, so these are the client's own mappings) over an **equal 400 s window** from client start:
+
+| mapped only in the wine-11 client | mapped only in the wine-10 client |
+|---|---|
+| `libasound.so`, `winealsa.so` (ALSA reached directly, where wine 10 stayed on `winepulse`) | `mlang.dll` |
+| `kerberos.so/.dll`, `msv1_0.so/.dll` — wine 11's SSPI `Negotiate` pulling the NTLM and Kerberos packages | `oleacc.dll` |
+| `cfgmgr32.dll`, `cryptbase.dll` — device-configuration API reached | `wineopenxr.dll` |
+
+Identical on both sides: `BlackCall64.aes`, `NGClient64.aes`, `dbghelp`, `ntdll`, `secur32`, `ws2_32`,
+`winhttp`. **Hypothesis, not a conclusion:** BC's environment scan reads authentication-package and device
+enumeration, and wine 11 exposes `msv1_0`/`kerberos`/`cfgmgr32` inside the client where wine 10 does not. The
+cheap test is to hold the wine build fixed and remove those surfaces (`WINEDLLOVERRIDES` builtin→disabled on
+`cfgmgr32,kerberos,msv1_0`, `winealsa` out via `winealsa.drv`), then see whether the wine-11 fuse lengthens.

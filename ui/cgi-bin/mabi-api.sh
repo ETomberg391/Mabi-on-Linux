@@ -13,12 +13,47 @@ set -uo pipefail
 HERE=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)      # .../main/ui/cgi-bin
 UI=${HERE%/*}                                                      # .../main/ui
 CORE=${MABI_CORE:-"${UI%/*}/core"}                                # .../main/core
-GAMEDIR=${MABI_GAMEDIR:-"$HOME/Games/mabinogi"}
-RUNNER=${MABI_RUNNER:-"$HOME/Games/runners/dwproton-11.0-17-x86_64"}
+# The game folder and the wine build are a *setting* the page can change, resolved here the same way
+# mabi-launcher.sh resolves them: real environment, then ~/.config/mabinogi-launcher/config, then the
+# default. Nothing else in the interface gets to pick a prefix.
+CFGDIR=${XDG_CONFIG_HOME:-$HOME/.config}/mabinogi-launcher
+CFGF=$CFGDIR/config
+cfg_get() { [[ -r $CFGF ]] && sed -n "s/^$1=//p" "$CFGF" | tail -1; }
+cfg_set() { # cfg_set KEY VALUE -- one key rewritten, the others kept, and never a blank
+  local key=$1 val=$2
+  [[ -n $val ]] || return 1
+  mkdir -p "$CFGDIR" 2>/dev/null || return 1
+  { grep -v "^$key=" "$CFGF" 2>/dev/null; printf '%s=%s\n' "$key" "$val"; } >"$CFGF.tmp" &&
+    mv "$CFGF.tmp" "$CFGF"
+}
+GAMEDIR=${MABI_GAMEDIR:-$(cfg_get GAMEDIR)}; GAMEDIR=${GAMEDIR:-"$HOME/Games/mabinogi"}
+# The saved choice (this page's picker, `core/start_mabi.sh runner NAME`, `mabi-launcher.sh cli runner`)
+# outranks the installer's record $pfx/.mabi-runner, and the record is only the default. It used to be the
+# other way round, which made the picker silently lose to the build that first created the prefix: the page
+# could say one build was in use while the terminal ran another. Switching is safe because picking a build
+# re-pins the prefix's d3d and VC++ dlls to that build's copies in the same request, which is what `play`
+# re-checks on every launch anyway. $MABI_RUNNER still wins for a one-off A/B. Same order as
+# core/start_mabi.sh, mabi-launcher.sh and install_mabi_debian.sh, so page and terminal agree.
+RUNNER=${MABI_RUNNER:-$(cfg_get RUNNER)}
+RUNNER=${RUNNER:-$(cat "$GAMEDIR/pfx/.mabi-runner" 2>/dev/null)}
+RUNNER=${RUNNER:-"$HOME/Games/runners/dwproton-10.0-26-x86_64"}
+# Only the built-in default falls back; a build the page or MABI_RUNNER named and that is not installed
+# stays an error rather than quietly running the game on another wine. Same rule as core/start_mabi.sh.
+[[ -x $RUNNER/files/bin/wine ]] ||
+  [[ ! -x "$HOME/Games/runners/GE-Proton11-16-x86_64/files/bin/wine" ]] ||
+  RUNNER="$HOME/Games/runners/GE-Proton11-16-x86_64"
+# A bare build name resolves under ~/Games/runners; a path is taken as given (same as setrunner).
+[[ $RUNNER == /* ]] || RUNNER="$HOME/Games/runners/$RUNNER"
+# The GPU side (the DXVK / vkd3d-proton / nvapi / ICU copies the prefix holds) is a separate build, so the
+# page can change wine without moving DXVK underneath it. core/start_mabi.sh gpupin writes the setting.
+GPU=${MABI_GPU:-$(cfg_get GPUBUILD)}
+GPU=${GPU:-"$HOME/Games/runners/GE-Proton11-16-x86_64"}
+[[ $GPU == /* ]] || GPU="$HOME/Games/runners/$GPU"
+[[ -d $GPU/files/lib/wine/dxvk ]] || GPU=$RUNNER
 START_SH="$CORE/start_mabi.sh"
 INSTALL_SH="$CORE/install_mabi_debian.sh"
 
-WEB="$GAMEDIR/logs/web"
+WEB=$CFGDIR/web                    # token, httpd log, install job log/pid: the interface's own state
 SESSION_LOG="$GAMEDIR/logs/session.log"
 TOKF=$WEB/token
 ENVF=$WEB/env
@@ -43,6 +78,7 @@ kv_json() { # kv_json <key=value lines> -> "k":"v",... (tab-separated path+size 
     done
     printf '{%s}' "$out"
 }
+urldec()  { local s=${1-}; s=${s//+/ }; s=${s//%/\\x}; printf '%b' "$s"; }   # a folder may hold a space
 
 # --check text in, JSON out. The report is exactly what the CLI prints: "== N/6 stage" headers and
 # results prefixed "  ok    ", "  FAIL  ", "  ..    ", plus "  fix   " naming the command that would
@@ -76,7 +112,7 @@ load_session_env() {
         case $k in
           DISPLAY|WAYLAND_DISPLAY|XDG_SESSION_TYPE|XDG_RUNTIME_DIR|XDG_SEAT|XDG_VTNR|\
           DBUS_SESSION_BUS_ADDRESS|XAUTHORITY|GDK_BACKEND|QT_QPA_PLATFORM|LANG|LC_ALL|PATH|\
-          MABI_CORE|MABI_GAMEDIR|MABI_RUNNER|MABI_VERSION) export "$k=$v" ;;
+          MABI_CORE|MABI_VERSION) export "$k=$v" ;;
         esac
     done <"$ENVF"
 }
@@ -114,6 +150,9 @@ need_token_or() { # need_token_or -> answers the request itself when the cookie 
 }
 
 load_session_env
+# The core scripts take the folder and the build from the environment: export what was resolved above so
+# play/stop/probe all act on the folder the page is showing.
+export MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" MABI_GPU="$GPU"
 init_token || exit 0
 
 case $action in
@@ -150,6 +189,76 @@ case $action in
     case $v in on|graph|full|off) run_core "$START_SH" hud "$v" ;; *) json '{"ok":false,"out":"hud takes on|graph|full|off"}' ;; esac
     ;;
 
+  gpu)
+    need_token_or || exit 0
+    v=${QUERY_STRING#v=}
+    case $v in show|hide|default) run_core "$START_SH" gpu "$v" ;; *) json '{"ok":false,"out":"gpu takes show|hide|default"}' ;; esac
+    ;;
+  dir)
+    free=$(df -Pk "$GAMEDIR" 2>/dev/null | awk 'NR==2{printf "%.1f GiB", $4/1048576}')
+    json "{\"ok\":true,\"gamedir\":\"$(jesc "$GAMEDIR")\",\"free\":\"${free:-unknown}\",\"cfg\":\"$(jesc "$CFGF")\",\"saved\":\"$([ -r "$CFGF" ] && grep -q '^GAMEDIR=' "$CFGF" && echo yes || echo no)\"}"
+    ;;
+
+  setdir)
+    need_token_or || exit 0
+    d=$(urldec "${QUERY_STRING#dir=}")
+    d=${d/#\~/"$HOME"}
+    d=${d%/}
+    if [[ $d != /* || -z $d || $d == / ]]; then
+      json '{"ok":false,"out":"give an absolute path, or one starting with ~/. A new folder is a new install, not a move."}'; exit 0
+    fi
+    mkdir -p "$d" 2>/dev/null || { json "{\"ok\":false,\"out\":\"cannot create $(jesc "$d")\"}"; exit 0; }
+    mkdir -p "$CFGDIR" 2>/dev/null || { json '{"ok":false,"out":"cannot write the settings folder"}'; exit 0; }
+    cfg_set GAMEDIR "$d" || { json '{"ok":false,"out":"cannot write the settings file"}'; exit 0; }
+    GAMEDIR=$d; export MABI_GAMEDIR
+    free=$(df -Pk "$d" 2>/dev/null | awk 'NR==2{printf "%.1f GiB", $4/1048576}')
+    json "{\"ok\":true,\"gamedir\":\"$(jesc "$d")\",\"free\":\"${free:-unknown}\",\"out\":\"saved in $(jesc "$CFGF"). Install / repair and Run now act on it; nothing was moved, so an empty folder is installed from nothing.\"}"
+    ;;
+
+  runners)
+    # The list is core/start_mabi.sh's own answer, so the page can never offer a build the terminal does
+    # not see. Fields: name, wine version, DXVK, vkd3d-proton, in-use, built-this-prefix.
+    tsv=$("$START_SH" runner --list 2>&1)
+    rows=$(awk -F'\t' '{for (i=1; i<=6; i++) { gsub(/\\/,"\\\\\\\\",$i); gsub(/"/,"\\\"",$i) }
+            printf "%s{\"name\":\"%s\",\"wine\":\"%s\",\"dxvk\":\"%s\",\"vkd3d\":\"%s\",\"inuse\":\"%s\",\"built\":\"%s\"}",
+                   (NR>1 ? "," : ""), $1, $2, $3, $4, $5, $6 }' <<<"$tsv")
+    json "{\"ok\":true,\"runners\":[${rows}],\"saved\":\"$(jesc "$(cfg_get RUNNER)")\",\"built_by\":\"$(jesc "$(cat "$GAMEDIR/pfx/.mabi-runner" 2>/dev/null)")\",\"wine\":\"$(jesc "${RUNNER##*/}")\",\"gpu\":\"$(jesc "${GPU##*/}")\",\"gpu_saved\":\"$(jesc "$(cfg_get GPUBUILD)")\"}"
+    ;;
+
+  runner)
+    json "{\"ok\":true,\"runner\":\"$(jesc "$RUNNER")\",\"built_by\":\"$(jesc "$(cat "$GAMEDIR/pfx/.mabi-runner" 2>/dev/null)")\",\"saved\":\"$(jesc "$(cfg_get RUNNER)")\"}"
+    ;;
+
+  setrunner)
+    need_token_or || exit 0
+    r=$(urldec "${QUERY_STRING#runner=}")
+    r=${r/#\~/"$HOME"}
+    [[ $r == /* ]] || r="$HOME/Games/runners/$r"
+    if [[ ! -x $r/files/bin/wine ]]; then
+      json "{\"ok\":false,\"out\":\"no wine build at $(jesc "$r") -- install it first (core/install_mabi_debian.sh --runner $(jesc "${r##*/}"))\"}"; exit 0
+    fi
+    # the core script does the saving and the re-pin, so the window cannot half-apply a switch
+    run_core "$START_SH" runner "$r"
+    ;;
+
+  setgpupin)
+    need_token_or || exit 0
+    g=$(urldec "${QUERY_STRING#gpu=}")
+    g=${g/#\~/"$HOME"}
+    # `default` = this release's pairing, `follow` = the wine build's own DXVK, anything else a build name
+    # under ~/Games/runners or a path. core/start_mabi.sh does the saving and the re-pin of both arch
+    # trees, and refuses while a session is up, so the page cannot half-apply a switch.
+    case $g in
+      default|follow) run_core "$START_SH" gpupin "$g" ;;
+      *)
+        [[ $g == /* ]] || g="$HOME/Games/runners/$g"
+        [[ -d $g/files/lib/wine/dxvk ]] ||
+          { json "{\"ok\":false,\"out\":\"no DXVK under $(jesc "$g")/files/lib/wine/dxvk -- pick a build that ships one\"}"; exit 0; }
+        run_core "$START_SH" gpupin "$g"
+        ;;
+    esac
+    ;;
+
   log)
     if [[ -r $SESSION_LOG ]]; then
       json "{\"ok\":true,\"path\":\"$(jesc "$SESSION_LOG")\",\"out\":\"$(jesc "$(tail -n 200 "$SESSION_LOG")")\"}"
@@ -169,7 +278,7 @@ case $action in
       json '{"ok":false,"error":"an install is already running","job":"yes"}'; exit 0
     fi
     mkdir -p "$WEB" && rm -f "$JOBEXIT" && : >"$JOBLOG"
-    setsid env MABI_CORE="$CORE" MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" \
+    setsid env MABI_CORE="$CORE" MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" MABI_GPU="$GPU" \
       bash -c '"$0" --dir "$1" --no-run >"$2" 2>&1; printf "%s\n" "$?" >"$3"' \
       "$INSTALL_SH" "$GAMEDIR" "$JOBLOG" "$JOBEXIT" </dev/null >/dev/null 2>&1 &
     printf '%s\n' $! >"$JOBPID"

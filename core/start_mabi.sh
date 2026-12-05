@@ -9,10 +9,16 @@
 #   ./start_mabi.sh wine CMD...           wine command in this prefix (winecfg, regedit, cmd...)
 #   ./start_mabi.sh winetricks VERB...    winetricks verb in this prefix (vcrun2015, d3dx9, ...)
 #   ./start_mabi.sh probe                 key=value state for the web interface (one per line)
+#   ./start_mabi.sh watch [EVERY [UNTIL]] sample this prefix until the session ends (anti-cheat kicks)
+#   ./start_mabi.sh ngs [status|start|stop|run|keep|chain|dbg|install|stub|real] the Nexon Game Security Service
+#   ./start_mabi.sh runner [NAME]      list the wine builds on this box, or pick one (re-pins the dlls)
+#   ./start_mabi.sh gpu show|hide|default  what GPU DXVK reports to the game (anti-cheat fingerprint A/B)
+#   ./start_mabi.sh gpucheck [SECS]  what GPU DXVK will report in this prefix, without playing
+#   ./start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi dlls
 #
-# No Python anywhere in this project. umu-launcher is a Python program and so is Proton's own
-# `proton` wrapper (#!/usr/bin/env python3), so both are out: the dwproton build's wine is
-# called directly against the prefix, for setup as well as for play. Measured on this prefix:
+# No Python anywhere in this project, at install time or at play time. umu-launcher and Proton's own
+# `proton` wrapper (#!/usr/bin/env python3) are both out: the runner build's wine is called directly
+# against the prefix, and the prefix is seeded from that build's default_pfx by install_mabi_debian.sh.
 # `files/bin/wine cmd /c ver` answers "Microsoft Windows 10.0.22000" in 1.3 s and prints
 # "ntsync: up and running", i.e. Wine takes ntsync from the kernel by itself without Proton's env juggling.
 #
@@ -28,12 +34,73 @@
 
 set -uo pipefail
 
-# MABI_GAMEDIR / MABI_RUNNER let install_mabi_debian.sh drive a different prefix during setup;
-# play and status on this box need neither.
-GAMEDIR=${MABI_GAMEDIR:-$HOME/Games/mabinogi}
+# Where the game lives and which wine build runs it are one setting, saved at
+# ~/.config/mabinogi-launcher/config by the launcher's folder control (`dir`), and read the same way by
+# the interface's CGI and by install_mabi_debian.sh. Precedence: explicit environment (what the launcher
+# exports when it calls this script, and what install_mabi_debian.sh uses to drive a prefix under test),
+# then the saved choice, then the default -- so running this file from a terminal cannot end up driving a
+# different prefix from the one the window is showing.
+SETTINGF=${XDG_CONFIG_HOME:-$HOME/.config}/mabinogi-launcher/config
+setting_get() { [[ -r $SETTINGF ]] && sed -n "s/^$1=//p" "$SETTINGF" | tail -1; }
+setting_set() { # setting_set KEY VALUE -- rewrite one key, keep the rest, never write a blank
+    local key=$1 val=$2
+    [[ -n $val ]] || return 1
+    mkdir -p "${SETTINGF%/*}" 2>/dev/null || return 1
+    { grep -v "^$key=" "$SETTINGF" 2>/dev/null; printf '%s=%s\n' "$key" "$val"; } >"$SETTINGF.tmp" &&
+        mv "$SETTINGF.tmp" "$SETTINGF"
+}
+GAMEDIR=${MABI_GAMEDIR:-$(setting_get GAMEDIR)}; GAMEDIR=${GAMEDIR:-$HOME/Games/mabinogi}
 PREFIX="$GAMEDIR/pfx"
 INSTALL="$PREFIX/drive_c/Nexon/Library/mabinogi"
-RUNNER=${MABI_RUNNER:-$HOME/Games/runners/dwproton-11.0-17-x86_64}
+# Measured: the client only ever starts from the launcher (the /P: token it hands Mabinogi.exe lives
+# ~3600 s, so `wine Mabinogi.exe /P:...` straight out of the client folder just exits).
+# This release's pairing, measured 2026-12-05 against the NA live server with BlackCipher loaded. Kick times by
+# wine build, with the GPU dlls md5-pinned to GE-Proton11-16 in every case and the inherited environment
+# scrubbed in the last of them:
+#   wine 11 (GE-Proton11-16, Staging)      10m41s, 12m29s, 24m58s (leaked Lutris env), 5m56s (scrubbed)
+#   wine 10 (dwproton-10.0-26, CachyOS)   95m30s
+# The control is run (report §12): scrubbing the environment made wine 11 *worse*, so the build is what moves
+# the clock -- WINEESYNC / nvapi / DXVK_CONFIG leakage never was the variable. Nothing is fixed either way: the
+# same NGS dialog ("kicked by Nexon Game Security for suspicious game or client behavior"), game and chat
+# sockets cut within ~3 s of each other, BlackCipher's helper and both in-process module mods intact before and
+# after, no dump. wine 10 is the default because it is the only build measured past an hour. `runner NAME`
+# moves wine, `gpupin NAME` holds the GPU side still so an A/B is one variable (§6, §8, §11, §12).
+# Precedence matches ui/cgi-bin/mabi-api.sh, mabi-launcher.sh and install_mabi_debian.sh: explicit
+# $MABI_RUNNER (a one-off A/B), then the saved choice (`runner NAME`, the web picker), then the build the
+# installer recorded for this prefix ($PREFIX/.mabi-runner), then the default. Driving a prefix with another
+# build re-pins its d3d and VC++ dlls to that build's copies -- `runner NAME` does it on the spot and `play`
+# re-checks every launch (dxvk_stale / runtime_stale) -- so the switch is complete rather than half-applied.
+RUNNER_DEFAULT=dwproton-10.0-26-x86_64
+# The build whose DXVK / vkd3d-proton / nvapi / ICU copies go into the prefix when the wine build's own are
+# older (dwproton-10.0-26 ships DXVK v2.7.1), and the wine build to fall back to when RUNNER_DEFAULT is not
+# installed at all.
+GPU_DEFAULT=GE-Proton11-16-x86_64
+RUNNER=${MABI_RUNNER:-$(setting_get RUNNER)}
+RUNNER=${RUNNER:-$(cat "$PREFIX/.mabi-runner" 2>/dev/null)}
+RUNNER=${RUNNER:-$HOME/Games/runners/$RUNNER_DEFAULT}
+if [[ ! -x $RUNNER/files/bin/wine && $RUNNER == "$HOME/Games/runners/$RUNNER_DEFAULT" ]] &&
+   [[ -x $HOME/Games/runners/$GPU_DEFAULT/files/bin/wine ]]; then
+    # Only the *default* falls back: a build someone chose and did not install must stay an error, not
+    # quietly become a different wine.
+    echo "note: $RUNNER_DEFAULT is not installed -- wine falls back to $GPU_DEFAULT; get the default with core/install_mabi_debian.sh --runner $RUNNER_DEFAULT" >&2
+    RUNNER=$HOME/Games/runners/$GPU_DEFAULT
+fi
+# A bare build name (what --runner and the web picker speak) resolves under ~/Games/runners; a path is
+# taken as given.
+[[ $RUNNER == /* ]] || RUNNER="$HOME/Games/runners/$RUNNER"
+# Which build supplies the GPU side (d3d9/dxgi/d3d11/d3d8/d3d12, vkd3d, nvapi, icu) is separable from which
+# wine build runs the game, and it has to be: dwproton-10.0-26 ships DXVK v2.7.1 while the GPU side that has
+# run this client on this box is GE-Proton11-16's v3.2-11. Without the split, a wine A/B moves two things at
+# once. `gpupin NAME` freezes the GPU side; `runner NAME` deliberately does not touch it. Resolution:
+# $MABI_GPU, then the saved GPUBUILD setting, then GPU_DEFAULT; a build that ships no DXVK falls back to the
+# wine build itself, which is what `gpupin follow` asks for.
+GPU_BUILD=${MABI_GPU:-$(setting_get GPUBUILD)}
+case $GPU_BUILD in
+    '') GPU_BUILD=$GPU_DEFAULT ;;
+    /*) ;;
+    *)  GPU_BUILD="$HOME/Games/runners/$GPU_BUILD" ;;
+esac
+case $GPU_BUILD in ''|"$RUNNER") GPU_BUILD=$RUNNER ;; *) [[ -d $GPU_BUILD/files/lib/wine/dxvk ]] || GPU_BUILD=$RUNNER ;; esac
 WINE="$RUNNER/files/bin/wine"
 WINESERVER="$RUNNER/files/bin/wineserver"
 WT="$RUNNER/protonfixes/winetricks"
@@ -41,7 +108,19 @@ EXE="$PREFIX/drive_c/Program Files (x86)/Nexon/Nexon Launcher/nexon_launcher.exe
 ARGS=(--in-process-gpu)   # the launcher's UI is a CEF page; the flag it was verified with
 ENVF="$GAMEDIR/mabi.env"
 LOG="$GAMEDIR/logs/session.log"   # one log per game folder: two prefixes on one box must not overwrite each other's session
-GAME_PAT='nexon_launcher\.exe|nexon_runtime\.exe|nexon_client\.exe|xalia\.exe|Mabinogi\.exe|Client\.exe'
+# The game client is appdata\client.exe -- lowercase, and a different exe from the launcher's own
+# bin\nexon_client\nexon_client.exe. Measured from the launcher's breadcrumb store
+# (`Launch command:  C:\Nexon\Library\mabinogi\appdata\client.exe code:1622 verstr:248 ver:248
+# locale:USA env:Regular setting:file://data/features.xml log…`). The old pattern had `Client\.exe`
+# with a capital C, which matched neither, so the game was invisible to play's running-check, to
+# `status`, and to `stop` -- a playing client was only ever cleared by the wineserver kill. GAME_ROLE
+# tells the game from the launcher by demanding a path separator, so nexon_client.exe never reads as it.
+# \.aes is in the pattern because BlackCipher's helper images are separate processes in a healthy session
+# (CyderBits: BlackXchg.aes at +7.5 s, BlackCipher64.aes at +9.9 s, both alive for 20 min of play), and Nexon's
+# own troubleshooting says a leftover BlackCipher breaks the next NGS init -- so they belong to 'stop' too.
+GAME_PAT='nexon_launcher\.exe|nexon_runtime\.exe|nexon_client\.exe|xalia\.exe|[Cc]lient\.exe|Mabinogi\.exe|DwarfAxe\.exe|NGService\.exe|\.aes'
+GAME_ROLE='[\\/]client\.exe|Mabinogi\.exe|DwarfAxe\.exe'
+LAUNCHER_ROLE='nexon_(launcher|runtime|client)\.exe'
 # The dll set the prefix carries, in the layout Proton's own setup_dll_files produced: DXVK's
 # d3d11/d3d10core/d3d9/dxgi/d3d8 (pinned "native" in dll_overrides), vkd3d-proton's d3d12 pair and
 # the libvkd3d-* libraries Wine's wined3d imports (copied, never pinned), plus dxvk-nvapi and ICU.
@@ -49,9 +128,10 @@ GAME_PAT='nexon_launcher\.exe|nexon_runtime\.exe|nexon_client\.exe|xalia\.exe|Ma
 #  - with no pins Wine answers with its builtin dxgi: the launcher runs on the iGPU (0 MiB on the
 #    RTX 2070), and a prefix without the libvkd3d trio dies at once
 #    (err:module:import_dll Library wined3d.dll ... not found).
-#  - with d3d12/d3d12core pinned native the launcher's CEF GPU process dies ~12 s in, in every
-#    prefix; unpinned it stays up with 129 MiB on the dGPU. Mabinogi's client is D3D9, so a native
-#    D3D12 buys nothing here.
+#  - the d3d12 pair is copied in but left *unpinned*: a fresh GE-Proton prefix built on this box reaches
+#    the launcher UI on Wine's builtin d3d12, and Mabinogi's client is D3D9, so a native D3D12 buys
+#    nothing here. Lutris pins it native and works as well; the older note here ("pinning it kills the
+#    launcher's GPU process in every prefix") came from the pre-Electron launcher and does not reproduce.
 DXVK_DLLS='d3d9 d3d11 d3d10core dxgi d3d8'
 VKD3D_DLLS='d3d12 d3d12core'
 VKD3D_LIBS='libvkd3d-1 libvkd3d-shader-1 libvkd3d-utils-1'
@@ -68,25 +148,68 @@ mkdir -p "$GAMEDIR/logs"          # session.log lives here; created before anyth
 # wine_env. Without that second test a second prefix on the box -- a scratch install, a second game --
 # would be listed by play and killed by stop.
 HOST_WRAP='^(python3?|wine|wine64|wine-preloader|start\.exe|explorer\.exe|sh|bash|env)$'
-game_pids() {
-    local pid comm out=''
-    for pid in $(pgrep -f "$GAME_PAT" 2>/dev/null); do
+game_pids() { # game_pids [PATTERN] - this prefix's Windows processes; PATTERN narrows to one role
+    local pat=${1:-$GAME_PAT} pid comm st out=''
+    for pid in $(pgrep -f "$pat" 2>/dev/null); do
         comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
         [[ $comm =~ $HOST_WRAP ]] && continue
-        [[ $(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -cxF "WINEPREFIX=$PREFIX") == 1 ]] || continue
+        st=$(ps -o stat= -p "$pid" 2>/dev/null); [[ $st == Z* ]] && continue
+        [[ $(cat "/proc/$pid/environ" 2>/dev/null | tr '\0' '\n' | grep -cxF "WINEPREFIX=$PREFIX") == 1 ]] || continue
         out+=$pid$'\n'
     done
     printf '%s' "${out%$'\n'}"
 }
-game_ps() { ps -o pid=,comm= -p "$(game_pids | tr '\n' ',')" 2>/dev/null | head -6; }
+game_ps() { ps -o pid=,comm= -p "$(game_pids | paste -sd,)" 2>/dev/null | head -6; }
 
-# The same game running from a *different* prefix on this box. Nexon's launcher is single-instance
-# per machine: while another session holds it, a fresh launcher exits a few seconds in without ever
-# drawing its window, and nothing in the log says why. One line per other prefix.
+# launcher_window -> 0 as soon as this prefix owns a mapped window big enough to be the launcher's UI.
+# The proof has to come from the X server: the launcher's UI today is Nexon's Electron/CEF coreapp, which
+# renders through OpenGL, so DXVK never logs a frame for it. Measured on a fresh prefix: its window was up
+# at 1432x776 (owner pid = the prefix's own process) while session.log held nothing but two "ntsync"
+# lines -- the DXVK-only test below called that healthy launcher dead and restarted it. Wine publishes the
+# owning process in _NET_WM_PID, which is how the window is tied to *this* prefix and not the other one.
+launcher_window() {
+    local line wid geo w h pids pid
+    [[ -n ${DISPLAY:-} ]] || return 1
+    command -v xwininfo >/dev/null && command -v xprop >/dev/null || return 1
+    pids=$(game_pids)
+    [[ -n $pids ]] || return 1
+    while IFS= read -r line; do
+        line=${line#"${line%%[![:space:]]*}"}          # xwininfo indents one level per child window
+        wid=${line%% *}
+        geo=$(printf '%s\n' "$line" | grep -oE '[0-9]+x[0-9]+\+[0-9-]+\+[0-9-]+' | head -1)
+        [[ -n $geo ]] || continue
+        geo=${geo%%+*}                                   # 1432x776+4+30 -> 1432x776
+        w=${geo%x*}; h=${geo#*x}
+        (( w >= 200 && h >= 150 )) || continue           # skip 1x1 IME/utility windows
+        owner=$(xprop -id "$wid" _NET_WM_PID 2>/dev/null)      # "_NET_WM_PID(CARDINAL) = 12345"
+        owner=${owner##* }
+        for pid in $pids; do [[ $owner == "$pid" ]] && return 0; done
+    done < <(xwininfo -root -tree 2>/dev/null | grep -E '\("[a-z_0-9]+\.exe"')
+    return 1
+}
+# wait_rendered <seconds> -> 0 on either proof: a window of ours on screen, or DXVK drawing a frame.
+# The second is what Mabinogi.exe (D3D9 through DXVK) produces, and the only one available when there is
+# no X display to ask -- headless serve, or a box without x11-utils.
+wait_rendered() {
+    local end=$((SECONDS + $1))
+    while (( SECONDS < end )); do
+        sleep 2
+        if launcher_window || grep -q 'Presenter: Changing present mode' "$LOG"; then return 0; fi
+    done
+    return 1
+}
+
+# The same game running from a *different* prefix on this box. Two launcher sessions do coexist (measured:
+# two prefixes up side by side for 13+ minutes, each with its own window), so this is a caution and not a
+# veto -- but they share Nexon's download servers, the game folder if it is the same one, and a box that
+# has already seen a second launcher die within seconds while another session was up. One line per prefix.
 other_sessions() {
-    local pid wp seen='' out=''
+    local pid comm wp st seen='' out=''
     for pid in $(pgrep -f "$GAME_PAT" 2>/dev/null); do
-        wp=$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | sed -n 's/^WINEPREFIX=//p' | head -1)
+        comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
+        [[ $comm =~ $HOST_WRAP ]] && continue
+        st=$(ps -o stat= -p "$pid" 2>/dev/null); [[ $st == Z* ]] && continue
+        wp=$(cat "/proc/$pid/environ" 2>/dev/null | tr '\0' '\n' | sed -n 's/^WINEPREFIX=//p' | head -1)
         [[ -n $wp && $wp != "$PREFIX" && $seen != *"|$wp|"* ]] || continue
         seen+="|$wp|"
         out+="${out:+; }pid $pid in $wp"
@@ -124,6 +247,18 @@ migrate_env() { # migrate_env - DXVK 3.1.1 ignores DXVK_HUD/DXVK_FRAME_RATE-styl
 export_toggles() {
     migrate_env
     [[ -f $ENVF ]] || printf 'DXVK_CONFIG=dxvk.hud = fps; dxvk.maxFrameRate = 144\n' >"$ENVF"
+    # Any Proton/Lutris settings a shell happens to export leak into every session started from it, and this
+    # box's shell carries a whole set that nothing in this project wrote: DXVK_CONFIG with the non-existent
+    # key `dxgi.hideNvidiaGpuInfo`, DXVK_ENABLE_NVAPI=1, DXVK_LOG_LEVEL=error, PROTON_DXVK_D3D8=1,
+    # WINEESYNC=1, WINEDEBUG, WINEDLLOVERRIDES, WINEPREFIX, PROTON=... . Those are not cosmetic:
+    # DXVK_ENABLE_NVAPI flips DXVK's Auto rule for spoofing an NVIDIA GPU, WINEESYNC=1 asks Wine for esync on
+    # a box that has ntsync, and DXVK_LOG_LEVEL=error silences exactly the "Hiding actual GPU" lines the GPU
+    # A/B has to read back. So the child's environment starts from this project's own values only: scrub the
+    # inherited GPU/Wine namespaces, then export what the env file actually holds. wine_env sets the rest
+    # (WINEPREFIX, WINEDEBUG, WINEDLLOVERRIDES, VK_LOADER_*, PRIME offload) per command, so nothing is lost.
+    local k dbg=${WINEDEBUG:-}  # WINEDEBUG=+... typed on the command line stays an escape hatch
+    while read -r k; do unset "$k"; done < <(compgen -e | grep -E '^(DXVK|PROTON|WINE|VK_|__VK_|__GLX|__NV_)')
+    [[ -n $dbg ]] && export WINEDEBUG=$dbg
     local k v
     while IFS='=' read -r k v; do
         case $k in DXVK_*|PROTON_*) export "$k=$v" ;; esac
@@ -157,34 +292,103 @@ cfg_set() { # cfg_set KEY VALUE; VALUE=__unset__ drops the key from the config l
     CFG=$out
 }
 
-link_src() { # link_src <dll> -> the build's own copy, or nothing if this build has none
-    local dll=$1 dir
-    for dir in "$RUNNER/files/lib/wine/dxvk" "$RUNNER/files/lib/wine/vkd3d-proton" "$RUNNER/files/lib/vkd3d" "$RUNNER/files/lib/wine/nvapi" "$RUNNER/files/lib/wine/icu"; do
-        [[ -f $dir/x86_64-windows/$dll.dll ]] && { printf '%s/x86_64-windows/%s.dll' "$dir" "$dll"; return 0; }
+# Each arch needs its own copy. nexon_client.exe is PE32: the launcher's GPU process loads d3d9/dxgi from
+# SysWOW64, and Wine uses whatever is there instead of the 64-bit dll in system32. Leaving the seeded
+# symlink to Wine's builtin i386 dll in place is what keeps the login window from ever appearing.
+link_src() { # link_src <dll> <x86_64|i386> -> the build's own copy for that arch, if it ships one
+    local dll=$1 arch=$2 dir
+    case $arch:$dll in i386:nvapi64) dll=nvapi ;; i386:nvofapi64) return 1 ;; esac
+    for dir in "$GPU_BUILD/files/lib/wine/dxvk" "$GPU_BUILD/files/lib/wine/vkd3d-proton" "$GPU_BUILD/files/lib/vkd3d" "$GPU_BUILD/files/lib/wine/nvapi" "$GPU_BUILD/files/lib/wine/icu"; do
+        [[ -f $dir/$arch-windows/$dll.dll ]] && { printf '%s/%s-windows/%s.dll' "$dir" "$arch" "$dll"; return 0; }
     done
     return 1
 }
 d3d_dlls() { # d3d_dlls - the dlls this build can actually supply, prefixed or not
     local dll
-    for dll in $DXVK_DLLS $VKD3D_DLLS $VKD3D_LIBS $EXTRA_DLLS; do link_src "$dll" >/dev/null && printf '%s ' "$dll"; done
+    for dll in $DXVK_DLLS $VKD3D_DLLS $VKD3D_LIBS $EXTRA_DLLS; do link_src "$dll" x86_64 >/dev/null && printf '%s ' "$dll"; done
 }
-dxvk_stale() { # dxvk_stale -> 0 when a prefix d3d dll is missing or not the runner's build
-    local f want
-    for dll in $(d3d_dlls); do
-        f="$PREFIX/drive_c/windows/system32/$dll.dll"
-        [[ -f $f ]] || return 0
-        want=$(md5sum "$(link_src "$dll")" | cut -d' ' -f1)
-        [[ $want == $(md5sum "$f" | cut -d' ' -f1) ]] || return 0
+dxvk_stale() { # dxvk_stale -> 0 when a pinned d3d dll is missing or is not the runner's build copy
+    local pair dll src archdir arch f want
+    for pair in system32:x86_64 syswow64:i386; do
+        archdir=${pair%%:*}; arch=${pair##*:}
+        for dll in $(d3d_dlls); do
+            src=$(link_src "$dll" "$arch") || continue
+            f="$PREFIX/drive_c/windows/$archdir/$dll.dll"
+            [[ -f $f ]] || return 0
+            want=$(md5sum "$src" | cut -d' ' -f1)
+            [[ $want == $(md5sum "$f" | cut -d' ' -f1) ]] || return 0
+        done
     done
     return 1
 }
 link_dxvk() {
-    # Wine >= 9 runs 32-bit apps on the 64-bit host dlls (new WoW64), so system32 alone is what
-    # the 32-bit launcher and Mabinogi.exe use; that is how the verified prefix is laid out
-    # (its SysWOW64 has no d3d9.dll and the 32-bit client still renders on the dGPU).
-    local dll
-    for dll in $(d3d_dlls); do
-        cp -f "$(link_src "$dll")" "$PREFIX/drive_c/windows/system32/$dll.dll"
+    # Pin both trees: system32 gets the build's x86_64 copies, syswow64 its i386 copies. A runner
+    # upgrade, a launcher update or the seed's own symlinks can leave either side pointing at Wine's
+    # builtins, and 32-bit and 64-bit then disagree about who implements D3D.
+    # --remove-destination: a prefix may hold a symlink into the runner here; plain cp would follow it
+    # and rewrite the runner's own file.
+    local pair dll src archdir arch
+    for pair in system32:x86_64 syswow64:i386; do
+        archdir=${pair%%:*}; arch=${pair##*:}
+        for dll in $(d3d_dlls); do
+            src=$(link_src "$dll" "$arch") || continue
+            cp --remove-destination -f "$src" "$PREFIX/drive_c/windows/$archdir/$dll.dll"
+        done
+    done
+}
+
+# The VC++ runtime set the launcher's Electron coreapp loads (through ffi-napi), kept in the two
+# arch layouts the runner ships: system32 (x86_64) and syswow64 (i386). Proton re-copies these on
+# every launch via its config_info builtin_dll_copy list; winetricks' vcrun verbs put Microsoft's
+# copies there instead, and on those the coreapp kills itself during its own startup (4 MiB stack
+# overflow, 0xc00000fd, right after the version line in nexon_runtime_debug.log). So they are
+# re-pinned here exactly like DXVK's dlls: the fix is "the runner's copy wins", not a flag.
+# The older msvcr* names are what Mabinogi.exe's own D3DX9/XAudio side loads; the runner ships them for
+# both arches, so they belong in the same "the runner's copy wins" sweep as the 2015+ set.
+RUNTIME_DLLS='ucrtbase msvcp140 msvcp140_1 msvcp140_2 msvcp140_codecvt_ids vcruntime140 vcruntime140_1 vccorlib140 concrt140 msvcr80 msvcr90 msvcr100 msvcr110 msvcr120 msvcr120_app'
+runtime_src() { # runtime_src <arch> <dll> -> the runner's copy, when this build ships one
+    local f="$RUNNER/files/lib/wine/$1-windows/$2.dll"
+    [[ -f $f ]] && printf '%s' "$f"
+}
+runtime_stale() { # runtime_stale -> 0 when a runtime dll is missing or is not the runner's build
+    local dll src
+    for dll in $RUNTIME_DLLS; do
+        src=$(runtime_src x86_64 "$dll") || continue
+        [[ -f $PREFIX/drive_c/windows/system32/$dll.dll ]] || return 0
+        [[ $(md5sum "$PREFIX/drive_c/windows/system32/$dll.dll" | cut -d' ' -f1) == $(md5sum "$src" | cut -d' ' -f1) ]] || return 0
+    done
+    return 1
+}
+link_runtime() {
+    local dll src
+    for dll in $RUNTIME_DLLS; do
+        src=$(runtime_src x86_64 "$dll") && cp --remove-destination -f "$src" "$PREFIX/drive_c/windows/system32/$dll.dll"
+        src=$(runtime_src i386 "$dll") && cp --remove-destination -f "$src" "$PREFIX/drive_c/windows/syswow64/$dll.dll"
+    done
+}
+
+# What a build ships, for the picker and for `runner`. Read from files the builds carry, so answering
+# starts nothing: dxvk/version holds "<sha> dxvk (v3.1.1-198-g829e377)", and the wine version line costs
+# 3 ms to ask. A build that carries neither version file still lists, with blanks.
+dxvk_ver() { # dxvk_ver [BUILD] -> the DXVK version that build pins into a prefix
+    local f=${1:-$GPU_BUILD}
+    [[ -r $f/files/lib/wine/dxvk/version ]] &&
+        sed -n 's/.*dxvk (\(v[^)]*\)).*/\1/p' "$f/files/lib/wine/dxvk/version" | head -1
+}
+vkd3d_ver() { # vkd3d_ver [BUILD] -> the vkd3d-proton build that build ships, as git describe.
+    # Deliberately *not* files/lib/vkd3d/version: that file is upstream vkd3d (GE-Proton11-16 ships
+    # vkd3d-2.2-59 there), a different product from the vkd3d-proton behind d3d12.dll -- which is what
+    # every session log prints at startup ("vkd3d-proton - build: ... (v3.1-102-g020fc9441-GE-Proton)",
+    # commit 020fc9441, i.e. 5788 commits past the vkd3d-1.1 base tag the version file describes from).
+    local f=${1:-$GPU_BUILD} d
+    for d in "$f/files/lib/wine/vkd3d-proton/version"; do
+        [[ -r $d ]] && { sed -n 's/.*(\([^)]*\)).*/\1/p' "$d" | head -1; return 0; }
+    done
+}
+build_names() { # build_names - every build under ~/Games/runners that has a wine, one name per line
+    local b
+    for b in "$HOME"/Games/runners/*/; do
+        b=${b%/}; [[ -x $b/files/bin/wine ]] && printf '%s\n' "${b##*/}"
     done
 }
 dll_overrides() { # dll_overrides - DXVK's five, and only the ones the prefix really holds
@@ -196,6 +400,9 @@ dll_overrides() { # dll_overrides - DXVK's five, and only the ones the prefix re
 }
 wine_env() { # wine_env - the environment every Wine process in this prefix gets
     export_toggles
+    # DXVK_STATE_CACHE_PATH below points here, and a game dir this project creates has no GLCache until
+    # something writes it; Proton's tool creates it as part of prefix setup, so do the same here.
+    mkdir -p "$GAMEDIR/GLCache"
     WINEPREFIX="$PREFIX" \
     WINEDEBUG=-all \
     WINEDLLOVERRIDES="$(dll_overrides)" \
@@ -207,6 +414,143 @@ wine_env() { # wine_env - the environment every Wine process in this prefix gets
     VK_LOADER_DRIVERS_SELECT='*nvidia*' \
     DXVK_FILTER_DEVICE_NAME=NVIDIA \
     "$@"
+}
+
+# ngs_snapshot <stem> - the evidence block written the moment the game client goes away, which is when a
+# server-side kick lands. BlackCipher's log *contents* are encrypted, so what the host can prove is sizes
+# and mtimes (they jump on the kick), the process list as of the last sample, and the launcher's breadcrumb
+# store, whose `Launch command:` line carries the game's command line and whose last entries bracket the
+# exit. Read entirely from the host; nothing here runs inside Wine, so the anti-cheat cannot see it.
+ngs_snapshot() { # reads w_start / w_game / w_game_end / w_launcher_end / w_lastps from the watch loop
+    local stem=$1 acdir sc
+    acdir=$(client_dir)/appdata/BlackCipher
+    {
+        echo "watch stopped $(date -Iseconds) after ${SECONDS}s"
+        [[ -n $w_start ]] &&
+            echo "launcher:      $(( ${w_launcher_end:-$(date +%s)} - w_start ))s up, from $(date -d "@$w_start" -Iseconds)"
+        if [[ -n $w_game ]]; then
+            echo "game client:   $(( ${w_game_end:-$(date +%s)} - w_game ))s up, from $(date -d "@$w_game" -Iseconds) (appdata\\client.exe)"
+        else
+            echo "the game client never came up while watching"
+        fi
+        echo; echo "anti-cheat files, newest first:"
+        find "$acdir" "$PREFIX/drive_c/ProgramData/Nexon/NGS" -type f \
+             -printf '%10s  %TY-%Tm-%Td %TH:%TM:%TS  %p\n' 2>/dev/null | sort -k2,2r -k3,3r | head -12
+        echo; echo "processes last seen (pid ppid comm elapsed_s):"; printf '%s\n' "$w_lastps"
+        sc=$(find "$PREFIX/drive_c/users" -path '*NexonLauncher/sentry/scope_v2.json' -printf '%T@ %p\n' 2>/dev/null |
+             sort -n | tail -1 | cut -d' ' -f2-)
+        if [[ -n $sc ]]; then
+            echo; echo "launcher breadcrumbs: $sc"
+            grep -ao 'Launch command:[^"]*' "$sc" | sed 's/^/  /'
+        fi
+        echo; echo "last 20 lines of $(basename "$LOG"):"; tail -20 "$LOG" 2>/dev/null
+        echo; echo "err: lines in $(basename "$LOG"): $(grep -c '^err:' "$LOG" 2>/dev/null)"
+    } >"$stem.txt"
+}
+
+# NGS = the "Nexon Game Security Service" (HKCU/HKLM Services\NGS, ImagePath
+# "C:\ProgramData\Nexon\NGS\NGService.exe -service", Type 0x110, Start=3 = demand-start, WOW64 32-bit,
+# LocalSystem). It is the user-mode half of BlackCipher: the binary's own strings carry
+# Service_BlackCipher::OnServiceRoutine and the build path D:\Work_NGS\NGS_04\... On Windows the launcher
+# starts it before the game; under Wine it never does -- measured over every session on this box,
+# NGService.log keeps its install-time mtime while BlackCipher inside client.exe logs the whole session.
+# Its kernel driver is not on disk at all (no NGS .sys anywhere; Wine cannot load a kernel driver), so the
+# shield always has a driver to miss. What the *service* being up changes server-side is untested, which is
+# what 'ngs start' exists to find out. Wine's SCM accepts the start ("started successfully") but the host
+# then exits within about a second, so read the process table for the truth, never the SCM's answer.
+ngs_installed() { # -> 0 when this prefix has the service binary and its registry key
+    [[ -f $PREFIX/drive_c/ProgramData/Nexon/NGS/NGService.exe ]] &&
+        grep -qa 'Services\\\\NGS\]' "$PREFIX/system.reg"
+}
+ngs_running() { pgrep -x 'NGService.exe' >/dev/null 2>&1; }   # comm is 15 chars max: "NGService.exe" fits
+ngs_driver() { # -> how many NGS/BlackCipher kernel drivers the prefix holds (0 everywhere under Wine)
+    find "$PREFIX/drive_c/windows/system32/drivers" -iname '*.sys' 2>/dev/null | grep -ciE 'ngs|black|shield'
+}
+# How the service can and cannot be started here, measured on this prefix: `wine net start NGS` answers
+# "started successfully" but the host is gone within a second; `NGService.exe -service` standalone returns
+# ERROR_ACCESS_DENIED (rc=5, Wine's StartServiceCtrlDispatcher hand-off); *without* -service it lives 3-10 s,
+# writes NGService.log a few hundred bytes at a time, opens no driver and no socket, and exits 0. It needs
+# no kernel driver of its own (nothing like \\.\NGS appears under +file tracing), so the missing piece is the
+# service host being *present*, not an unreadable driver -- which is what 'ngs keep' exists to sustain.
+ngs_scm_start() { wine_env "$WINE" net start NGS 2>&1; }
+ngs_run_bg() { # standalone: the only mode in which the host survives more than a second under Wine
+    wine_env setsid "$WINE" 'C:\ProgramData\Nexon\NGS\NGService.exe' >>"$GAMEDIR/logs/ngs-run.log" 2>&1 &
+}
+# The service's real image path, as the launcher installs it, and the stand-in used by 'ngs stub'.
+NGS_IMAGE='C:\ProgramData\Nexon\NGS\NGService.exe -service'
+NGS_STUB_IMAGE='C:\ProgramData\Nexon\NGS\stub\NGService.exe -service'
+NGS_STUB_DIR="$PREFIX/drive_c/ProgramData/Nexon/NGS/stub"
+ngs_image() { # the ImagePath this prefix's Services\NGS key holds, backslashes unescaped
+    sed -n '/Services\\\\NGS\]/,/^\[/p' "$PREFIX/system.reg" 2>/dev/null |
+        sed -n 's/^"ImagePath"=.*"\(.*\)"$/\1/p' | head -1 | sed 's/\\\\/\\/g'
+}
+ngs_image_set() { # ngs_image_set <image path> -- rewrite Services\NGS ImagePath (do it with no session
+    # running: services.exe reads the service table once, so a live session keeps the old image)
+    wine_env "$WINE" reg add 'HKLM\System\CurrentControlSet\Services\NGS' /v ImagePath /t REG_SZ /d "$1" /f
+    sleep 2
+}
+# msclassic's discriminator, generalized: a broken chain shows as "no helper process and its log frozen",
+# not as "the broker exited" (the broker is supposed to exit after handing off). Snapshot every shield
+# process the prefix gains for <seconds>, then report what each module log did meanwhile.
+ngs_watch() { # ngs_watch <seconds> <label>
+    local secs=$1 label=$2 bcd end seen='' pid f now was
+    bcd="$(client_dir)/appdata/BlackCipher"
+    local pre=$(for f in "$bcd"/*.log; do printf '%s\t%s\n' "$f" "$(stat -c%s "$f" 2>/dev/null)"; done)
+    end=$((SECONDS + secs))
+    while (( SECONDS < end )); do
+        for pid in $(game_pids 'NGService\.exe|\.aes'); do
+            [[ $seen == *" $pid "* ]] && continue
+            seen="$seen $pid "
+            printf '  [%s] +pid %-8s %-16s ppid %-8s %s\n' "$label" "$pid" "$(cat "/proc/$pid/comm" 2>/dev/null)" \
+                "$(awk '/^PPid/{print $2}' "/proc/$pid/status" 2>/dev/null)" \
+                "$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | cut -c1-84)"
+        done
+        sleep 0.2
+    done
+    [[ -n $seen ]] || echo "  [$label] no shield process at all: not even the broker"
+    printf '  [%s] module log bytes:' "$label"
+    for f in "$bcd"/*.log; do
+        now=$(stat -c%s "$f" 2>/dev/null)
+        was=$(printf '%s\n' "$pre" | awk -F'\t' -v k="$f" '$1==k{print $2}')
+        [[ ${now:-0} != "${was:-0}" ]] && printf ' %s %s->%s' "$(basename "$f")" "${was:-0}" "${now:-0}"
+    done
+    printf '\n'
+}
+ngs_restart() { # stop then start through the SCM; the answer is not evidence, so callers re-check /proc
+    wine_env "$WINE" net stop NGS >/dev/null 2>&1
+    sleep 1
+    wine_env "$WINE" net start NGS >/dev/null 2>&1
+    sleep 2
+}
+# Host-side census of the running client (E3 of ngs_status_report.md). Reading /proc is invisible to the
+# game, unlike ptrace or a debugger, which is exactly what BlackCipher watches for. Worth knowing: which
+# images it really mapped (native DXVK/xaudio copies belong to the set its YARA+PE scan walks), whether any
+# named-pipe handle exists at all (Wine's \\.\pipe\* are unix sockets, so they appear as socket:[...]),
+# where its TCP sessions go, and what every thread is parked in -- rebecca's IocpPipeConnection terminates
+# the process (ExitProcess 0xE0300000, "[+] Process is terminated because Thread [%x] is running") when a
+# monitored thread has not finished within a 5 s wait, so a thread sitting in the same wchan for every
+# sample is the thing to look for around a death.
+bc_census() { # bc_census <pid> -- one block on stdout
+    local pid=$1 t
+    [[ -d /proc/$pid ]] || return 0
+    echo "=== $(date -Iseconds) client pid $pid up $(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')s ==="
+    echo "-- mapped images outside windows\\system32:"
+    grep -oE '/[^ ]*\.(dll|exe|aes|so)' "/proc/$pid/maps" 2>/dev/null | sort -u |
+        grep -viE '/windows/(system32|syswow64)/' | sed 's/^/   /'
+    echo "-- handles:"
+    for t in "/proc/$pid"/fd/*; do readlink "$t" 2>/dev/null; done | sort | uniq -c | sort -rn | sed 's/^/   /'
+    echo "-- tcp sessions:"
+    ss -tanp 2>/dev/null | grep "pid=$pid," | sed 's/^/   /'
+    echo "-- child processes (BlackCipher's helpers are created by the client itself):"
+    for t in $(pgrep -P "$pid" 2>/dev/null); do
+        printf '   %s %-16s %s\n' "$t" "$(cat "/proc/$t/comm" 2>/dev/null)" \
+            "$(tr '\0' ' ' <"/proc/$t/cmdline" 2>/dev/null | cut -c1-96)"
+    done
+    echo "-- threads (tid comm wchan):"
+    for t in "/proc/$pid"/task/*; do
+        printf '   %s %s %s\n' "${t##*/}" "$(cat "$t/comm" 2>/dev/null)" "$(cat "$t/wchan" 2>/dev/null)"
+    done
+    echo
 }
 
 cmd=${1:-play}
@@ -225,23 +569,68 @@ case $cmd in
         # bin/ is a first run, not a broken install.
         [[ -f ${EXE%/*}/bin/nexon_client/nexon_client.exe ]] ||
             echo "  note: bootstrap only -- the launcher downloads bin/ (runtime + client, ~250 MB) on this first run"
-        if dxvk_stale; then link_dxvk; echo "re-linked DXVK into the prefix ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"; fi
+        # MABI_NO_PIN=1 leaves the prefix's own dlls exactly as they are. Self-healing is right for a
+        # player and wrong for a comparison: the good Lutris prefix came out of a play run with a
+        # different DXVK build than Lutris had linked into it, which silently changes what the two
+        # routes are being asked to do.
+        if [[ ${MABI_NO_PIN:-0} = 1 ]]; then
+            echo "  note: MABI_NO_PIN=1 -- leaving this prefix's DXVK and VC++ dlls untouched"
+        else
+            if dxvk_stale; then link_dxvk; echo "re-linked DXVK into the prefix ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"; fi
+            if runtime_stale; then link_runtime; echo "re-pinned the VC++ runtime dlls to $RUNNER's copies (that is what Proton keeps in a prefix)"; fi
+        fi
         other=$(other_sessions)
         [[ -z $other ]] ||
-            echo "warning: another launcher session is up ($other) -- Nexon's launcher is single-instance per machine, so this start may exit within seconds"
+            echo "warning: another launcher session is up ($other) -- the two can coexist, but run '$0 stop' in that folder first if this one dies early or its download stalls"
+        # Windows parity: the Nexon Game Security Service is present while the game runs. Our launcher never
+        # starts it, and that absence is the strongest local candidate for the 10-25 min server drops.
+        # MABI_NGS=1 (default) tries Wine's SCM once; MABI_NGS=keep also runs a keeper that relaunches the
+        # host whenever it dies -- the only way it stays present under Wine at all; MABI_NGS=0 starts
+        # nothing, which is the baseline for an A/B.
+        if [[ ${MABI_NGS:-1} = 0 ]]; then
+            echo "  note: MABI_NGS=0 -- not starting the Nexon Game Security Service"
+        elif ngs_installed; then
+            if ngs_running; then
+                echo "  NGS service already running (pid $(pgrep -x NGService.exe | tr '\n' ' '))"
+            else
+                ngs_scm_start | sed 's/^/  /'
+                sleep 2
+                if ngs_running; then
+                    echo "  NGS service up (pid $(pgrep -x NGService.exe | tr '\n' ' '))"
+                else
+                    echo "  NGS service: the SCM accepted it, but the host exited (Wine's SCM hand-off fails)"
+                fi
+            fi
+            if [[ ${MABI_NGS:-1} = keep ]] && ! pgrep -f "$0 ngs keep" >/dev/null 2>&1; then
+                setsid "$0" ngs keep "${MABI_NGS_KEEP:-3600}" >>"$GAMEDIR/logs/ngs-keep.log" 2>&1 &
+                echo "  NGS keep: relaunching the shield host for ${MABI_NGS_KEEP:-3600}s (it exits on its own in 3-10 s here)"
+            fi
+        fi
         echo "launching $EXE"
         echo "  wine $WINE ($("$WINE" --version 2>/dev/null))"
         wine_env setsid "$WINE" "$EXE" "${ARGS[@]}" >"$LOG" 2>&1 </dev/null &
-        for _ in {1..45}; do
-            sleep 1
-            pids=$(game_pids)
-            [[ -n $pids ]] && break
+        # A live nexon_client.exe proves nothing: the Chromium children outlive a dead browser process,
+        # and a windowless launcher sits there for minutes looking alive. What proves the launcher came up
+        # is its window on screen (launcher_window), or DXVK drawing a frame for the game. Startup is
+        # erratic as well: the same install drew its window at 10 s and refused at 20 s in repeated runs,
+        # so a miss restarts the launcher once before calling it broken.
+        rendered=''
+        for attempt in 1 2; do
+            if [[ $attempt -eq 2 ]]; then
+                echo "  no window after 90 s -- Nexon's launcher starts erratically, restarting it once" >&2
+                "$0" stop >/dev/null 2>&1
+                wine_env setsid "$WINE" "$EXE" "${ARGS[@]}" >>"$LOG" 2>&1 </dev/null &
+            fi
+            wait_rendered 90 && { rendered=1; break; }
         done
-        if [[ -n $pids ]]; then
-            echo "up (pid ${pids//$'\n'/ }); click Play in the launcher to enter the game"
+        if [[ -n $rendered ]]; then
+            echo "up (pid $(game_pids | tr '\n' ' ')); click Play in the launcher to enter the game"
             grep -E '^(DXVK_|PROTON_)' "$ENVF" | sed 's/^/  /'
+            grep -q 'err:virtual:virtual_setup_exception' "$LOG" &&
+                echo "note: a helper thread faulted (see $LOG) -- the launcher itself is up"
+            exit 0        # that grep is a note, not a verdict: without this a good start exits 1
         else
-            echo "did not come up -- last lines of $LOG:" >&2
+            echo "the launcher's processes are up but nothing was ever drawn -- last lines of $LOG:" >&2
             tail -12 "$LOG" >&2
             exit 1
         fi
@@ -258,14 +647,279 @@ case $cmd in
             echo "still up, forcing: $(echo "$pids" | tr '\n' ' ')"
             for pid in $pids; do kill -KILL "$pid" 2>/dev/null; done
         fi
-        # No pressure-vessel to chase any more: wineserver owns the session of exactly this
-        # prefix, so WINEPREFIX-scoped -k takes the rest of the wine tree with it.
-        pids=$(game_pids)
-        if [[ -n $pids && -x $WINESERVER ]]; then
+        # Always take the wineserver down, even when every game process answered SIGTERM: wine keeps
+        # services.exe/winedevice.exe/xalia registered afterwards, and the next start then opens a
+        # *second* wineserver for the same prefix (measured: two live wineservers, one per prefix
+        # inode, both holding their own copy of system.reg). Measured on this prefix: 'stop' printed
+        # "stopped" and left 1 wineserver + 2 winedevice.exe behind every time.
+        if [[ -x $WINESERVER ]]; then
             wine_env "$WINESERVER" -k >/dev/null 2>&1
             sleep 1
         fi
         [[ -z $(game_pids) ]] && echo "stopped" || { echo "warning: some processes remain"; game_ps | sed 's/^/  /'; }
+        ;;
+
+    ngs)
+        # ngs [status|start|stop|run|keep] - the Nexon Game Security Service, the user-mode shield that
+        # BlackCipher expects beside the game. The SCM's answer is not evidence (it says "started
+        # successfully" and the host then dies), so every branch re-reads the process table.
+        action=${2:-status}
+        ngs_installed || { echo "NGS is not installed in this prefix (no ProgramData/Nexon/NGS/NGService.exe)"; exit 1; }
+        case $action in
+            status)
+                if ngs_running; then
+                    echo "NGS service : running (pid $(pgrep -x NGService.exe | tr '\n' ' '))"
+                else
+                    echo "NGS service : not running -- NGService.log last written $(
+                        date -d "@$(stat -c %Y "$PREFIX/drive_c/ProgramData/Nexon/NGS/NGService.log" 2>/dev/null || echo 0)" '+%Y-%m-%d %H:%M')"
+                fi
+                echo "NGS image   : $(ngs_image)"
+                echo "NGS helper  : $(game_pids '\.aes' | tr '\n' ' ') -- CyderBits/msclassic: a BlackCipher or"
+                echo "                GRAP .aes helper must exist for the whole session; none is normal only"
+                echo "                when the game is not running"
+                echo "NGS driver  : $(ngs_driver) .sys in system32\\drivers (Wine cannot load a kernel driver, so this is always 0)"
+                ;;
+            start)
+                wine_env "$WINE" net start NGS 2>&1 | sed 's/^/  /'
+                sleep 2
+                if ngs_running; then
+                    echo "running (pid $(pgrep -x NGService.exe | tr '\n' ' '))"
+                else
+                    echo "the SCM accepted it, but the service host exited again -- it does not survive under Wine"
+                fi
+                ;;
+            stop)
+                wine_env "$WINE" net stop NGS 2>&1 | sed 's/^/  /'
+                ngs_running && echo "still running (pid $(pgrep -x NGService.exe | tr '\n' ' '))" || echo "stopped"
+                ;;
+            run)
+                ngs_run_bg; sleep 3
+                if ngs_running; then
+                    echo "running standalone (pid $(pgrep -x NGService.exe | tr '\n' ' ')); it exits by itself in 3-10 s"
+                else
+                    echo "the host exited at once -- see logs/ngs-run.log"
+                fi
+                ;;
+            keep)
+                # Sustain the shield host for a whole session: relaunch every 5 s. It ends by itself once
+                # this prefix owns no processes for a minute, so 'stop' does not have to know it exists.
+                limit=${3:-3600} idle=0
+                echo "keeping the shield service up: relaunch every 5s, until ${limit}s or the session ends"
+                while (( SECONDS < limit )); do
+                    ngs_running || ngs_run_bg
+                    sleep 5
+                    if [[ -z $(game_pids) ]]; then idle=$((idle + 1)); (( idle >= 12 )) && break; else idle=0; fi
+                done
+                pkill -x 'NGService.exe' 2>/dev/null
+                echo "keeper ended"
+                ;;
+            chain)
+                # Watch the vendor chain, not the broker's exit. A healthy run is: the SCM starts the broker
+                # -> the broker creates the helper .aes process, which stays alive for the whole session ->
+                # the named-pipe session. CyderBits (CrossOver, MapleStory V280, BlackCipher) measured
+                # BlackXchg.aes "100" at +7.5 s and BlackCipher64.aes <...> <game pid> at +9.9 s, both alive
+                # through 20 minutes of play; msclassic's break was exactly "helper absent, its log not
+                # updating" while the broker exited after handing off. So: a broker that exits quickly is
+                # normal, a helper that never appears is the failure. Both ways of starting the broker are
+                # tried, and the game's own BlackCipher folder is the cwd (CyderBits: cwd is a hard
+                # precondition). Nothing is invented here -- no fake per-session arguments, no fake registry
+                # keys -- because msclassic's lesson is that the vendor workflow has to be the one that runs.
+                bcd="$(client_dir)/appdata/BlackCipher"
+                [[ -d $bcd ]] || die "no $bcd -- the client is not installed"
+                echo "-- 1. broker through Wine's service control manager (what BlackCall64 asks for)"
+                # the broker is alive for 1-2 s under the SCM, so the watcher has to be running before the
+                # start, not after it; both SCM calls are guarded because a bad ImagePath leaves the service
+                # stuck in START_PENDING and 'net start' then blocks.
+                ngs_watch 14 scm & wpid=$!
+                sleep 0.5
+                wine_env timeout 20 "$WINE" net stop NGS >/dev/null 2>&1
+                sleep 1
+                wine_env timeout 20 "$WINE" net start NGS >/dev/null 2>&1
+                wait "$wpid"
+                echo "-- 2. broker started directly, cwd = the game's BlackCipher folder"
+                img=$(ngs_image); img="${img% -service}"   # start the image the service is registered with
+                # NGS talks about itself through OutputDebugString ("[NGS][00036] [SERVICE] Service start",
+                # "... StartServiceRoutine : 0 (1063)"), and Wine surfaces the debug channel on its +seh
+                # channel, so the broker's own words are readable. That channel must NEVER be turned on for
+                # the game: the debug channel is a debugger-facing facility and BlackCipher watches for
+                # exactly that (msclassic measured native ptrace breaking Wine's GetThreadContext). The game
+                # stays on -all and is watched through /proc instead, by watch's bc_census.
+                ( cd "$bcd" && wine_env setsid "$WINE" "$img" -service
+                      >>"$GAMEDIR/logs/ngs-chain.log" 2>&1 ) &
+                ngs_watch 15 direct
+                pkill -x 'NGService.exe' 2>/dev/null
+                echo "broker output: logs/ngs-chain.log ($(grep -c '^err:' "$GAMEDIR/logs/ngs-chain.log" 2>/dev/null) err: lines)"
+                ;;
+            dbg)
+                # NGS narrates itself through OutputDebugString: "[NGS][00036] [SERVICE] Command : ...",
+                # "[SERVICE] Service start", "[SERVICE] StartServiceRoutine : 0 (1063)". 1063 is
+                # ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, which is the whole explanation for the broker
+                # exiting at once (rc 5) when it is started outside the SCM -- that exit is not a Wine
+                # failure. Wine surfaces the debug channel on its +seh channel: launching the broker itself
+                # with WINEDEBUG=-all,+seh prints the [NGS] lines on both dwproton-10.0-26 and
+                # dwproton-11.0-17 (measured 2026-12-05), but only from the process that owns the channel,
+                # which is why `chain`'s backgrounded attempt shows none of them. Never enable the
+                # debug channel while the game runs: it is a debugger-facing facility and BlackCipher looks
+                # for exactly that (msclassic measured native ptrace breaking Wine's GetThreadContext). The
+                # game stays on -all and is watched through /proc instead, by watch's bc_census.
+                img=$(ngs_image); img="${img% -service}"
+                log="$GAMEDIR/logs/ngs-dbg.log"
+                ( cd "$(client_dir)/appdata/BlackCipher" 2>/dev/null || cd "$GAMEDIR"
+                  WINEDEBUG='-all,+seh' wine_env timeout 25 "$WINE" "$img" -service >"$log" 2>&1 )
+                if grep -q '\[NGS\]' "$log" 2>/dev/null; then
+                    grep -o '\[NGS\][^"]*' "$log" | sed 's/\\r.*//;s/^/  /' | sort -u | head -20
+                else
+                    echo "no [NGS] payload on the debug channel with $(basename "$RUNNER")"
+                    echo "  access violations it took: $(grep -c 'dispatch_exception code=c0000005' "$log")"
+                    echo "  non-canonical fault addresses: $(grep -o 'rip=ffff[a-f0-9]*' "$log" | sort -u | tr '\n' ' ')"
+                    echo "  (the payload shows only from the process that owns the debug channel; the same"
+                    echo "   run also counts faults: wine 11 takes access violations inside NGS, wine 10 none)"
+                fi
+                ;;
+            install)
+                # Nexon's own registration step. msclassic: "the exact game-shipped NGService.exe -install
+                # command returned zero", Wine registered NGS and the 4,299,144-byte broker landed in
+                # ProgramData\Nexon\NGS -- and that repair is what made their chain reach a live map. It may
+                # rewrite the Services\NGS key and that folder; the launcher's own repair re-installs NGS if
+                # it ever needs undoing.
+                echo "running NGService.exe -install (Nexon's switch, not ours)"
+                wine_env "$WINE" 'C:\ProgramData\Nexon\NGS\NGService.exe' -install 2>&1 | sed 's/^/  /'
+                echo "ImagePath now : $(ngs_image)"
+                echo "broker        : $(ls -la "$PREFIX/drive_c/ProgramData/Nexon/NGS/NGService.exe" 2>/dev/null |
+                    awk '{print $5" bytes, "$6" "$7" "$8}')"
+                echo "drivers       : $(ngs_driver) .sys matching ngs|black|shield"
+                ;;
+            stub)
+                # BlackCall64 supervises the service through the SCM -- its own strings carry OpenServiceW,
+                # StartService, QueryServiceStatus, QueryServiceConfigW, DeleteService -- and polls it over a
+                # named pipe (PeekNamedPipe). Nexon's host cannot survive here: 2-12 s, then
+                # EXCEPTION_ACCESS_VIOLATION at a garbage rip (ffffefffff6a8fce) right after Wine answers
+                # IOCTL_MOUNTMGR_QUERY_POINTS with fixme:mountmgr:harddisk_ioctl. So make the gate read green
+                # instead of trying to fix the unfixable: Services\NGS ImagePath -> a copy of Wine's own
+                # driver host, named NGService.exe. Measured here: Wine's SCM does pass the ImagePath
+                # argument (the cmdline came up as "...NGService.exe -service"), winedevice.exe stays alive as
+                # a service image where Nexon's host dies, and the process name is the one BlackCall looks
+                # for. The stand-in cannot answer the pipe, so a session with this in place says how much of
+                # NGS's check is "is the service running" and how much is the handshake. 'ngs real' undoes it.
+                src="$RUNNER/files/lib/wine/x86_64-windows/winedevice.exe"
+                [[ -f $src ]] || die "no winedevice.exe in $RUNNER/files/lib/wine -- cannot stub"
+                [[ -z $(game_pids) ]] || echo "note: a session is running; services.exe has the old image until it is restarted"
+                cur=$(ngs_image)
+                if [[ -n $cur && $cur != "$NGS_IMAGE" && ! -f $GAMEDIR/logs/ngs-imagepath.orig ]]; then
+                    printf '%s\n' "$cur" >"$GAMEDIR/logs/ngs-imagepath.orig"
+                fi
+                mkdir -p "$NGS_STUB_DIR"
+                cp -f "$src" "$NGS_STUB_DIR/NGService.exe"
+                ngs_image_set "$NGS_STUB_IMAGE"
+                ngs_restart
+                echo "NGS ImagePath now : $(ngs_image)"
+                if ngs_running; then
+                    echo "a process named NGService.exe is up (pid $(pgrep -x NGService.exe | tr '\n' ' '))"
+                    echo "it is Wine's driver host, not Nexon's shield: the SCM gate reads RUNNING, the pipe stays unanswered"
+                else
+                    echo "the stand-in exited too; Wine's SCM still answers RUNNING for a dead host, so trust the process table"
+                fi
+                ;;
+            real)
+                # put Nexon's own image back (the path installed by the launcher, or the one 'ngs stub' saved)
+                img=$(cat "$GAMEDIR/logs/ngs-imagepath.orig" 2>/dev/null); img=${img:-$NGS_IMAGE}
+                ngs_image_set "$img"
+                rm -rf "$NGS_STUB_DIR"
+                ngs_restart
+                echo "NGS ImagePath back to: $(ngs_image)"
+                if ngs_running; then echo "Nexon's host is up (it will not stay: 2-12 s here)"; else echo "Nexon's host is not up, as usual"; fi
+                ;;
+            *) die "ngs takes status|start|stop|run|keep|chain|stub|real" ;;
+        esac
+        ;;
+
+    watch)
+        # Correlate an NGS/BlackCipher kick with what was actually running when it landed. One CSV row per
+        # interval while this prefix owns processes; the row where `game` falls to 0 is the kick, and the
+        # launcher usually stays up afterwards, so the end of the CSV is not the end of the session.
+        # `g_peers` names every endpoint the client holds open (`local>peer`), so the row where a connection
+        # dies says *which* one: the game server, the chat server, a CDN or a Nexon reporting endpoint.
+        interval=${2:-10}
+        limit=${3:-21600}                       # 6 h; watch 10 3600 for a one-hour probe
+        cd "$GAMEDIR/logs" || die "no $GAMEDIR/logs"
+        out=ngs-watch-$(date +%Y%m%d-%H%M%S)
+        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,shield,anticheat_bytes,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers\n' >"$out.csv"
+        echo "watching $(basename "$PREFIX") every ${interval}s -> logs/$out.csv (+ $out-sockets.txt at 2s) (${limit}s, or until everything exits, or Ctrl-C)"
+        w_start='' w_game='' w_game_end='' w_launcher_end='' w_lastps='' gprev=0 snaps=0 w_played=0
+        # A snapshot taken once the client is gone reads a vanished /proc and comes out empty; the census the
+        # loop appends every interval is the record of what was actually mapped and connected.
+        last_census() { [[ -s $out-detail.txt ]] && tail -c 40000 "$out-detail.txt" >"$1-census.txt" 2>/dev/null; }
+        # The 15s rows say a connection count changed; this file says exactly when, to which peer, and in which
+        # TCP state - CLOSE-WAIT/FIN states live far shorter than one watch interval, and which endpoint dies
+        # (game server vs chat vs a Nexon reporting endpoint) is the difference between a revocation and a drop.
+        ( while :; do
+              ts=$(date +%s)
+              ss -tanp 2>/dev/null | awk -v t="$ts" 'NR > 1 && $1 != "LISTEN" &&
+                      $0 ~ /client\.exe|nexon_client|nexon_runtime|CrBrowserMain|CrUtilityMain|xalia\.exe|BlackCall|BlackXchg|NGClient/ {
+                          print t, $1, $4, $5, $6 }' >>"$out-sockets.txt"
+              sleep 2
+          done ) &
+        sockpid=$!
+        end=$((SECONDS + limit))
+        while (( SECONDS < end )); do
+            sleep "$interval"
+            pids=$(game_pids)
+            if [[ -z $pids ]]; then
+                [[ -n $w_start ]] || continue           # nothing started yet: keep waiting
+                w_launcher_end=$(date +%s)
+                if (( w_played )) && (( ! snaps )); then   # the whole prefix went away, client included:
+                    w_game_end=${w_game_end:-$(date +%s)}; snaps=$((snaps + 1)); ngs_snapshot "$out-$snaps"
+                    last_census "$out-$snaps"
+                    echo "everything this prefix owned exited at $(date +%H:%M:%S), client included -> logs/$out-$snaps.txt"
+                    echo "  a kick that takes the launcher down with the client is not BlackCipher's watchdog: that one"
+                    echo "  leaves the launcher alone (ExitProcess 0xE0300000 inside the client only)"
+                else
+                    (( snaps )) || { ngs_snapshot "$out-0"; echo "launcher-only session, no game client came up: logs/$out-0.txt"; }
+                fi
+                break
+            fi
+            w_start=${w_start:-$(date +%s)}
+            w_lastps=$(ps -o pid=,ppid=,comm=,etimes= -p "$(printf '%s\n' $pids | paste -sd,)" 2>/dev/null)
+            g=$(game_pids "$GAME_ROLE" | grep -c .)
+            (( g > 0 )) && { w_played=1; [[ -n $w_game ]] || w_game=$(date +%s); w_game_end=''; }
+            acbytes=$(find "$(client_dir)/appdata/BlackCipher" -name '*.log' -printf '%s\n' 2>/dev/null |
+                      awk '{s+=$1} END{print s+0}')
+            gpid=$(game_pids "$GAME_ROLE" | head -1)
+            if [[ -n $gpid ]]; then
+                bcmods=$(grep -oE '/[^ ]+' "/proc/$gpid/maps" 2>/dev/null | sort -u |
+                         grep -ciE 'blackcipher|blackcall|blackxchg|ngclient|\.aes$')
+                gthreads=$(ls "/proc/$gpid/task" 2>/dev/null | wc -l)
+                gtcp_raw=$(ss -tanp 2>/dev/null | grep "pid=$gpid,")
+                gtcp=$(printf '%s\n' "$gtcp_raw" | grep -c .)
+                gpeers=$(printf '%s\n' "$gtcp_raw" | awk 'NF>4{print $4">"$5}' | sort -u | paste -sd'\;')
+                gsocks=0
+                for fd in "/proc/$gpid"/fd/*; do
+                    [[ $(readlink "$fd" 2>/dev/null) == socket:*\[* ]] && gsocks=$((gsocks + 1))
+                done
+                bc_census "$gpid" >>"$out-detail.txt"
+            else bcmods=0 gthreads=0 gtcp=0 gsocks=0 gpeers=''; fi
+            # helper processes, not in-process modules: their absence is the chain breaking (msclassic's
+            # "helper absent, its log frozen"), their presence alongside a dying client is a different failure
+            aes=$(game_pids '\.aes' | grep -c .)
+            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
+                "$([[ -n $w_game ]] && echo "$(( $(date +%s) - w_game ))" || echo -1)" \
+                "$(printf '%s\n' $pids | wc -l)" "$(launcher_window && echo 1 || echo 0)" \
+                "$g" "$(game_pids "$LAUNCHER_ROLE" | grep -c .)" \
+                "$acbytes" "$(ngs_running && echo 1 || echo 0)" \
+                "$([[ -n $(other_sessions) ]] && echo 1 || echo 0)" \
+                "$bcmods" "$gthreads" "$gtcp" "$gsocks" "$aes" "$gpeers" >>"$out.csv"
+            if (( gprev > 0 && g == 0 )); then          # the game client just died: that is the kick
+                w_game_end=$(date +%s); snaps=$((snaps + 1))
+                ngs_snapshot "$out-$snaps"
+                last_census "$out-$snaps"
+                echo "game client gone at $(date +%H:%M:%S) after $(( w_game_end - w_game ))s of play -> logs/$out-$snaps.txt"
+                echo "  launcher still up ($(game_pids "$LAUNCHER_ROLE" | grep -c .) processes): keep watching for a re-entry"
+                w_game=''
+            fi
+            gprev=$g
+        done
+        kill "$sockpid" 2>/dev/null
+        echo "ended: logs/$out.csv $out-sockets.txt $(ls "$out"-*.txt 2>/dev/null | tr '\n' ' ')"
         ;;
 
     probe)
@@ -283,12 +937,15 @@ case $cmd in
         printf 'launcher=%s\t%s files\n' "$ld" "$(find "$ld" -type f 2>/dev/null | wc -l)"
         printf 'client=%s\t%s\n' "$gi" "$(du -sh "$gi" 2>/dev/null | cut -f1)"
         printf 'wine=%s\n' "$("$WINE" --version 2>/dev/null)"
-        printf 'dxvk=%s\n' "$(sed -n 's/.* dxvk (\(.*\))/\1/p' "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null)"
+        printf 'winebuild=%s\n' "${RUNNER##*/}"
+        printf 'gpupin=%s\n' "$([[ $GPU_BUILD == "$RUNNER" ]] && echo same-as-wine || echo "${GPU_BUILD##*/}")"
+        printf 'dxvk=%s\n' "$(sed -n 's/.* dxvk (\(.*\))/\1/p' "$GPU_BUILD/files/lib/wine/dxvk/version" 2>/dev/null)"
         printf 'ntsync=%s\n' "$([[ -e /dev/ntsync ]] && echo present || echo absent)"
         printf 'pids=%s\n' "$(game_pids | tr '\n' ' ')"
         printf 'other=%s\n' "$(other_sessions)"
+        ngs_installed && printf 'ngs=%s\n' "$(ngs_running && echo running || echo stopped)" || printf 'ngs=none\n'
         printf 'gpu=%s\n' "$(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null)"
-        printf 'd3d9=%s\n' "$(dxvk_stale && echo 'not the runner build' || echo 'runner DXVK, md5 match')"
+        printf 'd3d9=%s\n' "$(dxvk_stale && echo 'not the pinned build' || echo 'pinned DXVK, md5 match')"
         export_toggles >/dev/null
         printf 'cap=%s\n' "$(read_cfg | sed -n 's/.*dxvk.maxFrameRate = \([0-9]*\).*/\1/p')"
         printf 'hud=%s\n' "$(read_cfg | sed -n 's/.*dxvk.hud = \([a-z]*\).*/\1/p')"
@@ -297,7 +954,7 @@ case $cmd in
     status)
         echo "wine        : $WINE"
         echo "  version   : $("$WINE" --version 2>/dev/null)"
-        echo "  dxvk      : $(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null)"
+        echo "  dxvk      : $(cat "$GPU_BUILD/files/lib/wine/dxvk/version" 2>/dev/null)$([[ $GPU_BUILD == "$RUNNER" ]] || echo "  (pinned from ${GPU_BUILD##*/})")"
         echo "  ntsync    : $([[ -e /dev/ntsync ]] && echo '/dev/ntsync present' || echo 'absent -- Wine falls back to esync/fsync')"
         echo "  winetricks: ${WT} ($("$WT" --version 2>/dev/null | head -1))"
         echo "prefix      : $PREFIX ($(du -sh "$PREFIX" 2>/dev/null | cut -f1))"
@@ -314,18 +971,199 @@ case $cmd in
             echo "launcher    : not installed"
         fi
         echo "game procs  : $(game_pids | tr '\n' ' ')"
+        echo "NGS service : $(ngs_installed && (ngs_running && echo "running (pid $(pgrep -x NGService.exe | tr '\n' ' '))" || echo "not running (BlackCipher runs without it)") || echo 'not installed')"
         other=$(other_sessions)
         [[ -z $other ]] || echo "other prefix: $other"
         echo "dGPU        : $(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null)"
-        if dxvk_stale; then
-            echo "d3d9 in use : NOT the runner's DXVK build -- '$0 play' re-links it before launching"
+        if [[ $GPU_BUILD == "$RUNNER" ]]; then
+            echo "gpu dlls from: $GPU_BUILD (the wine build itself)"
         else
-            echo "d3d9 in use : DXVK $(stat -c%s "$PREFIX/drive_c/windows/system32/d3d9.dll") bytes, md5-matches the runner's build (pinned native: $DXVK_DLLS)"
+            echo "gpu dlls from: $GPU_BUILD -- pinned; wine runs $RUNNER  (gpupin follow puts them back on the wine build)"
         fi
+        if dxvk_stale; then
+            echo "d3d9 in use : NOT $GPU_BUILD's DXVK build in both arch trees -- '$0 play' re-pins system32 and syswow64 before launching"
+        else
+            echo "d3d9 in use : DXVK $(stat -c%s "$PREFIX/drive_c/windows/system32/d3d9.dll") bytes 64-bit / $(stat -c%s "$PREFIX/drive_c/windows/syswow64/d3d9.dll") bytes 32-bit, md5-matches $GPU_BUILD (pinned native: $DXVK_DLLS)"
+        fi
+        if runtime_stale; then
+            echo "ucrtbase    : NOT $RUNNER's copy -- '$0 play' re-pins it, the way Proton keeps a prefix"
+        else
+            echo "ucrtbase    : $RUNNER's copy, md5-matches (re-pinned after any winetricks vcrun*)"
+        fi
+        echo "prefix fonts: $(ls "$PREFIX/drive_c/windows/Fonts" 2>/dev/null | wc -l) entries in drive_c/windows/Fonts"
         export_toggles >/dev/null
         env | grep -E '^(DXVK|PROTON)_' | sort | sed 's/^/  /'
         echo "  gpu pin   : VK_LOADER_DRIVERS_SELECT='*nvidia*' DXVK_FILTER_DEVICE_NAME=NVIDIA (eDP sits on the iGPU)"
         echo "  toggles   : $([[ -f $ENVF ]] && tr '\n' ' ' <"$ENVF" || echo '(none yet -- hud/cap write them)')"
+        ;;
+
+    runner)
+        # Listing shows every build on the box with the DXVK/vkd3d each one would pin; picking one saves
+        # the choice and re-pins this prefix to that build's copies in the same step. `--list` answers in
+        # tab-separated fields for the web picker, so the window and the terminal list the same set.
+        built=$(cat "$PREFIX/.mabi-runner" 2>/dev/null)
+        if [[ ${2:-} == --list ]]; then
+            for name in $(build_names); do
+                b="$HOME/Games/runners/$name"
+                printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$("$b/files/bin/wine" --version 2>/dev/null)" \
+                    "$(dxvk_ver "$b")" "$(vkd3d_ver "$b")" \
+                    "$([[ $name == "${RUNNER##*/}" ]] && echo 1 || echo 0)" \
+                    "$([[ $name == "${built##*/}" ]] && echo 1 || echo 0)"
+            done
+            exit 0
+        fi
+        if [[ -z ${2:-} ]]; then
+            echo "in use    : $RUNNER ($("$WINE" --version 2>/dev/null))"
+            echo "            DXVK $(dxvk_ver "$RUNNER") / vkd3d-proton $(vkd3d_ver "$RUNNER") are what this build would pin"
+            echo "gpu dlls  : $GPU_BUILD$([[ $GPU_BUILD == "$RUNNER" ]] || echo '  (pinned here; gpupin follow re-unifies)')"
+            echo "saved     : runner=$(setting_get RUNNER)  gpu=$(setting_get GPUBUILD)"
+            echo "built by  : ${built:-nothing recorded for this prefix}"
+            echo "installed under $HOME/Games/runners:"
+            for name in $(build_names); do
+                b="$HOME/Games/runners/$name"; dx=$(dxvk_ver "$b"); vk=$(vkd3d_ver "$b")
+                printf '  %-28s %-24s DXVK %-22s vkd3d-proton %-26s%s%s\n' "$name" \
+                    "$("$b/files/bin/wine" --version 2>/dev/null)" "${dx:-?}" "${vk:-?}" \
+                    "$([[ $name == "${RUNNER##*/}" ]] && printf '  <= in use')" \
+                    "$([[ $name == "${built##*/}" ]] && printf '  (built this prefix)')"
+            done
+            echo "pick one  : ${0##*/} runner NAME|PATH   (bare NAME resolves under $HOME/Games/runners)"
+            echo "one-off   : MABI_RUNNER=NAME ${0##*/} play  (nothing saved -- the A/B route)"
+            exit 0
+        fi
+        want=${2/#\~/"$HOME"}; [[ $want == /* ]] || want="$HOME/Games/runners/$want"
+        [[ -x $want/files/bin/wine ]] ||
+            die "no wine build at $want -- installed: $(build_names | tr '\n' ' ')"
+        # Overwriting a d3d dll a running process has already mapped is how a session dies of a segfault
+        # instead of of the anti-cheat, so a switch needs the session down first. game_pids covers the
+        # launcher, the client, XaliA, the NGS broker and the .aes helpers.
+        pids=$(game_pids)
+        [[ -z $pids ]] ||
+            die "this prefix has a session up (pid $(tr '\n' ' ' <<<"$pids")) -- '${0##*/} stop' before switching builds"
+        setting_set RUNNER "$want" || die "cannot write $SETTINGF"
+        RUNNER=$want; WINE="$RUNNER/files/bin/wine"; WINESERVER="$RUNNER/files/bin/wineserver"
+        WT="$RUNNER/protonfixes/winetricks"
+        echo "saved RUNNER=$want in $SETTINGF  ($("$WINE" --version 2>/dev/null))"
+        if [[ ! -f $PREFIX/system.reg ]]; then
+            echo "no prefix at $PREFIX yet -- nothing to re-pin; install_mabi_debian.sh will use this build"
+        elif [[ -z $(d3d_dlls) ]]; then
+            # A bare wine build can drive the prefix, but then the d3d set stays the *previous* build's
+            # copies, and a prefix left on Wine's builtin d3d9/dxgi never paints a launcher window
+            # (core/README.md, d3d pins). Saying so beats reporting a switch that did not happen.
+            echo "warning: ${want##*/} ships no DXVK d3d dlls -- the prefix keeps the previous build's copies"
+            echo "         (a prefix on Wine's builtins is a known launcher-window killer); pick a Proton"
+            echo "         build, or put a DXVK set in this one yourself"
+        else
+            link_dxvk; link_runtime
+            echo "re-pinned $PREFIX to ${want##*/}: DXVK's d3d set (both arch trees) + the VC++ runtime set"
+        fi
+        dv=$(dxvk_ver); vv=$(vkd3d_ver)
+        echo "it pins   : DXVK ${dv:-none} / vkd3d-proton ${vv:-none}"
+        echo "next '${0##*/} play' runs ${want##*/}"
+        ;;
+
+    gpu)
+        # The GPU-identity hypothesis stays as a switch because it is one config line, but it is measured now,
+        # not assumed (`gpucheck`, report §8): with the environment scrubbed, DXVK's Auto does **not** hide the
+        # card here. Auto and `show` both answer `Found device: NVIDIA GeForce RTX 2070 with Max-Q Design`;
+        # only `hide` produces `DXGI: Hiding actual GPU, reporting: vendor ID: 0x1002 / device ID: 0x73df`.
+        # The 2026-12-03 sessions that really did log that spoof differed in the inherited shell environment
+        # (`DXVK_ENABLE_NVAPI=1`, a `DXVK_CONFIG` carrying the non-existent key `dxgi.hideNvidiaGpuInfo`), which
+        # export_toggles no longer passes on. So no session that got kicked was carrying two GPU identities:
+        # DXGI, D3D9 and NVAPI all agreed on the real card. Read the current answer back with
+        # '${0##*/} gpucheck [SECS]' -- it needs DXVK's info log level, and an inherited
+        # DXVK_LOG_LEVEL=error silences those lines entirely.
+        CFG=$(read_cfg)
+        case ${2:-show} in
+            show)    cfg_set dxgi.hideNvidiaGpu "False"; cfg_set d3d9.hideNvidiaGpu "False" ;;
+            hide)    cfg_set dxgi.hideNvidiaGpu "True";  cfg_set d3d9.hideNvidiaGpu "True" ;;
+            default) cfg_set dxgi.hideNvidiaGpu "__unset__"; cfg_set d3d9.hideNvidiaGpu "__unset__" ;;
+            *)       die "gpu takes show|hide|default" ;;
+        esac
+        write_cfg "$CFG"
+        echo "DXVK_CONFIG now: $(read_cfg)"
+        ;;
+
+    gpucheck)
+        # Answer the gpu A/B without spending a game session on it. XaliA is the one process in a session that
+        # reliably creates a DXGI device -- the DXVK header of every session log that got this far reads
+        # "Game: xalia.exe", and it maps system32/dxgi.dll in /proc/<pid>/maps -- so run xalia under this prefix
+        # and read the adapter lines DXVK prints. Nothing is written to the prefix. Wine starts it from
+        # files/share/xalia (the path in ps, files/share/wine/../xalia, is the same folder through a parent hop);
+        # if the wine build carries none, the pinned GPU build's copy answers just as well, since it is the
+        # prefix's own dxgi.dll that answers either way.
+        pids=$(game_pids)
+        [[ -z $pids ]] ||
+            die "this prefix has a session up (pid $(tr '\n' ' ' <<<"$pids")) -- '${0##*/} stop' before probing"
+        for b in "$RUNNER" "$GPU_BUILD"; do
+            x=$b/files/share/xalia/xalia.exe
+            [[ -f $x ]] && break
+        done
+        [[ -f $x ]] || die "no xalia at $RUNNER or $GPU_BUILD -- the probe needs a build that ships one"
+        # The log stays under logs/ so the answer is inspectable afterwards. Stopping has to go through the
+        # wineserver: `timeout wine` kills only the loader while the guest process keeps running under the
+        # wineserver with its stderr buffer unflushed -- which is how an earlier version of this probe reported
+        # "no DXGI answer" for 45 s while xalia was enumerating adapters the whole time.
+        out="$GAMEDIR/logs/gpucheck.log"
+        wine_env env DXVK_LOG_LEVEL=info "$WINE" "$x" >"$out" 2>&1 &
+        probe=$!
+        for (( t = 0; t < ${2:-30}; t++ )); do
+            grep -qE 'Found device|Hiding actual GPU' "$out" 2>/dev/null && break
+            sleep 1
+        done
+        sleep 1
+        kill "$probe" 2>/dev/null || true
+        "$WINESERVER" -k >/dev/null 2>&1 || true
+        wait "$probe" 2>/dev/null || true
+        echo "config in force: $(read_cfg)"
+        grep -E 'DXVK: v|Game:|Found device|Hiding actual GPU|vendor ID|device ID' "$out" | sed 's/^/  /' || true
+        if grep -q 'Hiding actual GPU' "$out"; then
+            echo "-> DXVK is SPOOFING the GPU: the vendor/device pair above is what DXGI answers, not this box's card"
+        elif grep -q 'Found device' "$out"; then
+            echo "-> DXVK answers with the real device; nothing was hidden at DXGI level"
+        else
+            echo "-> no DXGI answer within ${2:-30}s (full log: logs/gpucheck.log): xalia never created a device"
+        fi
+        ;;
+
+    gpupin)
+        # Freeze the GPU side (DXVK / vkd3d-proton / nvapi / icu) at one build while the wine build changes
+        # underneath it. Without this, `runner dwproton-10.0-26-x86_64` silently downgrades the prefix to that
+        # build's DXVK v2.7.1, and the wine-10 A/B then measures two things at once (report §6, §8).
+        pids=$(game_pids)
+        [[ -z $pids ]] ||
+            die "this prefix has a session up (pid $(tr '\n' ' ' <<<"$pids")) -- '${0##*/} stop' before re-pinning"
+        case ${2:-} in
+            '')
+                echo "gpu dlls from: $GPU_BUILD$([[ $GPU_BUILD == "$RUNNER" ]] && echo ' (the wine build itself)')"
+                echo "             : this release pairs wine $RUNNER_DEFAULT with GPU dlls from $GPU_DEFAULT"
+                echo "             : 'gpupin NAME' pins another build, 'gpupin default' the release pairing, 'gpupin follow' the wine build"
+                exit 0
+                ;;
+            default)
+                [[ -d $HOME/Games/runners/$GPU_DEFAULT/files/lib/wine/dxvk ]] ||
+                    die "$GPU_DEFAULT is not installed with a DXVK -- core/install_mabi_debian.sh --runner $GPU_DEFAULT, or pin another build with 'gpupin NAME'"
+                setting_set GPUBUILD "$HOME/Games/runners/$GPU_DEFAULT"
+                GPU_BUILD=$HOME/Games/runners/$GPU_DEFAULT
+                echo "gpu dlls pinned to this release's pairing: $GPU_BUILD   (wine stays ${RUNNER##*/})"
+                ;;
+            follow)
+                setting_set GPUBUILD "$RUNNER"
+                GPU_BUILD=$RUNNER
+                echo "gpu dlls come from the wine build again: $GPU_BUILD"
+                ;;
+            *)
+                want=${2/#\~/"$HOME"}; [[ $want == /* ]] || want="$HOME/Games/runners/$want"
+                [[ -d $want/files/lib/wine/dxvk ]] ||
+                    die "no DXVK under $want/files/lib/wine/dxvk -- a pin needs a build that ships one"
+                setting_set GPUBUILD "$want"
+                GPU_BUILD=$want
+                echo "gpu dlls pinned to: $GPU_BUILD   (wine stays $RUNNER)"
+                ;;
+        esac
+        [[ -f $PREFIX/system.reg ]] || { echo "no prefix at $PREFIX yet -- recorded for the next install"; exit 0; }
+        link_dxvk
+        echo "re-pinned : $(d3d_dlls)from $GPU_BUILD -- DXVK $(dxvk_ver) / vkd3d-proton $(vkd3d_ver)"
+        echo "check     : '${0##*/} status' must now report the d3d set as a match for $GPU_BUILD"
         ;;
 
     hud)

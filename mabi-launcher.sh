@@ -7,7 +7,8 @@
 #   ./mabi-launcher.sh                  the interface, in a window of its own (mabi-webview)
 #   ./mabi-launcher.sh serve [PORT]     the same page without opening a window
 #   ./mabi-launcher.sh cli ACTION ...   the same actions in a terminal, no interface:
-#       deps | install | stats | run | stop | log | cap N | hud on|graph|full|off
+#       deps | install | stats | run | stop | log | cap N | hud on|graph|full|off | dir [PATH] |
+#       runner [NAME|PATH] | gpupin [NAME|default|follow]
 #
 # Every action is one function that calls core/install_mabi_debian.sh or core/start_mabi.sh, so the
 # page and the terminal cannot drift apart. The interface is busybox httpd serving ui/ with a
@@ -19,17 +20,39 @@ set -uo pipefail
 
 HERE=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 CORE=${MABI_CORE:-"$HERE/core"}
-GAMEDIR=${MABI_GAMEDIR:-$HOME/Games/mabinogi}
-RUNNER=${MABI_RUNNER:-$HOME/Games/runners/dwproton-11.0-17-x86_64}
+# Where the game lives and which wine build runs it are one setting, stored once:
+#   ~/.config/mabinogi-launcher/config   GAMEDIR=... / RUNNER=... / GPUBUILD=...
+# An explicit environment value still wins, then the saved choice, then the default. The interface's CGI
+# resolves them the same way, so the window and the terminal can never end up driving two prefixes, and
+# `dir PATH` from either surface is picked up by everything that follows.
+CFGDIR=${XDG_CONFIG_HOME:-$HOME/.config}/mabinogi-launcher
+CFGF=$CFGDIR/config
+cfg_get() { [[ -r $CFGF ]] && sed -n "s/^$1=//p" "$CFGF" | tail -1; }
+cfg_set() { # cfg_set KEY VALUE -- one key rewritten, the others kept, and never a blank
+  local key=$1 val=$2
+  [[ -n $val ]] || die "refusing to save an empty $key"
+  mkdir -p "$CFGDIR" || die "cannot create $CFGDIR"
+  { grep -v "^$key=" "$CFGF" 2>/dev/null; printf '%s=%s\n' "$key" "$val"; } >"$CFGF.tmp" &&
+    mv "$CFGF.tmp" "$CFGF" || die "cannot write $CFGF"
+}
+GAMEDIR=${MABI_GAMEDIR:-$(cfg_get GAMEDIR)}; GAMEDIR=${GAMEDIR:-$HOME/Games/mabinogi}
 INSTALL_SH="$CORE/install_mabi_debian.sh"
 START_SH="$CORE/start_mabi.sh"
 SESSION_LOG="$GAMEDIR/logs/session.log"   # core/start_mabi.sh writes it there, one per game folder
 INSTALL_LOG=/tmp/mabi-install.log         # what the installer printed, mirrored for the page
-WEB="$GAMEDIR/logs/web"
+# The interface's own state (token cookie, httpd log, the install job's log and pid) is *not* inside the
+# game folder: the folder is a setting the page can change while the interface is running, and a token
+# that moves with the folder would log the page out mid-change.
+WEB=$CFGDIR/web
 VERSION=${MABI_VERSION:-$(cat "$HERE/version" 2>/dev/null || echo development)}
 
-# core/start_mabi.sh reads these two, so one place decides which prefix everything talks to.
-export MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" MABI_CORE="$CORE" MABI_VERSION="$VERSION"
+# Only the layout is exported. The game folder and the wine build are deliberately NOT pinned here:
+# `serve` hands this process's environment to the long-lived busybox httpd, so an exported snapshot froze
+# them for every request the page made afterwards -- measured, the Settings build picker wrote the new
+# choice and the next request still started the build the window had booted with. core/start_mabi.sh,
+# core/install_mabi_debian.sh and ui/cgi-bin/mabi-api.sh each read the same config with the same
+# precedence, so resolving per call is what keeps one window, one terminal and one installer in agreement.
+export MABI_CORE="$CORE" MABI_VERSION="$VERSION"
 
 die() { printf 'mabi-launcher: %s\n' "$*" >&2; exit 1; }
 note() { printf '  ..    %s\n' "$*" >&2; }
@@ -46,6 +69,45 @@ act_run()    { "$START_SH" play; }
 act_stop()   { "$START_SH" stop; }
 act_cap()    { "$START_SH" cap "$@"; }
 act_hud()    { "$START_SH" hud "$@"; }
+act_dir() { # act_dir [PATH] - report, or save, the folder the game lives in
+  local d
+  if [ -z "${1:-}" ]; then
+    printf '  game dir  %s\n' "$GAMEDIR"
+    printf '  free      %s\n' "$(df -Pk "$GAMEDIR" 2>/dev/null | awk 'NR==2{printf "%.1f GiB", $4/1048576}')"
+    if [ -r "$CFGF" ] && grep -q '^GAMEDIR=' "$CFGF"; then
+      printf '  saved     %s\n' "$CFGF"
+    else
+      printf '  saved     (nothing: the default, and $MABI_GAMEDIR overrides it for one command)\n'
+    fi
+    printf '  change    %s cli dir PATH\n' "$0"
+    return 0
+  fi
+  d=${1/#\~/"$HOME"}
+  [[ $d == /* ]] || die "give an absolute path, or one starting with ~/, not: $1"
+  d=${d%/}
+  [[ -n $d && $d != / ]] || die "that leaves no folder to use: $1"
+  mkdir -p "$d" || die "cannot create $d"
+  cfg_set GAMEDIR "$d"
+  printf 'game folder saved: %s (%s free there)\n' "$d" \
+    "$(df -Pk "$d" | awk 'NR==2{printf "%.1f GiB", $4/1048576}')"
+  printf '  ..    an empty folder is built up from nothing: this starts a new install, it does not move the old one\n'
+}
+
+act_runner() { # act_runner [NAME|PATH] -- list the wine builds on this box, or pick one
+  local r=${1:-}
+  if [ -z "$r" ]; then "$START_SH" runner; return $?; fi
+  r=${r/#\~/"$HOME"}
+  [[ $r == /* ]] || r=$HOME/Games/runners/$r
+  # core/start_mabi.sh runner saves the choice and re-pins this prefix's VC++ runtime to that build's
+  # copies, so the page, this CLI and the terminal cannot end up with three ideas about which build runs
+  # the game. The GPU dlls (DXVK and friends) are a separate choice: see act_gpupin.
+  "$START_SH" runner "$r" || return $?
+}
+act_gpupin() { # act_gpupin [NAME|default|follow] -- which build's DXVK/vkd3d/nvapi copies the prefix holds
+  # No argument reports what is pinned now; `default` is this release's pairing, `follow` the wine build's
+  # own copies. core/start_mabi.sh refuses to re-pin while a session is up.
+  "$START_SH" gpupin "${1:-}"
+}
 act_log() {
   [[ -r $SESSION_LOG ]] || { echo "no session log yet ($SESSION_LOG)"; return 0; }
   tail -n 150 "$SESSION_LOG"
@@ -57,7 +119,7 @@ need_httpd() {
   die "the interface needs busybox (its httpd serves the page):
     sudo apt-get install -y busybox
 or run the same actions in a terminal:
-    $0 cli deps | install | stats | run | stop | log | cap N | hud on|graph|full|off"
+    $0 cli deps | install | stats | run | stop | log | cap N | hud on|graph|full|off | dir [PATH] | runner [NAME]"
 }
 
 # A wine session started by the CGI inherits busybox httpd's stripped environment: no display, no
@@ -70,7 +132,7 @@ web_env() {
   local k
   for k in DISPLAY WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_RUNTIME_DIR XDG_SEAT XDG_VTNR \
            DBUS_SESSION_BUS_ADDRESS XAUTHORITY GDK_BACKEND QT_QPA_PLATFORM LANG LC_ALL PATH \
-           MABI_CORE MABI_GAMEDIR MABI_RUNNER MABI_VERSION; do
+           MABI_CORE MABI_VERSION; do
     [[ -n ${!k:-} ]] && printf '%s=%s\n' "$k" "${!k}" >>"$WEB/env"
   done
 }
@@ -151,7 +213,7 @@ act_serve() {
 case ${1:-gui} in
   cli)
     shift
-    mode=${1:-}; [ -n "$mode" ] || die "cli needs an action: deps|install|stats|run|stop|log|cap|hud|serve"
+    mode=${1:-}; [ -n "$mode" ] || die "cli needs an action: deps|install|stats|run|stop|log|cap|hud|dir|runner|gpupin|serve"
     shift
     case $mode in
       deps)    act_deps ;;
@@ -162,6 +224,9 @@ case ${1:-gui} in
       log)     act_log ;;
       cap)     act_cap "$@" ;;
       hud)     act_hud "$@" ;;
+      dir)     act_dir "$@" ;;
+      runner)    act_runner "$@" ;;
+      gpupin)    act_gpupin "$@" ;;
       serve)   act_serve 0 "${1:-}" ;;
       *)       die "unknown action '$mode'" ;;
     esac

@@ -1,33 +1,54 @@
 #!/usr/bin/env bash
 # install_mabi_debian.sh -- build a working Mabinogi setup from nothing on a Debian-family box.
 #
-#   ./install_mabi_debian.sh                 install into ~/Games/mabinogi, then launch
-#   ./install_mabi_debian.sh --dir DIR       where the prefix and the game live
-#   ./install_mabi_debian.sh --runner NAME   wine/Proton build to use (default dwproton-11.0-17-x86_64)
+#   ./install_mabi_debian.sh                 ask where to put it (default ~/Games/mabinogi), install, launch
+#   ./install_mabi_debian.sh --dir DIR       the folder, without asking
+#   ./install_mabi_debian.sh --runner NAME   wine build to use (default dwproton-10.0-26-x86_64;
+#                                            GE-Proton11-16-x86_64 stays selectable)
+#   ./install_mabi_debian.sh --gpu-build NAME
+#                                            which build's DXVK/vkd3d/nvapi/ICU copies go into the prefix
+#                                            (default GE-Proton11-16-x86_64; "none" = the wine build's own)
 #   ./install_mabi_debian.sh --launcher-setup FILE
 #                                            use a local NexonLauncherSetup.exe instead of fetching it
 #   ./install_mabi_debian.sh --skip-launcher build the prefix only (launcher installed by hand)
 #   ./install_mabi_debian.sh --client DIR    where the ~16 GB client lives (asked if not given)
 #   ./install_mabi_debian.sh --check         report what is missing, change nothing, exit non-zero
 #   ./install_mabi_debian.sh --no-run        set everything up but do not launch
+#   ./install_mabi_debian.sh --vc-verbs    apply the VC++/XAudio winetricks verbs (off by default)
 #
-# No Python anywhere: the prefix is bootstrapped by the wine build's own wine and the d3d dlls are
-# placed by hand -- the same linking start_mabi.sh re-applies on every launch. The tarball does ship a
-# Proton/UMU compatibility tool next to the wine build (a Python 3 program that also reaches out to
-# NVIDIA's servers for its DLSS dlls); nothing in this project calls it. apt's winetricks is avoided
-# -- it Depends: wine, which drops a second Wine on the box -- and the runner ships a /bin/sh
-# winetricks at protonfixes/winetricks instead.
+# The prefix is seeded from the wine build's own files/share/default_pfx and booted with that build's
+# wine: no Python anywhere, at install time or at play time. The d3d/vkd3d/nvapi dlls the seed inherits
+# are Wine's builtins, so they are replaced by hand in both arch trees -- the same linking start_mabi.sh
+# re-applies on every launch. apt's winetricks is avoided -- it
+# Depends: wine, which drops a second Wine on the box -- and the runner ships a /bin/sh winetricks at
+# protonfixes/winetricks instead.
+# What fixes those defaults is measured, not assumed (all against the NA live server, BlackCipher loaded):
+#  - the pairing installed here is dwproton-10.0-26 (wine-10.0 CachyOS) for wine with GE-Proton11-16's
+#    DXVK v3.2-11 pinned into the prefix. Kick times, GPU dlls pinned to that same build in every case: wine 11
+#    (GE-Proton11-16) at 10m41s, 12m29s and 24m58s of play, and at **5m56s** with the inherited environment
+#    scrubbed; wine 10 on this pairing at **95m30s**. The NGS dialog is identical in all of them, so the kick is
+#    not fixed -- the wine build is what moves the clock, and wine 10 is the only build measured past an hour
+#    (report §6, §8, §11, §12).
+#  - the earlier claim that dwproton-11.0-17 "never got past the login page" was wrong: the window detector
+#    was looking for the old CEF window while the launcher was already running its Electron coreapp. Both wine
+#    builds reach the game and both get kicked; what separates them is session length, and the §12 control run
+#    attributes that to the wine build rather than to leaked environment.
+#  - no winetricks VC++ verb. The prefix carries the wine build's own msvcr80..140 set in both arches
+#    (seeded from files/share/default_pfx, whose entries are relative symlinks into the build) and the
+#    launcher runs on that. Every prefix where the vcrun verbs put Microsoft's copies there instead dies the
+#    same way -- see the note above the verb list in step 4.
 #
 # Steps:
 #   1 platform        Debian/Ubuntu/Pop, normal user, sudo where needed
 #   2 host packages   curl/xz/zstd/cabextract, Vulkan + i386 multiarch (the launcher is a 32-bit
 #                     PE), NVIDIA 32-bit multilib when a 64-bit driver is present, /dev/ntsync note
-#   3 runner          dwproton release tarball + upstream .sha512sum asset, extracted to
-#                     ~/Games/runners/<name>
-#   4 prefix          bootstrapped by the build's wine, then the DXVK/vkd3d/nvapi/ICU dlls are copied
-#                     into system32 and pinned native through WINEDLLOVERRIDES on every wine call;
-#                     then the VC++/XAudio verbs the verified prefix needed (winetricks.log:
-#                     vcrun2010/2012/2013/2015, d3dcompiler_43, d3dx9)
+#   3 builds          wine build + GPU build, release tarballs + upstream .sha512sum assets, extracted
+#                     to ~/Games/runners/<name>
+#   4 prefix          seeded from the build's own files/share/default_pfx (the skeleton its Proton
+#                     tool would start from) and booted with that build's wine -- no python needed.
+#                     Then the DXVK/vkd3d/nvapi/ICU dlls are copied into system32 AND syswow64 and
+#                     pinned native through WINEDLLOVERRIDES on every wine call. No winetricks verb
+#                     runs unless --vc-verbs asks for it: the login page renders without any.
 #   5 launcher        NexonLauncherSetup.exe from Nexon's own CDN, installed silently (this also
 #                     registers the NGS anti-cheat service inside the prefix)
 #   6 finish          mabi.env defaults, then the client folder: the launcher downloads ~16 GB from
@@ -37,14 +58,34 @@
 set -uo pipefail
 
 HOME_DIR=${HOME:-/home}
-GAMEDIR="$HOME_DIR/Games/mabinogi"
+# The saved choice from the launcher's folder control, then the default; an explicit MABI_GAMEDIR (what
+# the launcher exports) still wins. Same precedence and same file as core/start_mabi.sh, so a terminal run
+# of either script drives the prefix the window is showing.
+SETTINGF=${XDG_CONFIG_HOME:-$HOME/.config}/mabinogi-launcher/config
+setting_get() { [[ -r $SETTINGF ]] && sed -n "s/^$1=//p" "$SETTINGF" | tail -1; }
+setting_set() { # setting_set KEY VALUE -- rewrite one key, keep the rest, never write a blank
+  local key=$1 val=$2 tmp
+  [ -n "$val" ] || return 1
+  mkdir -p "${SETTINGF%/*}" 2>/dev/null || return 1
+  tmp=$SETTINGF.tmp
+  { grep -v "^$key=" "$SETTINGF" 2>/dev/null; printf '%s=%s\n' "$key" "$val"; } >"$tmp" && mv "$tmp" "$SETTINGF"
+}
+GAMEDIR=${MABI_GAMEDIR:-$(setting_get GAMEDIR)}; GAMEDIR=${GAMEDIR:-$HOME_DIR/Games/mabinogi}
 RUNNERS="$HOME_DIR/Games/runners"
-RUNNER_NAME=dwproton-11.0-17-x86_64
+RUNNER_NAME=dwproton-10.0-26-x86_64
+RUNNER_GIVEN=0
+# The build whose DXVK / vkd3d-proton / dxvk-nvapi / ICU copies are placed in the prefix. It is separate
+# from the wine build because dwproton-10.0-26 ships DXVK v2.7.1 while the copies this client has actually
+# run with here are GE-Proton11-16's v3.2-11; keeping them apart is what makes the wine A/B one variable.
+GPU_NAME=GE-Proton11-16-x86_64
+GPU_GIVEN=0
 SETUP_FILE=''
 SKIP_LAUNCHER=0
 RUN_AT_END=1
 CHECK_ONLY=0
+VC_VERBS=0
 CLIENT_DIR=''
+DIR_GIVEN=0
 
 # The report's line protocol, read by both interfaces: say() opens a stage with "== N/6 name", then
 # every finding is one line with a fixed eight-character prefix -- "  ok    ", "  FAIL  ", "  ..    "
@@ -93,18 +134,43 @@ winpath() { # winpath <host-path> - the same path as Wine sees it, Z: being the 
 # ------------------------------------------------------------------ arguments
 while [ $# -gt 0 ]; do
   case "$1" in
-    --dir)            GAMEDIR=$2; shift 2 ;;
-    --runner)         RUNNER_NAME=$2; shift 2 ;;
+    --dir)            GAMEDIR=$2; DIR_GIVEN=1; shift 2 ;;
+    --runner)         RUNNER_NAME=$2; RUNNER_GIVEN=1; shift 2 ;;
+    --gpu-build)      GPU_NAME=$2; GPU_GIVEN=1; shift 2 ;;
     --launcher-setup) SETUP_FILE=$2; shift 2 ;;
     --client)         CLIENT_DIR=$2; shift 2 ;;
     --skip-launcher)  SKIP_LAUNCHER=1; shift ;;
     --check)          CHECK_ONLY=1; RUN_AT_END=0; shift ;;
     --no-run)         RUN_AT_END=0; shift ;;
+    --vc-verbs)       VC_VERBS=1; shift ;;
     -h|--help)        awk 'NR>1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *)                die "unknown option $1 (try --help)" ;;
   esac
 done
 
+# Where the game lives, asked before anything is created -- and only in a terminal that was not given
+# --dir: the launcher window names the folder itself through MABI_GAMEDIR, and --check changes nothing.
+# Taking the default is what keeps "run core/start_mabi.sh afterwards" enough, because that script falls
+# back to exactly this path when MABI_GAMEDIR is unset.
+if [ "$CHECK_ONLY" != 1 ] && [ "$DIR_GIVEN" = 0 ] && [ -t 0 ]; then
+  chosen=$(ask "Where should Mabinogi live (prefix, logs, toggles)" "$GAMEDIR")
+  chosen=${chosen/#\~/"$HOME_DIR"}
+  case $chosen in /*) ;; *) die "I need an absolute path (or one starting with ~/), not: $chosen" ;; esac
+  GAMEDIR=${chosen%/}
+  mkdir -p "$GAMEDIR" || die "cannot create $GAMEDIR"
+  ok "game dir $GAMEDIR"
+  # ~16 GB of client, ~1.6 GB of wine build, and Nexon's own installer unpacking more on top: a
+  # filesystem under 40 GiB free runs dry mid-download, the one failure nothing here can undo after.
+  free_kb=$(df -Pk "$GAMEDIR" 2>/dev/null | awk 'NR==2 {print $4}')
+  if [ -n "$free_kb" ] && [ "$free_kb" -lt 41943040 ]; then
+    note "$(awk -v k="$free_kb" 'BEGIN{printf "%.1f GiB", k/1048576}') free there; the client alone is ~16 GB"
+    if [ -f "$GAMEDIR/pfx/system.reg" ]; then
+      note "an install already lives there, so this is a repair and not a first install"
+    elif [ "$(ask_yn "Install there anyway?" n)" = n ]; then
+      die "pick somewhere else: ./install_mabi_debian.sh --dir DIR"
+    fi
+  fi
+fi
 PREFIX=$GAMEDIR/pfx
 INSTALL=$PREFIX/drive_c/Nexon/Library/mabinogi
 LAUNCHER=$PREFIX/drive_c/'Program Files (x86)'/Nexon/'Nexon Launcher'/nexon_launcher.exe
@@ -114,7 +180,35 @@ LAUNCH_DIR=${LAUNCHER%/*}
 # launcher's own runtime and nexon_client (308 files, 267 MB in the verified prefix) and the launcher
 # downloads it on its first run, so bin/ says the launcher has been run, not that the install ended.
 BIN_DIR=$LAUNCH_DIR/bin
-RUNNER=$RUNNERS/$RUNNER_NAME
+# A prefix records the build that created it ($PREFIX/.mabi-runner, written in step 4), and that record is
+# the default for a prefix nobody picked a build for. Order: explicit $MABI_RUNNER or --runner, then the
+# saved setting (`core/start_mabi.sh runner NAME`, the web picker), then the marker, then the built-in
+# default. The saved setting has to come before the marker or a repair would silently undo a build the
+# user chose in the interface; step 4 rewrites the marker afterwards, so the record always names the build
+# that last laid down this prefix's VC++ runtime copies.
+# The quotes on -n are load-bearing: [ -n $RUNNER ] expands to [ -n ] for an empty variable, which is
+# true, so every fallback below it was dead code and $WINE came out as runners//files/bin/wine.
+RUNNER=${MABI_RUNNER:-}
+[ -n "$RUNNER" ] || [ $RUNNER_GIVEN = 0 ] || RUNNER=$RUNNERS/$RUNNER_NAME
+[ -n "$RUNNER" ] || RUNNER=$(setting_get RUNNER)
+[ -n "$RUNNER" ] || RUNNER=$(cat "$PREFIX/.mabi-runner" 2>/dev/null)
+[ -n "$RUNNER" ] || RUNNER=$RUNNERS/$RUNNER_NAME
+# $MABI_RUNNER, the marker and the saved setting take a full path or a bare build name under $RUNNERS:
+# --runner and the web picker both speak in bare names, and a bare name here used to turn $WINE into a
+# relative path that died deep inside step 4 with "No such file or directory".
+[[ $RUNNER == /* ]] || RUNNER="$RUNNERS/$RUNNER"
+# The GPU side resolves the same way, with --gpu-build none meaning "put the wine build's own DXVK copies
+# in" (what installs before the split did). start_mabi.sh reads the same GPUBUILD setting step 4 records.
+GPU=${MABI_GPU:-}
+if [ "$GPU_NAME" = none ]; then
+  GPU=$RUNNER
+else
+  [ -n "$GPU" ] || [ $GPU_GIVEN = 0 ] || GPU=$RUNNERS/$GPU_NAME
+  [ -n "$GPU" ] || GPU=$(setting_get GPUBUILD)
+  [ -n "$GPU" ] || GPU=$RUNNERS/$GPU_NAME
+fi
+[[ $GPU == /* ]] || GPU="$RUNNERS/$GPU"
+[ -d "$GPU/files/lib/wine/dxvk" ] || GPU=$RUNNER
 WINE=$RUNNER/files/bin/wine
 WINESERVER=$RUNNER/files/bin/wineserver
 WINETRICKS=$RUNNER/protonfixes/winetricks
@@ -136,10 +230,11 @@ DXVK_DLLS='d3d9 d3d11 d3d10core dxgi d3d8'
 VKD3D_DLLS='d3d12 d3d12core'
 VKD3D_LIBS='libvkd3d-1 libvkd3d-shader-1 libvkd3d-utils-1'
 EXTRA_DLLS='nvapi64 nvofapi64 openvr_api_dxvk icuin68 icuuc68 icudt68'
-link_src() { # link_src <dll> -> the build's own copy, or nothing when this build has none
-  local dll=$1 dir src
-  for dir in "$RUNNER/files/lib/wine/dxvk" "$RUNNER/files/lib/wine/vkd3d-proton" "$RUNNER/files/lib/vkd3d" "$RUNNER/files/lib/wine/nvapi" "$RUNNER/files/lib/wine/icu"; do
-    src=$dir/x86_64-windows/$dll.dll
+link_src() { # link_src <dll> <x86_64|i386> -> the build's own copy for that arch, if it ships one
+  local dll=$1 arch=$2 dir src
+  case $arch:$dll in i386:nvapi64) dll=nvapi ;; i386:nvofapi64) return 1 ;; esac
+  for dir in "$GPU/files/lib/wine/dxvk" "$GPU/files/lib/wine/vkd3d-proton" "$GPU/files/lib/vkd3d" "$GPU/files/lib/wine/nvapi" "$GPU/files/lib/wine/icu"; do
+    src=$dir/$arch-windows/$dll.dll
     [ -f "$src" ] && { printf '%s' "$src"; return 0; }
   done
   return 1
@@ -251,7 +346,7 @@ say "2/6  host packages"
 PKGS_MIN=(curl ca-certificates tar xz-utils zstd cabextract libvulkan1 mesa-vulkan-drivers vulkan-tools)
 MISSING=()
 for p in "${PKGS_MIN[@]}"; do
-  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || MISSING+=("$p")
+  grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" || MISSING+=("$p")
 done
 if [ ${#MISSING[@]} -eq 0 ]; then
   ok "curl, ca-certificates, tar, xz-utils, zstd, cabextract, libvulkan1, mesa-vulkan-drivers, vulkan-tools"
@@ -271,7 +366,11 @@ fi
 # The launcher's own window (mabi-webview) opens WebKitGTK at run time. The interface still works
 # through WebKit's MiniBrowser or the user's browser when it is absent, so this is a note and never a
 # failure - the game does not care what draws the launcher.
-if ! ldconfig -p 2>/dev/null | grep -q 'libwebkit2gtk-4\.[01]\.so'; then
+# Read into a variable and match that: `cmd | grep -q` under pipefail is a trap, because grep -q leaves
+# as soon as it matches and the producer then dies of SIGPIPE -- the pipeline reports failure even though
+# the match was there. That is how this box, with libwebkit2gtk-4.1-0 installed, was told it had no
+# WebKitGTK and was sent to apt-get for a package it already had.
+if ! grep -q 'libwebkit2gtk-4\.[01]\.so' <<<"$(ldconfig -p 2>/dev/null)"; then
   note "no WebKitGTK: the launcher will open in a browser window instead of its own"
   fix "sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0"
 fi
@@ -281,7 +380,7 @@ fi
 # (ldd files/lib/wine/i386-unix/crypt32.so -> /lib/i386-linux-gnu/libc.so.6), so multiarch is
 # not optional. The rest only matter if a 32-bit guest actually loads them: this box plays with
 # no libopenal1:i386 at all, so those are notes rather than failures.
-if ! dpkg --print-foreign-architectures | grep -qx i386; then
+if ! grep -qx i386 <<<"$(dpkg --print-foreign-architectures 2>/dev/null)"; then
   if [ "$CHECK_ONLY" = 1 ]; then bad "i386 multiarch not enabled"; fix "sudo dpkg --add-architecture i386 && sudo apt-get update"; PROBLEMS=$((PROBLEMS+1));
   else
     note "enabling i386 multiarch (the launcher and Mabinogi.exe are 32-bit)"
@@ -294,7 +393,7 @@ EXTRA32=(libgl1:i386 libvulkan1:i386 mesa-vulkan-drivers:i386 libasound2t64:i386
          libgnutls30t64:i386 libgcrypt20:i386 libgpg-error0:i386 libosmesa6:i386
          libopenal1:i386 libncurses6:i386)
 for p in "${CORE32[@]}"; do
-  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' && continue
+  grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" && continue
   if [ "$CHECK_ONLY" = 1 ]; then bad "missing $p (the build's i386 host libraries need it)"; fix "sudo apt-get install -y --no-install-recommends $p"; PROBLEMS=$((PROBLEMS+1)); continue; fi
   [ -n "$SUDO_MODE" ] || { bad "no way to get the administrator password for $p"; fix "sudo apt-get install -y --no-install-recommends $p"; continue; }
   as_root apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
@@ -302,7 +401,7 @@ for p in "${CORE32[@]}"; do
   ok "$p"
 done
 for p in "${EXTRA32[@]}"; do
-  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' && continue
+  grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" && continue
   if [ "$CHECK_ONLY" = 1 ]; then note "$p absent (only needed if a 32-bit guest loads it)"; continue; fi
   as_root apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
     note "$p not installed (package name differs on this release, or no administrator password) - continuing"
@@ -332,16 +431,25 @@ if [ $PROBLEMS -gt 0 ] && [ "$CHECK_ONLY" = 1 ]; then
   exit 1
 fi
 
-# ------------------------------------------------------------------ 3 runner
+# ------------------------------------------------------------------ 3 builds
 say "3/6  wine build"
 mkdir -p "$RUNNERS" "$GAMEDIR" "$LOGS"
 fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum asset
   local name=$1 url target
   if [ -x "$RUNNERS/$name/files/bin/wine" ]; then ok "$name already installed"; return 0; fi
-  url=$(printf 'https://github.com/dawn-winery/dwproton-mirror/releases/download/%s/%s.tar.xz' \
-        "${name#dwproton-}" "$name")
-  case "$name" in dwproton-*) ;; *) die "no download known for '$name' - put it in $RUNNERS yourself" ;; esac
-  target=$RUNNERS/$name.tar.xz
+  # Archive names differ per project: dwproton tags the tarball with the full build name, GE-Proton
+  # names it after the release tag (GE-Proton11-16.tar.gz) and unpacks it to "<tag>-x86_64".
+  case "$name" in
+    dwproton-*)
+      url=$(printf 'https://github.com/dawn-winery/dwproton-mirror/releases/download/%s/%s.tar.xz' \
+            "${name#dwproton-}" "$name")
+      target=$RUNNERS/$name.tar.xz ;;
+    GE-Proton*)
+      url=$(printf 'https://github.com/GloriousEggroll/proton-ge-custom/releases/download/%s/%s.tar.gz' \
+            "${name%-x86_64}" "${name%-x86_64}")
+      target=$RUNNERS/$name.tar.gz ;;
+    *) die "no download known for '$name' - put it in $RUNNERS yourself" ;;
+  esac
   if [ -s "$target" ]; then
     note "$name archive already downloaded ($(stat -c %s "$target") bytes)"
   else
@@ -349,22 +457,39 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
     curl -fsSL --retry 3 -m 3600 -o "$target.part" "$url" && mv "$target.part" "$target" ||
       { rm -f "$target.part"; bad "download failed: $url"; return 1; }
   fi
-  # The release publishes <tarball>.sha512sum next to the archive; checking it against a value
-  # baked into this script would rot on every runner bump.
+  # The dwproton release publishes <tarball>.sha512sum next to the archive; checking it against a value
+  # baked into this script would rot on every runner bump. GE-Proton publishes none, so a *.sha512 kept
+  # beside the archives in $RUNNERS is the local record of where a tarball came from.
   if curl -fsSL -m 60 -o "$target.sha512" "$url.sha512sum"; then
     (cd "$RUNNERS" && sha512sum -c "$(basename "$target").sha512" >/dev/null) &&
       ok "sha512 verified against the release asset" || { bad "$name checksum mismatch"; return 1; }
+  elif grep -qs " $(basename "$target")\$" "$RUNNERS"/*.sha512 2>/dev/null; then
+    grep -h " $(basename "$target")\$" "$RUNNERS"/*.sha512 2>/dev/null > "$target.sha512"
+    (cd "$RUNNERS" && sha512sum -c "$(basename "$target").sha512" >/dev/null) &&
+      ok "sha512 verified against $RUNNERS/*.sha512" || { bad "$name checksum mismatch"; return 1; }
   else
     note "no sha512sum asset reachable; size $(stat -c %s "$target") bytes"
   fi
   note "extracting $name (~1.6 GB unpacked, a minute)"
   tar -xf "$target" -C "$RUNNERS" || return 1
+  if [ ! -x "$RUNNERS/$name/files/bin/wine" ] && [ -x "$RUNNERS/${name%-x86_64}/files/bin/wine" ]; then
+    mv "$RUNNERS/${name%-x86_64}" "$RUNNERS/$name" || return 1
+  fi
   [ -x "$RUNNERS/$name/files/bin/wine" ] || return 1
   ok "$name installed"
 }
 fetch_runner "$RUNNER_NAME" || die "could not install $RUNNER_NAME"
+# The GPU build is a second download (~340 MB) only when it is not the wine build; a build someone named
+# that is not on disk is a mistake worth naming rather than a step-4 failure on a missing dll source.
+if [ "${GPU##*/}" != "${RUNNER##*/}" ]; then
+  fetch_runner "${GPU##*/}" || die "could not install the GPU build ${GPU##*/} (or pass --gpu-build none to use $RUNNER_NAME's own DXVK)"
+fi
+# Only the default build is fetched above; a chosen build that is not on disk is a mistake worth
+# naming instead of letting step 4 fail on a missing binary.
+[ -x $WINE ] || die "no wine at $WINE -- installed builds: $(ls "$RUNNERS" 2>/dev/null | tr '\n' ' '); pick one with --runner NAME"
 WVER=$("$WINE" --version 2>/dev/null)
 ok "wine: $WVER"
+ok "gpu dlls from ${GPU##*/} ($(cat "$GPU/files/lib/wine/dxvk/version" 2>/dev/null))"
 [ -x "$WINETRICKS" ] && ok "winetricks: $WINETRICKS ($("$WINETRICKS" --version 2>/dev/null | head -1))" ||
   bad "no winetricks inside $RUNNER_NAME - VC++ redist step will be skipped"
 
@@ -374,51 +499,122 @@ mkdir -p "$PREFIX"
 if [ -f "$PREFIX/system.reg" ]; then
   ok "prefix exists: $PREFIX"
 else
-  note "bootstrapping $PREFIX with $RUNNER_NAME's wine (~1 min)"
+  # Seeded from the build's own prefix skeleton rather than by running its proton wrapper: that wrapper
+  # is a python3 program, and nothing here needs an interpreter. The skeleton carries the hives, so wine
+  # does not have to build a whole Windows tree from nothing. Every d3d dll inside it is Wine's builtin,
+  # which is why the pinning step further down (and start_mabi.sh on every launch) replaces them.
+  SEED=$RUNNER/files/share/default_pfx
+  if [ -d "$SEED" ]; then
+    # Proton's own prefix skeleton, hives included: the prefixes this project verified through the
+    # tarball's Proton tool started from this, and a from-scratch wineboot does not reproduce it.
+    note "seeding $PREFIX from $RUNNER_NAME's default_pfx, then booting it"
+    cp -a "$SEED/." "$PREFIX/" || die "could not seed $PREFIX from $SEED"
+    # The seed's Wine dlls are *relative* symlinks into the runner tree (../../../../../lib/wine/
+    # x86_64-windows/kernel32.dll). Relocated, all 1595 of them dangle and wine dies on kernel32
+    # (status c0000135), so rewrite each to the runner's absolute path - which is how the verified
+    # prefix stores them (1339 links, none dangling).
+    find "$PREFIX" -type l | while read -r link; do
+      target=$(readlink "$link")
+      case $target in /*) continue ;; esac
+      rel=$(printf '%s' "$target" | sed 's|^\(\.\./\)*||')
+      if [ -e "$RUNNER/files/$rel" ]; then ln -sfn "$RUNNER/files/$rel" "$link"; else rm -f "$link"; fi
+    done
+    # default_pfx ships an empty dosdevices/: wine only lays down the drive links when it creates a
+    # prefix itself, and a prefix that already has system.reg is left as it is - no C:, no Z:, and
+    # every later wine call fails to find its working directory or the file it was given.
+    mkdir -p "$PREFIX/dosdevices"
+    ln -sfn ../drive_c "$PREFIX/dosdevices/c:"
+    ln -sfn / "$PREFIX/dosdevices/z:"
+  else
+    note "no default_pfx in $RUNNER_NAME: bootstrapping $PREFIX with its wine (~1 min)"
+  fi
   wine_run cmd /c ver >"$LOGS/pfx-create.log" 2>&1 ||
     { tail -12 "$LOGS/pfx-create.log"; die "prefix creation failed"; }
   pfx_settle
   [ -f "$PREFIX/system.reg" ] || { tail -12 "$LOGS/pfx-create.log"; die "wine created no prefix at $PREFIX"; }
   ok "prefix up: $(grep -m1 '#arch=' "$PREFIX/system.reg" 2>/dev/null), $WVER"
 fi
-# Wine's own prefix creation drops *builtin* stub files named d3d9/dxgi/d3d11/d3d12... into system32,
-# so an existence check proves nothing - the fresh prefix on this box had seven of them and none of
-# them were DXVK's. The test is per-dll md5 against the runner's copy. Wine >= 9 serves 32-bit apps
-# from the 64-bit host dlls, so system32 alone is enough - that is how the verified prefix is laid out
-# (its SysWOW64 has no d3d9.dll and the 32-bit launcher still renders on the dGPU).
+# Which wine build this prefix belongs to: mabi-launcher.sh and the web interface read this file and
+# let it outrank the global setting, because driving a prefix with a different build than built it
+# re-pins its d3d and VC++ dlls to the other build's copies. Written on every real run, so a
+# --runner switch keeps the record honest; --check reports and changes nothing, so it must not
+# rewrite it - a dependency check would otherwise move an existing prefix onto another build.
+[ "$CHECK_ONLY" = 1 ] || printf '%s\n' "$RUNNER" >"$PREFIX/.mabi-runner"
+# The GPU pairing is a *setting*, not a prefix marker: core/start_mabi.sh and the web interface read the
+# GPUBUILD line, so recording it here is what makes this install and the next `play` pin the same dlls.
+if [ "$CHECK_ONLY" != 1 ] && ! setting_set GPUBUILD "$GPU"; then
+  note "could not record GPUBUILD=$GPU in $SETTINGF -- start_mabi.sh resolves the GPU build on its own"
+fi
+
+# Proton's tool links its bundled fonts into the prefix (proton's create_fonts_symlinks, and its
+# default_pfx carries none), so seeding a prefix is not enough: a fresh prefix here had an empty
+# drive_c/windows/Fonts while the verified prefix holds 20 symlinks into the build's
+# files/share/{fonts,wine/fonts}. The launcher is an Electron UI, so an unregistered font set is a
+# difference on its text/measurement path, and reproducing Proton's layout is what parity asks for.
+fonts_linked=0
+for fdir in "$RUNNER/files/share/fonts" "$RUNNER/files/share/wine/fonts"; do
+  [ -d "$fdir" ] || continue
+  mkdir -p "$PREFIX/drive_c/windows/Fonts"
+  for f in "$fdir"/* "$fdir/alt"/*; do
+    case ${f##*.} in ttf|ttc|otf) ;; *) continue ;; esac
+    dst="$PREFIX/drive_c/windows/Fonts/${f##*/}"
+    if [ -e "$dst" ] || [ -L "$dst" ]; then continue; fi
+    ln -s "$f" "$dst" && fonts_linked=$((fonts_linked+1))
+  done
+done
+if [ "$fonts_linked" -gt 0 ]; then ok "linked $fonts_linked fonts into drive_c/windows/Fonts"
+elif [ -n "$(ls -A "$PREFIX/drive_c/windows/Fonts" 2>/dev/null)" ]; then
+  ok "drive_c/windows/Fonts already populated ($(ls "$PREFIX/drive_c/windows/Fonts" | wc -l) entries)"
+else bad "no fonts linked into the prefix ($RUNNER ships none in files/share/fonts)"; PROBLEMS=$((PROBLEMS+1)); fi
+# Wine's own prefix creation drops *builtin* stub files named d3d9/dxgi/d3d11/d3d12... into system32 and
+# syswow64 alike, so an existence check proves nothing - the fresh prefix on this box had seven of them
+# and none of them were DXVK's. The test is per-dll md5 against the GPU build's copy, per arch tree: a
+# 32-bit process loads the SysWOW64 file, and nexon_client.exe (the launcher) is PE32. Left as Wine's
+# builtin i386 d3d9/dxgi, its GPU process dies and the login window is never shown - the page loads and
+# the renderer runs, nothing composites - which is what a "blank launcher" prefix looks like.
 mismatch='' linked=''
-for dll in $DXVK_DLLS $VKD3D_DLLS $VKD3D_LIBS $EXTRA_DLLS; do
-  if ! src=$(link_src "$dll"); then note "$dll not shipped by $RUNNER_NAME - skipped"; continue; fi
-  dst="$PREFIX/drive_c/windows/system32/$dll.dll"
-  if [ -f "$dst" ] && [ "$(md5sum "$dst" | cut -d' ' -f1)" = "$(md5sum "$src" | cut -d' ' -f1)" ]; then
-    continue
-  fi
-  if [ "$CHECK_ONLY" = 1 ]; then mismatch="${mismatch:+$mismatch }$dll"; continue; fi
-  cp -f "$src" "$dst" && linked="${linked:+$linked }$dll"
+for pair in system32:x86_64 syswow64:i386; do
+  archdir=${pair%%:*}; arch=${pair##*:}
+  for dll in $DXVK_DLLS $VKD3D_DLLS $VKD3D_LIBS $EXTRA_DLLS; do
+    src=$(link_src "$dll" "$arch") || continue   # this build ships no 32-bit copy of some (nvofapi64)
+    dst="$PREFIX/drive_c/windows/$archdir/$dll.dll"
+    if [ -f "$dst" ] && [ "$(md5sum "$dst" | cut -d' ' -f1)" = "$(md5sum "$src" | cut -d' ' -f1)" ]; then
+      continue
+    fi
+    if [ "$CHECK_ONLY" = 1 ]; then mismatch="${mismatch:+$mismatch }$dll/$archdir"; continue; fi
+    cp --remove-destination -f "$src" "$dst" && linked="${linked:+$linked }$dll/$archdir"
+  done
 done
 if [ "$CHECK_ONLY" = 1 ]; then
   if [ -n "$mismatch" ]; then
-    bad "prefix d3d dlls are not $RUNNER_NAME's copies: $mismatch"; PROBLEMS=$((PROBLEMS+1))
+    bad "prefix d3d dlls are not ${GPU##*/}'s copies: $mismatch"; PROBLEMS=$((PROBLEMS+1))
   else
-    ok "d3d dlls are $RUNNER_NAME's copies ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"
+    ok "d3d dlls are ${GPU##*/}'s copies in system32 and syswow64 ($(cat "$GPU/files/lib/wine/dxvk/version" 2>/dev/null))"
   fi
 elif [ -n "$linked" ]; then
-  ok "linked into system32: $linked"
+  ok "pinned into system32/syswow64: $linked"
 else
-  ok "d3d dlls already this build's copies ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"
+  ok "d3d dlls already ${GPU##*/}'s copies in both arch trees ($(cat "$GPU/files/lib/wine/dxvk/version" 2>/dev/null))"
 fi
-# Verbs the verified prefix needed (its winetricks.log): the launcher's CEF page wants the
-# VC++ runtimes and d3dcompiler, Mabinogi.exe wants d3dx9/XAudio.
-VC_VERBS='vcrun2010 vcrun2012 vcrun2013 vcrun2015 d3dcompiler_43 d3dx9'
-if [ "$CHECK_ONLY" = 1 ]; then
+# The VC++/XAudio verbs are opt-in. The only prefix on this box that reaches the launcher's login page
+# (built by the tarball's own Proton tool) has no winetricks.log, while every prefix carrying these
+# verbs dies the same way: the launcher's Electron coreapp takes a 4 MiB stack overflow (0xc00000fd)
+# right after its version line. The verbs drop Microsoft's UCRT/MSVCP copies into the prefix, and
+# Proton's config_info forces exactly that family (ucrtbase, msvcp1*, vcruntime1*, vccorlib1*,
+# concrt*, msvcrt*, comctl32, ntdll, vulkan-1, d3dcompiler_*, d3dx*, xinput*) back to *builtin* on
+# every launch instead. Mabinogi.exe itself wants d3dx9/XAudio, so --vc-verbs stays available.
+VERBS='vcrun2010 vcrun2012 vcrun2013 vcrun2015 d3dcompiler_43 d3dx9'
+if [ "$VC_VERBS" = 0 ]; then
+  ok "no winetricks verbs (the verified prefix carries none; --vc-verbs adds them)"
+elif [ "$CHECK_ONLY" = 1 ]; then
   # --check must not download or install anything: the prefix's own winetricks.log says which
   # verbs it already has.
-  for verb in $VC_VERBS; do
+  for verb in $VERBS; do
     if grep -qx "$verb" "$PREFIX/winetricks.log" 2>/dev/null; then ok "winetricks $verb (already applied)";
     else bad "winetricks $verb not applied to $PREFIX"; PROBLEMS=$((PROBLEMS+1)); fi
   done
 elif [ -x "$WINETRICKS" ]; then
-  for verb in $VC_VERBS; do
+  for verb in $VERBS; do
     lf=$LOGS/winetricks-$verb.log
     if grep -qx "$verb" "$PREFIX/winetricks.log" 2>/dev/null; then
       ok "winetricks $verb (already applied)"
@@ -433,6 +629,29 @@ elif [ -x "$WINETRICKS" ]; then
 else
   note "skipping VC++/XAudio verbs: no winetricks in the runner"
 fi
+# The verbs above put Microsoft's UCRT/MSVCP copies into the prefix, and on those the launcher's
+# Electron coreapp dies inside its own startup (4 MiB stack overflow, 0xc00000fd, right after the
+# version line in nexon_runtime_debug.log). Proton gets away with it because setup_prefix re-copies
+# its own ucrtbase/msvcp140*/vcruntime140*/vccorlib140/concrt140 on every launch (the
+# config_info builtin_dll_copy list); this installer replaces Proton, so it does the same here:
+# the runner's copy always wins, in both the x86_64 (system32) and i386 (syswow64) trees.
+RT_DLLS='ucrtbase msvcp140 msvcp140_1 msvcp140_2 msvcp140_codecvt_ids vcruntime140 vcruntime140_1 vccorlib140 concrt140'
+rt_bad='' rt_done=''
+for dll in $RT_DLLS; do
+  for pair in system32:x86_64 syswow64:i386; do
+    src=$RUNNER/files/lib/wine/${pair##*:}-windows/$dll.dll
+    [ -f "$src" ] || continue
+    dst=$PREFIX/drive_c/windows/${pair%%:*}/$dll.dll
+    if [ -f "$dst" ] && [ "$(md5sum "$dst" | cut -d' ' -f1)" = "$(md5sum "$src" | cut -d' ' -f1)" ]; then continue; fi
+    if [ "$CHECK_ONLY" = 1 ]; then rt_bad="${rt_bad:+$rt_bad }$dll/${pair%%:*}"; continue; fi
+    cp --remove-destination -f "$src" "$dst" && rt_done="${rt_done:+$rt_done }$dll/${pair%%:*}"
+  done
+done
+if [ "$CHECK_ONLY" = 1 ]; then
+  if [ -n "$rt_bad" ]; then bad "VC++ runtime dlls are not $RUNNER_NAME's copies: $rt_bad"; PROBLEMS=$((PROBLEMS+1));
+  else ok "VC++ runtime dlls are $RUNNER_NAME's copies"; fi
+elif [ -n "$rt_done" ]; then ok "re-pinned the runner's VC++ runtime dlls: $rt_done";
+else ok "VC++ runtime dlls already this build's copies"; fi
 
 # ------------------------------------------------------------------ 5 Nexon launcher
 say "5/6  Nexon Launcher"
@@ -500,8 +719,16 @@ fi
 
 # ------------------------------------------------------------------ 6 finish
 say "6/6  config"
-[ -f "$ENVF" ] || { printf 'DXVK_CONFIG=dxvk.hud = fps; dxvk.maxFrameRate = 144\n' >"$ENVF"; ok "wrote $ENVF"; } ||
+# --check keeps its promise: it reports the toggles file rather than creating it, because a missing
+# mabi.env is something the install lays down by itself, not something the user has to act on.
+if [ "$CHECK_ONLY" = 1 ]; then
+  [ -f "$ENVF" ] && ok "$ENVF present" || note "no $ENVF yet -- the install writes DXVK_CONFIG=dxvk.hud = fps; dxvk.maxFrameRate = 144 into it"
+elif [ -f "$ENVF" ]; then
   ok "$ENVF kept"
+else
+  printf 'DXVK_CONFIG=dxvk.hud = fps; dxvk.maxFrameRate = 144\n' >"$ENVF" && ok "wrote $ENVF" ||
+    bad "could not write $ENVF"
+fi
 
 # The client itself comes off Nexon's CDN through the launcher, so there is no archive this script
 # could fetch; what it can settle is where the client goes. The launcher's install dialog takes a
@@ -566,10 +793,11 @@ else
 fi
 printf '\n  game dir  %s\n' "$GAMEDIR"
 printf '  prefix    %s\n' "$PREFIX"
-printf '  wine      %s (%s)\n' "$RUNNER_NAME" "$WVER"
+printf '  wine      %s (%s)\n' "${RUNNER##*/}" "$WVER"
+printf '  gpu dlls %s (%s)\n' "${GPU##*/}" "$(cat "$GPU/files/lib/wine/dxvk/version" 2>/dev/null)"
 printf '  launcher  %s\n' "$LAUNCHER"
 printf '  game      %s (%s)\n' "$client" "$([ -d "$client" ] && du -sh "$client" 2>/dev/null | cut -f1 || echo 'not downloaded yet - the launcher does it after login')"
-printf '  toggles   %s\n' "$(tr '\n' ' ' <"$ENVF")"
+printf '  toggles   %s\n' "$([ -f "$ENVF" ] && tr '\n' ' ' <"$ENVF" || echo '(no mabi.env: DXVK runs with its own defaults)')"
 printf '  logs      %s\n' "$LOGS"
 if [ "$CHECK_ONLY" = 1 ]; then
   if [ $PROBLEMS -gt 0 ]; then
@@ -577,6 +805,8 @@ if [ "$CHECK_ONLY" = 1 ]; then
     exit 1
   fi
   printf '\nnothing is missing: %s is ready to play\n' "$PREFIX"
+  printf 'note: --check proves the parts, not that the launcher draws. core/start_mabi.sh play is the\n'
+  printf '      test that counts: it waits for the launcher window to appear on screen.\n'
   exit 0
 fi
 

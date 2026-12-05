@@ -2,10 +2,12 @@
 <img width="1127" height="658" alt="image" src="https://github.com/user-attachments/assets/83e6e1d1-a386-44dc-85b7-050e722480fe" />
 
 Mabinogi has no Linux build. This repository is a reproducible, script-only way to run the 32-bit Nexon
-launcher and the D3D9 client on Debian-family desktops (Debian, Ubuntu, Pop!_OS): a pinned wine build
-(`dwproton-11.0-17`), DXVK's five `d3d*` dlls pinned `native` in the prefix and checked by md5, the VC++
-runtime verbs the client needs, NVIDIA PRIME pins for hybrid laptops — and one launcher window that drives
-all of it: dependency check, install, wine-environment stats, frame cap and HUD toggles, and Run.
+launcher and the D3D9 client on Debian-family desktops (Debian, Ubuntu, Pop!_OS): a pinned wine build for the
+process tree (`dwproton-10.0-26-x86_64`) with a separate pinned build for the GPU dlls
+(`GE-Proton11-16-x86_64`'s DXVK, vkd3d-proton, dxvk-nvapi and ICU), DXVK's five `d3d*` dlls `native` in the
+prefix and checked by md5 in both arch trees, the VC++ runtime taken from the wine build rather than from
+winetricks, NVIDIA PRIME pins for hybrid laptops — and one launcher window that drives all of it: dependency
+check, install, wine-environment stats, frame cap and HUD toggles, GPU/GPU-driver reporting, and Run.
 
 Nothing here is affiliated with Nexon. The launcher and the game client are downloaded from Nexon's own CDN
 (`download.nxfs.nexon.com`) on your machine, and the NGS anti-cheat that ships with that launcher runs inside
@@ -95,6 +97,7 @@ class `mabi-webview` sets, so the window and its taskbar icon belong to one entr
 | `run` / `stop` | `core/start_mabi.sh play` / `stop` | Run the game / Stop |
 | `log` | last 150 lines of `$GAMEDIR/logs/session.log` | Session log tab |
 | `cap N` / `hud on\|graph\|full\|off` | rewrite the one `DXVK_CONFIG` line in `$GAMEDIR/mabi.env` | Settings tab |
+| `runner` / `setrunner` | `core/start_mabi.sh runner [NAME]` — lists the builds under `~/Games/runners`, and picking one saves it **and** re-pins this prefix's d3d and VC++ dlls to that build's copies | Settings tab, *Wine build* |
 
 ## The window
 
@@ -163,7 +166,8 @@ nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi
 |---|---|---|
 | `MABI_CORE` | `<launcher dir>/core` (the AppImage sets it to the `core/` inside itself) | where the two core scripts live |
 | `MABI_GAMEDIR` | `~/Games/mabinogi` | the game folder: prefix, logs, toggles |
-| `MABI_RUNNER` | `~/Games/runners/dwproton-11.0-17-x86_64` | the wine build |
+| `MABI_RUNNER` | the saved `RUNNER=` setting, else `$GAMEDIR/pfx/.mabi-runner`, else `~/Games/runners/dwproton-10.0-26-x86_64` | the wine build, for one command only — `start_mabi.sh runner NAME` or the Settings tab *saves* the choice |
+| `MABI_GPU` | the saved `GPUBUILD=` setting, else `~/Games/runners/GE-Proton11-16-x86_64` | which build's DXVK / vkd3d-proton / nvapi / ICU copies get pinned into the prefix; `start_mabi.sh gpupin NAME|default|follow` saves it |
 | `MABI_PORT` | `41777` | first port to try (+1…+3 after it) |
 | `MABI_VERSION` | `$PWD/version`, else `development` | header pill; `build/appimage.sh` writes that file |
 
@@ -209,11 +213,16 @@ and packs it with `appimagetool` under `APPIMAGE_EXTRACT_AND_RUN=1` (no FUSE or 
 
 ## Status
 
-Working end to end on the development box (Pop!_OS 24.04, RTX 2070 + UHD 630 hybrid, `dwproton-11.0-17`):
-dependency check, install (packages, runner download and checksum, prefix, runtime verbs, Nexon launcher
-bootstrap), `status`/`probe` reporting the real prefix, the launcher and the game running on the dGPU with
-DXVK's `d3d9` md5-matching the runner's build, frame cap and HUD toggles, and clean stop. `core/README.md`
-holds the installer's step-by-step detail, the dll-pinning rationale, and the failure table.
+Working end to end on the development box (Pop!_OS 24.04, RTX 2070 + UHD 630 hybrid, wine
+`dwproton-10.0-26-x86_64` with `GE-Proton11-16-x86_64`'s DXVK pinned): dependency check, install (packages,
+runner download and checksum, prefix, the wine build's own VC++ set, Nexon launcher bootstrap), `status` and
+`probe` reporting the real prefix, the launcher and the game running on the dGPU with DXVK's `d3d9`
+md5-matching the GPU build in **both** arch trees, frame cap and HUD toggles, and clean stop. The anti-cheat
+still ends the session, but the wine build moves the clock: holding the GPU pin and the environment fixed, wine
+11 was kicked at **5m56s** of play (10m41s, 12m29s and 24m58s in the earlier leaked-environment runs) against
+**95m30s** on this pairing — same NGS dialog, same socket-level signature. It is the default for that margin,
+not because the kick is understood or fixed (`ngs_status_report.md` §11, §12).
+`core/README.md` holds the installer's step-by-step detail, the dll-pinning rationale and the failure table.
 
 ## Roadmap
 

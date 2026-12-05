@@ -8,6 +8,8 @@ HERE=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
 
 export MABI_CORE="$HERE/core"
 export MABI_GAMEDIR=${MABI_GAMEDIR:-"$HOME/Games/mabinogi"}
-export MABI_RUNNER=${MABI_RUNNER:-"$HOME/Games/runners/dwproton-11.0-17-x86_64"}
+# The wine build is resolved by mabi-launcher.sh: the prefix's own .mabi-runner record first, then the
+# saved setting, then the default. Pinning a build here outranked that record, so running the AppImage
+# against a prefix another build created re-pinned its d3d and VC++ dlls on the next launch.
 
 exec "$HERE/mabi-launcher.sh" "$@"

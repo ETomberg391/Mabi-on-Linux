@@ -30,6 +30,7 @@ command -v curl >/dev/null || die "curl missing"
   die "run this from a checkout that has mabi-launcher.sh, core/ and ui/"
 
 if [ ! -x "$TOOL" ]; then
+  mkdir -p "$HERE/tools"
   printf 'fetching appimagetool (one time, ~11 MB)\n'
   curl -fsSL --retry 3 -o "$TOOL.part" \
     "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage" &&
@@ -47,6 +48,8 @@ if command -v gcc >/dev/null 2>&1; then
   gcc -O2 -o "$ROOT/mabi-webview" "$ROOT/webview.c" -ldl || die "could not compile webview.c"
 fi
 cp -a "$ROOT/core" "$APPDIR/core"
+# core/ collects scratch logs while it is being developed; they are not part of the product.
+rm -f "$APPDIR/core/nexon_updater_stdout.log" "$APPDIR/core/nexon_updater_stderr.log"
 cp -a "$ROOT/ui" "$APPDIR/ui"
 cp "$ROOT/mabi-launcher.sh" "$ROOT/mabi-webview" "$ROOT/webview.c" "$ROOT/README.md" "$APPDIR/"
 cp "$HERE/AppRun" "$APPDIR/AppRun"

@@ -166,6 +166,15 @@
       <div class=row><button id=installBtn>Install / repair</button><span class=pill id=installPill><i></i>not running</span></div>
       <p class=note>Builds the prefix, the wine build, the runtime libraries and the Nexon launcher again — safe to press when something looks wrong. It never downloads the game client and never touches a running game.</p>
     </div>
+    <div class=card>
+      <h3>Where the game lives</h3>
+      <div class=row>
+        <label>Game folder<input type=text id=dirInput size=46 spellcheck=false></label>
+        <button id=dirBtn>Save</button>
+        <span class=pill id=dirPill><i></i>—</span>
+      </div>
+      <p class=note>The prefix, the logs, the toggles and the game client all go under this folder, and the terminal commands use the same one (<code>mabi-launcher.sh cli dir PATH</code>, saved in <code>~/.config/mabinogi-launcher/config</code>). Saving a different folder does not move an existing install: Install / repair then builds the new folder up from nothing.</p>
+    </div>
   </section>
 
   <section class=tab id=tab-settings>
@@ -175,9 +184,32 @@
       <div class=row>
         <label>Frame cap (0 = uncapped)<input type=number id=cap min=0 step=1 value=144></label>
         <label>FPS overlay<select id=hud><option>on</option><option>graph</option><option>full</option><option>off</option></select></label>
+        <label>GPU reporting to the game<select id=gpu><option value=default>DXVK default (Auto — answers with the real card here)</option><option value=show>force the real NVIDIA card</option><option value=hide>spoof as AMD everywhere</option></select></label>
         <button id=saveBtn>Save</button>
       </div>
       <pre id=setOut hidden></pre>
+    </div>
+    <div class=card>
+      <h3>Wine build</h3>
+      <p class=note>Picking a wine build saves it and re-pins this prefix's VC++ runtime to that build's
+      copies, so the switch is complete instead of half-applied. The GPU dlls (DXVK, vkd3d-proton,
+      dxvk-nvapi, ICU) are a separate choice on purpose: this release pairs wine
+      <code>dwproton-10.0-26</code> with <code>GE-Proton11-16</code>'s DXVK, because the wine build that got
+      past the anti-cheat kick band ships an older DXVK than this client has run with here. Re-pinning needs
+      the session stopped first. One session on other builds without saving anything:
+      <code>MABI_RUNNER=NAME MABI_GPU=NAME core/start_mabi.sh play</code>. Every build under
+      <code>~/Games/runners</code> is listed here, so a new Proton or dwproton extract appears on reload.</p>
+      <div class=row>
+        <label>Wine build<select id=runnerSelect></select></label>
+        <button id=runnerBtn>Use this build</button>
+        <span class=pill id=runnerPill><i></i>—</span>
+      </div>
+      <div class=row>
+        <label>GPU dlls from<select id=gpuSelect></select></label>
+        <button id=gpuBtn>Pin these dlls</button>
+        <span class=pill id=gpuPill><i></i>—</span>
+      </div>
+      <p class=note id=runnerBuilt></p>
     </div>
   </section>
 
@@ -446,6 +478,69 @@ $('#stop').onclick=()=>runAction('stop');
 $('#stopBtn').onclick=()=>runAction('stop');
 $('#checkBtn').onclick=doCheck;
 $('#installBtn').onclick=doInstall;
+async function dirShow(){
+  try{ const d=await api('dir');
+    $('#dirInput').value=d.gamedir; pill($('#dirPill'),'',d.free+' free');
+  }catch(e){ pill($('#dirPill'),'err','launcher not answering'); }
+}
+$('#dirBtn').onclick=async()=>{
+  const r=await api('setdir','?dir='+encodeURIComponent($('#dirInput').value));
+  toast(r.ok?('game folder is now '+r.gamedir):(r.out||'that path will not work'));
+  if(r.ok){ $('#dirInput').value=r.gamedir; pill($('#dirPill'),'',r.free+' free'); state(); }
+};
+dirShow();
+async function runnerShow(){
+  try{
+    const r=await api('runners'), list=r.runners||[];
+    const sel=$('#runnerSelect'); sel.innerHTML=''; let cur=null;
+    for(const b of list){
+      const o=document.createElement('option');
+      o.value=b.name; o.textContent=`${b.name} — ${b.wine||'wine ?'}, DXVK ${b.dxvk||'?'}`;
+      if(b.inuse==='1'){ o.selected=true; cur=b; }
+      sel.appendChild(o);
+    }
+    pill($('#runnerPill'),'',cur?cur.wine:(list.length?'none in use':'no builds installed'));
+    // Only a build that ships a DXVK can supply the pinned d3d set. `follow` puts the wine build's own
+    // copies back in, which is what installs before the split had.
+    const withdxvk=list.filter(b=>b.dxvk);
+    const gs=$('#gpuSelect'); gs.innerHTML='';
+    for(const b of withdxvk){
+      const o=document.createElement('option');
+      o.value=b.name; o.textContent=`${b.name} — DXVK ${b.dxvk}, vkd3d ${b.vkd3d||'?'}`;
+      if(b.name===r.gpu&&r.gpu!==r.wine) o.selected=true;
+      gs.appendChild(o);
+    }
+    const fo=document.createElement('option');
+    fo.value='follow'; fo.textContent=`the wine build itself (${r.wine||'?'})`;
+    if(r.gpu&&r.gpu===r.wine) fo.selected=true;
+    gs.appendChild(fo);
+    pill($('#gpuPill'),'',r.gpu||'—');
+    $('#runnerBuilt').textContent=r.built_by
+      ? `This prefix was created by ${r.built_by.split('/').pop()}; the saved choice wins over that record, and switching re-pins the prefix's runtime. The prefix's GPU dlls come from ${r.gpu||'?'}${r.gpu_saved?' (saved choice: '+r.gpu_saved.split('/').pop()+')':''}.`
+      : 'Nothing recorded which wine build created this prefix.';
+    $('#runnerBtn').disabled=!list.length;
+    $('#gpuBtn').disabled=!withdxvk.length;
+  }catch(e){ pill($('#runnerPill'),'err','launcher not answering'); }
+}
+$('#runnerBtn').onclick=async()=>{
+  const name=$('#runnerSelect').value;
+  const r=await api('setrunner','?runner='+encodeURIComponent(name));
+  paintpre($('#runnerOut'),r.out||r.error||''); $('#runnerOut').hidden=false;
+  toast(r.ok?('wine build is now '+name):(r.out||'that build is not installed'));
+  if(r.ok){ runnerShow(); state(); }
+};
+$('#gpuBtn').onclick=async()=>{
+  const name=$('#gpuSelect').value;
+  const r=await api('setgpupin','?gpu='+encodeURIComponent(name));
+  paintpre($('#runnerOut'),r.out||r.error||''); $('#runnerOut').hidden=false;
+  toast(r.ok?(name==='follow'?'GPU dlls follow the wine build again':'GPU dlls pinned to '+name):(r.out||'that pin was refused'));
+  if(r.ok){ runnerShow(); state(); }
+};
+runnerShow();
+$('#gpu').onchange=async()=>{
+  const c=await api('gpu','?v='+encodeURIComponent($('#gpu').value));
+  toast(c.ok?('GPU reporting set to '+$('#gpu').value+' on the next start'):(c.out||'rejected'));
+};
 $('#saveBtn').onclick=async()=>{
   const a=await api('cap','?n='+encodeURIComponent($('#cap').value));
   const b=await api('hud','?v='+encodeURIComponent($('#hud').value));
