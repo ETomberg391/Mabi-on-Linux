@@ -655,3 +655,47 @@ module list that changes mid-session.
 Next, in order of what would actually move the inference: (1) one session on a **different account** with the
 same build, (2) **macros off** on this account, (3) alternate builds across days so the build axis has
 independent samples rather than a same-evening cluster.
+
+## 15. 2026-12-05 20:5x — what this box actually reports as a "Windows machine"
+
+Prompted by Nexon's standing "we will not support Linux or VMs": read the machine facts an anti-cheat would
+collect, registry and tool level, with no game session running.
+
+**Real hardware — no VM tell anywhere.** `HKLM\HARDWARE\DESCRIPTION\System\BIOS` (Wine fills it from sysfs DMI)
+reports `SystemManufacturer = Intel(R) Client Systems`, `SystemProductName = LAPQC71B`,
+`SystemSKU = BQC71BUBU6000`, `BIOSVersion = QCCFL357.0140.2021.0812.1143`, `BaseBoardProduct = LAPQC71B`;
+`CentralProcessor\0` reports the actual `i7-9750H` under `GenuineIntel`; `Windows NT\CurrentVersion` says
+`Windows 10 Pro`, `CurrentBuild 19045`, `DisplayVersion 21H1`, `ProductId 00330-50000-00000-AAOEM` (Microsoft's
+stock OEM-image key). Nothing here reads as QEMU, VirtualBox or Hyper-V.
+
+**The tells are Wine tells, not VM tells:**
+
+- `HKLM\SOFTWARE\Wine` and `HKCU\SOFTWARE\Wine` exist and **must** exist — `Drivers\Audio = winepulse.drv` lives
+  in the first. No registry edit hides Wine from anything that can enumerate `HKLM`.
+- The WMI/CIM stack is absent (`wmic bios get serialnumber` → command not recognized), `fsutil` is a stub that
+  answers only `hardlink`, `getmac` is absent. A real 19045 install has all three, and nothing in Wine
+  implements them.
+- `vol c:` → volume serial `4300-0000`, no label: Wine's synthetic msdos device serial, where a real install has
+  a random one.
+- `RegisteredOwner` blank, and `InstallDate` was `0x4be5019a` — **2009-12-05 on a build-19045 image**, a
+  17-year-old install of a 4-year-old build. That is an internal inconsistency, not a Linux tell.
+
+**Changed, values only (no hooks, no patched dlls, nothing the anti-cheat executes):** `InstallDate` →
+`0x6b132e61` (2026-12-04 16:19, the prefix's real creation time), and
+`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OEMInformation` `Manufacturer = Intel(R) Client Systems` /
+`Model = LAPQC71B`, matching the strings the firmware already reports. `InstallTime` was tried as REG_QWORD and
+Wine's `reg` cannot store that type (it read back `(null)`), so the value was deleted instead of left as a new
+anomaly. This is one named variable for the next session, not a scattering of tweaks.
+
+**Deliberately untouched:** the `Wine` keys, and every code-level answer the anti-cheat asks —
+`GetSystemFirmwareTable('RSMD')`, `NtQuerySystemInformation(SystemFirmwareInformation)`,
+`IOCTL_STORAGE_QUERY_PROPERTY`. Measuring what Wine returns for those needs a Windows-side probe binary, which
+needs `gcc-mingw-w64-x86-64` (one apt line, needs sudo). *Writing* answers for them means shipping our own
+responses to the anti-cheat's system queries — a different signal class from running under Wine, and the one
+most likely to turn a kick into an account decision rather than a session ending.
+
+What the shape of the data already says about the "it detects Linux/VMs" theory: the handshake succeeds every
+time (`BlackXchg.log` written at each entry) and play begins, so the platform gate is not what ends the session.
+The verdict arrives minutes later and moves by an hour between sessions on one build. Machine-identity spoofing
+can only matter if the *delay itself* is scored from host facts — which is exactly the question a probe binary
+answers, before any of it is spoofed.
