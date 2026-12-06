@@ -385,7 +385,7 @@ The GPU A/B session: baseline GE-Proton11-16 (DXVK v3.2-11) with `dxgi.hideNvidi
 |---|---|---|
 | 14:13:41 | launcher `autologin` → HTTP 400, sat on the login wall for 33 min | `sentry/scope_v2.json` breadcrumbs |
 | 14:46:59 | `ui.click div.ownedBt > button.mainBt.playBt` | same |
-| 14:47:00 | `POST /api/passport/v2/passport` 200, then `Launch command: C:\Nexon\Library\mabinogi\appdata\client.exe code:1622 verstr:248 ver:248 locale:USA env:Regular … logip:35.162.171.43 logport:11000 chatip:54.214.176.167 chatport:8002 -NXAL /P:NP12:us:0:<account-id>:<token> -bgloader`, `app launched: 10200` | same |
+| 14:47:00 | `POST /api/passport/v2/passport` 200, then `Launch command: C:\Nexon\Library\mabinogi\appdata\client.exe code:1622 verstr:248 ver:248 locale:USA env:Regular … logip:35.162.171.43 logport:11000 chatip:54.214.176.167 chatport:8002 -NXAL /P:<REDACTED-login-token><token> -bgloader`, `app launched: 10200` | same |
 | 14:47:10 | `BlackXchg.log` written (the handshake) and never touched again after that | BC dir mtimes |
 | 14:47→14:59 | watcher steady: `aes_procs=1` (`BlackCipher64.aes`, pid 1677136, alive the whole 12m19s), `bc_mods=2`, `g_threads=68`, `g_tcp=5`; chat socket to `54.214.176.167:8002` `ESTAB` in every sample | `ngs-watch-20261205-141320.csv`, `-detail.txt` |
 | 14:59:22.77 | `BlackCall64.log` and `NGClient64.log` both written | `…-145104-1.txt` |
@@ -631,8 +631,8 @@ changed between the two sessions was the login itself — same prefix, same pair
 - **Client 20:02:51 → 20:46:12 = 2601 s = 43m21s.** `BlackXchg.log` written at 20:02:48 (the fresh handshake),
   then `BlackCipher64.log` 242 508 B at 20:46:10.36, `BlackCall64.log` 230 912 B and `NGClient64.log` 57 284 B
   at 20:46:08.64 — the same three logs, both kicks.
-- Launcher survived again; client-only exit; no dump. `g_surfaces` = 0 in **all 240** game-up samples of the
-  whole recorder run, so neither verdict coincided with anything new being mapped.
+- Launcher survived again; client-only exit; no dump. `g_surfaces` = 0 in **all 233 game-up samples** (240 in
+  the run) of the recorder, so neither verdict coincided with anything new being mapped.
 
 All seven logged kicks, GPU dlls pinned to GE-Proton11-16 in every one:
 

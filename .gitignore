@@ -33,3 +33,6 @@ pfx.*
 config_info
 version
 tracked_files
+
+# handoff packages: dated copies of scripts + recorder evidence, not source
+handoff/
