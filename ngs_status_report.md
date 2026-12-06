@@ -611,13 +611,47 @@ Shipped pairing, nothing hand-tweaked: `dwproton-10.0-26` (wine-10.0 CachyOS) wi
 there is no effect left to attribute to the build: the pairing is now a tie-breaker, not a finding, and the
 script headers and both READMEs have been corrected to say so.
 
-What has still never been varied: **the account** (one account, six sessions, several of them on the same day —
-an escalating per-account review state fits both builds and would explain 95m30s followed by 27m58s better than
-the exe does), and **behaviour inside the session** (macros on throughout). Ranked next experiments: a second
-account, either build, as the single cleanest axis; macros off on the same account; and more wine-10 samples,
-because n=2 has never supported anything.
+What has still never been varied: **the account** (one account, six sessions, several of them on the same day)
+and **behaviour inside the session** (macros on throughout). The escalating-per-account idea floated above is
+**refuted by §14**: re-entering 112 s after the first kick gave a *longer* session, not a shorter one. Ranked
+next experiments: a second account, either build, as the single cleanest axis; macros off on the same account;
+and more wine-10 samples, because n=2 has never supported anything.
 
 Unrelated but recorded: the client's census at the kick showed seven `dxvk-shader-*` threads still compiling,
 and `GLCache` is empty after every session — a client killed by the kick never flushes DXVK's pipeline cache, so
 each session starts cold. That is the best explanation for the micro-stutter noticed on this run, and it is
 separate from the kick.
+
+## 14. 2026-12-05 20:02-20:46 — re-entry on the same launcher: 43m21s, and the two builds separate again
+
+Same launcher process (up 4405 s across both), re-entered 112 s after the first kick, so the only thing that
+changed between the two sessions was the login itself — same prefix, same pairing, same toggles, same account
+(`Sashjin@mabius6`), same day.
+
+- **Client 20:02:51 → 20:46:12 = 2601 s = 43m21s.** `BlackXchg.log` written at 20:02:48 (the fresh handshake),
+  then `BlackCipher64.log` 242 508 B at 20:46:10.36, `BlackCall64.log` 230 912 B and `NGClient64.log` 57 284 B
+  at 20:46:08.64 — the same three logs, both kicks.
+- Launcher survived again; client-only exit; no dump. `g_surfaces` = 0 in **all 240** game-up samples of the
+  whole recorder run, so neither verdict coincided with anything new being mapped.
+
+All seven logged kicks, GPU dlls pinned to GE-Proton11-16 in every one:
+
+| wine build | client uptime at the kick |
+|---|---|
+| wine 11 (GE-Proton11-16) | 5m56s, 10m41s, 12m29s, 24m58s |
+| wine 10 (dwproton-10.0-26) | 27m58s, **43m21s**, 95m30s |
+
+The two sets no longer touch: wine 10's shortest (27m58s) is 3m29s longer than wine 11's longest (24m58s). A
+perfectly separated Mann-Whitney U on 3 vs 4 samples is U=0, one-sided exact p = 1/35 ≈ 0.03 — weak, and worth
+far less than it looks because all seven runs are one account, several on the same day, and the builds have
+never been alternated in a controlled order. It is enough to keep `dwproton-10.0-26` as the default pairing and
+not enough to call the wine build an explanation. Both shipped claims are now stated that way.
+
+What the two sessions do say, together: session length is not monotonically shrinking on one account (27m58s
+then 43m21s), so "the account gets watched harder each login" is not supported by these two points; and the
+`g_surfaces` fingerprint stays flat across two verdicts, so whatever decides the verdict is not reading a
+module list that changes mid-session.
+
+Next, in order of what would actually move the inference: (1) one session on a **different account** with the
+same build, (2) **macros off** on this account, (3) alternate builds across days so the build axis has
+independent samples rather than a same-evening cluster.

@@ -24,15 +24,14 @@
 # protonfixes/winetricks instead.
 # What fixes those defaults is measured, not assumed (all against the NA live server, BlackCipher loaded):
 #  - the pairing installed here is dwproton-10.0-26 (wine-10.0 CachyOS) for wine with GE-Proton11-16's
-#    DXVK v3.2-11 pinned into the prefix. Kick times, GPU dlls pinned to that same build in every case: wine 11
-#    (GE-Proton11-16) at 5m56s, 10m41s, 12m29s and 24m58s of play; wine 10 on this pairing at 27m58s and
-#    95m30s. The NGS dialog is identical in all of them, so the kick is not fixed, and with two wine-10 runs
-#    against four wine-11 runs the two ranges overlap: the wine build is a hint, not an established variable
-#    (report §6, §8, §11, §12, §13).
+#    DXVK v3.2-11 pinned into the prefix. Client uptime at the kick, GPU dlls pinned to that same build in
+#    every case: wine 11 (GE-Proton11-16) at 5m56s, 10m41s, 12m29s and 24m58s; wine 10 on this pairing at
+#    27m58s, 43m21s and 95m30s. The NGS dialog is identical in all of them, so the kick is not fixed. Wine 10
+#    is the default because those three observations sit past every wine-11 one -- a tie-breaker from one
+#    account's sessions, not yet an explanation (report §6, §8, §11-§14).
 #  - the earlier claim that dwproton-11.0-17 "never got past the login page" was wrong: the window detector
 #    was looking for the old CEF window while the launcher was already running its Electron coreapp. Both wine
-#    builds reach the game and both get kicked; what separates them so far is session length, and §13 withdrew
-#    the attribution of that length to the wine build.
+#    builds reach the game and both get kicked; what separates them so far is only session length.
 #  - no winetricks VC++ verb. The prefix carries the wine build's own msvcr80..140 set in both arches
 #    (seeded from files/share/default_pfx, whose entries are relative symlinks into the build) and the
 #    launcher runs on that. Every prefix where the vcrun verbs put Microsoft's copies there instead dies the
