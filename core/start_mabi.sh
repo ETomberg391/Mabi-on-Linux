@@ -15,6 +15,10 @@
 #   ./start_mabi.sh gpu show|hide|default  what GPU DXVK reports to the game (anti-cheat fingerprint A/B)
 #   ./start_mabi.sh gpucheck [SECS]  what GPU DXVK will report in this prefix, without playing
 #   ./start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi dlls
+#   MABI_DLLOVERRIDES='kerberos=;msv1_0='  extra WINEDLLOVERRIDES entries -- the anti-cheat surface A/B
+#                                          (report §12). `status` prints the whole set and `watch` counts
+#                                          the mappings, so a run proves the surface went away rather than
+#                                          assuming it did. An empty value (`dll=`) disables a Wine builtin.
 #
 # No Python anywhere in this project, at install time or at play time. umu-launcher and Proton's own
 # `proton` wrapper (#!/usr/bin/env python3) are both out: the runner build's wine is called directly
@@ -411,12 +415,12 @@ build_names() { # build_names - every build under ~/Games/runners that has a win
         b=${b%/}; [[ -x $b/files/bin/wine ]] && printf '%s\n' "${b##*/}"
     done
 }
-dll_overrides() { # dll_overrides - DXVK's five, and only the ones the prefix really holds
-    local ovr='' dll
+dll_overrides() { # dll_overrides - DXVK's five, only the ones the prefix really holds, plus MABI_DLLOVERRIDES
+    local ovr='' dll extra=${MABI_DLLOVERRIDES:-}
     for dll in $DXVK_DLLS; do
         [[ -f $PREFIX/drive_c/windows/system32/$dll.dll ]] && ovr+="${ovr:+,}$dll"
     done
-    printf 'winemenubuilder.exe=d%s' "${ovr:+;$ovr=n}"
+    printf 'winemenubuilder.exe=d%s%s' "${ovr:+;$ovr=n}" "${extra:+;$extra}"
 }
 wine_env() { # wine_env - the environment every Wine process in this prefix gets
     export_toggles
@@ -863,7 +867,7 @@ case $cmd in
         limit=${3:-21600}                       # 6 h; watch 10 3600 for a one-hour probe
         cd "$GAMEDIR/logs" || die "no $GAMEDIR/logs"
         out=ngs-watch-$(date +%Y%m%d-%H%M%S)
-        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,shield,anticheat_bytes,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers\n' >"$out.csv"
+        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,shield,anticheat_bytes,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces\n' >"$out.csv"
         echo "watching $(basename "$PREFIX") every ${interval}s -> logs/$out.csv (+ $out-sockets.txt at 2s) (${limit}s, or until everything exits, or Ctrl-C)"
         w_start='' w_game='' w_game_end='' w_launcher_end='' w_lastps='' gprev=0 snaps=0 w_played=0
         # A snapshot taken once the client is gone reads a vanished /proc and comes out empty; the census the
@@ -908,6 +912,13 @@ case $cmd in
             if [[ -n $gpid ]]; then
                 bcmods=$(grep -oE '/[^ ]+' "/proc/$gpid/maps" 2>/dev/null | sort -u |
                          grep -ciE 'blackcipher|blackcall|blackxchg|ngclient|\.aes$')
+                # Fingerprint counter, not a lever: wine 11 maps cryptbase / kerberos / msv1_0 / cfgmgr32 /
+                # winealsa inside every process it runs -- plain launcher Electron included, with no anti-cheat
+                # anywhere in the tree -- while wine 10 maps none of them, so the number tracks the wine build
+                # rather than anything the game chose to load (report §12). What it is for is the *delta*: if the
+                # anti-cheat pulls something new into the client the moment the verdict lands, this jumps.
+                gsurf=$(grep -oE '/[^ ]+' "/proc/$gpid/maps" 2>/dev/null | sort -u |
+                        grep -ciE 'kerberos|msv1_0|cryptbase|cfgmgr32|winealsa|libasound')
                 gthreads=$(ls "/proc/$gpid/task" 2>/dev/null | wc -l)
                 gtcp_raw=$(ss -tanp 2>/dev/null | grep "pid=$gpid,")
                 gtcp=$(printf '%s\n' "$gtcp_raw" | grep -c .)
@@ -917,17 +928,17 @@ case $cmd in
                     [[ $(readlink "$fd" 2>/dev/null) == socket:*\[* ]] && gsocks=$((gsocks + 1))
                 done
                 bc_census "$gpid" >>"$out-detail.txt"
-            else bcmods=0 gthreads=0 gtcp=0 gsocks=0 gpeers=''; fi
+            else bcmods=0 gthreads=0 gtcp=0 gsocks=0 gpeers='' gsurf=0; fi
             # helper processes, not in-process modules: their absence is the chain breaking (msclassic's
             # "helper absent, its log frozen"), their presence alongside a dying client is a different failure
             aes=$(game_pids '\.aes' | grep -c .)
-            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
+            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
                 "$([[ -n $w_game ]] && echo "$(( $(date +%s) - w_game ))" || echo -1)" \
                 "$(printf '%s\n' $pids | wc -l)" "$(launcher_window && echo 1 || echo 0)" \
                 "$g" "$(game_pids "$LAUNCHER_ROLE" | grep -c .)" \
                 "$acbytes" "$(ngs_running && echo 1 || echo 0)" \
                 "$([[ -n $(other_sessions) ]] && echo 1 || echo 0)" \
-                "$bcmods" "$gthreads" "$gtcp" "$gsocks" "$aes" "$gpeers" >>"$out.csv"
+                "$bcmods" "$gthreads" "$gtcp" "$gsocks" "$aes" "$gpeers" "$gsurf" >>"$out.csv"
             if (( gprev > 0 && g == 0 )); then          # the game client just died: that is the kick
                 w_game_end=$(date +%s); snaps=$((snaps + 1))
                 ngs_snapshot "$out-$snaps"
@@ -969,6 +980,7 @@ case $cmd in
         export_toggles >/dev/null
         printf 'cap=%s\n' "$(read_cfg | sed -n 's/.*dxvk.maxFrameRate = \([0-9]*\).*/\1/p')"
         printf 'hud=%s\n' "$(read_cfg | sed -n 's/.*dxvk.hud = \([a-z]*\).*/\1/p')"
+        printf 'dlloverrides=%s\n' "${MABI_DLLOVERRIDES:-}"
         ;;
 
     status)
@@ -1005,6 +1017,8 @@ case $cmd in
         else
             echo "d3d9 in use : DXVK $(stat -c%s "$PREFIX/drive_c/windows/system32/d3d9.dll") bytes 64-bit / $(stat -c%s "$PREFIX/drive_c/windows/syswow64/d3d9.dll") bytes 32-bit, md5-matches $GPU_BUILD (pinned native: $DXVK_DLLS)"
         fi
+        [[ -z ${MABI_DLLOVERRIDES:-} ]] ||
+            echo "dll overrides+: $MABI_DLLOVERRIDES   (whole set passed to wine: $(dll_overrides))"
         if runtime_stale; then
             echo "ucrtbase    : NOT $RUNNER's copy -- '$0 play' re-pins it, the way Proton keeps a prefix"
         else

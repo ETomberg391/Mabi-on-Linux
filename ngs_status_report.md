@@ -541,17 +541,43 @@ endpoint as `local>peer`, and a 2 s endpoint log in the same stem (`$out-sockets
 this drop to 3 s instead of §11's 19 s window. `$out-$snaps-census.txt` now keeps the last live
 module/endpoint census, because a snapshot fired after `client.exe` is gone reads an empty `/proc`.
 
-One lead for the wine 10 vs 11 mechanism, from the two runs' own censuses (`bc_census` maps only
-`client.exe`, so these are the client's own mappings) over an **equal 400 s window** from client start:
+The wine 10 vs 11 difference was chased to a mechanism, and the mechanism turned out to be a **build
+fingerprint rather than a lever**. Three probes, the first two needing no login:
+
+1. **Inside `client.exe`** — the watcher's own censuses (`bc_census` maps only the client):
 
 | mapped only in the wine-11 client | mapped only in the wine-10 client |
 |---|---|
-| `libasound.so`, `winealsa.so` (ALSA reached directly, where wine 10 stayed on `winepulse`) | `mlang.dll` |
-| `kerberos.so/.dll`, `msv1_0.so/.dll` — wine 11's SSPI `Negotiate` pulling the NTLM and Kerberos packages | `oleacc.dll` |
-| `cfgmgr32.dll`, `cryptbase.dll` — device-configuration API reached | `wineopenxr.dll` |
+| `kerberos.so/.dll`, `msv1_0.so/.dll`, `cryptbase.dll`, `cfgmgr32.dll`, `winealsa.so`, `libasound.so` | `mlang.dll`, `oleacc.dll`, `wineopenxr.dll` |
 
-Identical on both sides: `BlackCall64.aes`, `NGClient64.aes`, `dbghelp`, `ntdll`, `secur32`, `ws2_32`,
-`winhttp`. **Hypothesis, not a conclusion:** BC's environment scan reads authentication-package and device
-enumeration, and wine 11 exposes `msv1_0`/`kerberos`/`cfgmgr32` inside the client where wine 10 does not. The
-cheap test is to hold the wine build fixed and remove those surfaces (`WINEDLLOVERRIDES` builtin→disabled on
-`cfgmgr32,kerberos,msv1_0`, `winealsa` out via `winealsa.drv`), then see whether the wine-11 fuse lengthens.
+   Every wine-11 extra is mapped **9 s after the client starts**; across the whole 95-minute wine-10 session
+   they are **never** mapped. Identical on both sides: `BlackCall64.aes`, `NGClient64.aes`, `dbghelp`, `ntdll`,
+   `secur32`, `ws2_32`, `winhttp`.
+2. **Inside Nexon's own anti-cheat host** — `NGService.exe -service`, the §6 probe: under GE-Proton11-16 it maps
+   `cfgmgr32.dll` and `cryptbase.dll`; under dwproton-10.0-26 the same host maps **neither**. That looked like the
+   anti-cheat taking a different code path.
+3. **Inside ordinary Electron, anti-cheat absent** — the decisive control: launch the launcher only, no login, and
+   read the eight launcher processes (`CrBrowserMain`, `CrGpuMain`, `CrUtilityMain`, four `CrRendererMain`,
+   `nexon_runtime.e`). Under wine 11 **every one** of them maps `cryptbase.dll`, `kerberos`, `msv1_0` and
+   `cfgmgr32` (`CrBrowserMain` also `winealsa`/`libasound`); under wine 10 **all eight map none of them**. Plain
+   Chromium, no Nexon anti-cheat code involved.
+
+So the delta is Wine's own internals, not the anti-cheat choosing to look: wine 11 satisfies
+`advapi32!SystemFunction036` from a separate `cryptbase.dll` (wine 10 has it inside `advapi32`), pulls
+`msv1_0`/`kerberos` into every process that touches SSPI `Negotiate`, pulls `cfgmgr32` everywhere, and defaults
+to the `winealsa` audio backend. Those mappings are what BlackCipher sees, which is a plausible reason the two
+builds get different verdicts — but they are **not manipulable**:
+
+- `MABI_DLLOVERRIDES='cryptbase='` does not emulate wine 10. It aborts the anti-cheat host outright:
+  `wine: Call from 00006FFFFFF5DC80 to unimplemented function advapi32.dll.SystemFunction036, aborting`,
+  repeated (809 such lines before it was killed). A crashed AC host is the worst thing to hand a session.
+- Laying `cryptbase.dll` into a wine-10 prefix changes nothing, because wine 10 never looks for it: the symbol
+  is inside `advapi32` there. The inverse test is inert, so the two-sided causal test cannot be run this way.
+
+What survives: the build fingerprint *does* track the kick clock (wine 10 ≈ 95 min, wine 11 ≈ 6-25 min, four
+runs, one build difference), and the only lever found that changes it is the build itself — which is already set
+to `dwproton-10.0-26`. `HKLM\Software\Wine\Drivers\Audio = winepulse.drv` is now set in this prefix (the value
+was absent, so each build chose its own backend), removing one host-visible difference that configuration can
+actually control. The watcher's `g_surfaces` column stays: its value going forward is as an early-warning
+counter — if the anti-cheat loads something new in the client at the moment the verdict lands, that column
+spikes, and tonight's censuses are the baseline that makes a spike visible.
