@@ -36,3 +36,8 @@ tracked_files
 
 # handoff packages: dated copies of scripts + recorder evidence, not source
 handoff/
+
+# the machine identity this box draws (adapter MACs, disk serial, hostname) and the probe binaries built
+# from tools/winesysprobe.c: local state, and a fingerprint is not something to publish
+identity.env
+build/probe/*.exe

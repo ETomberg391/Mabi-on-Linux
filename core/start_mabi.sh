@@ -15,6 +15,7 @@
 #   ./start_mabi.sh gpu show|hide|default  what GPU DXVK reports to the game (anti-cheat fingerprint A/B)
 #   ./start_mabi.sh gpucheck [SECS]  what GPU DXVK will report in this prefix, without playing
 #   ./start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi dlls
+#   ./start_mabi.sh identity [show|reset|apply]  the machine identity this prefix answers with
 #   MABI_DLLOVERRIDES='kerberos=;msv1_0='  extra WINEDLLOVERRIDES entries -- the anti-cheat surface A/B
 #                                          (report §12). `status` prints the whole set and `watch` counts
 #                                          the mappings, so a run proves the surface went away rather than
@@ -160,10 +161,200 @@ VKD3D_DLLS='d3d12 d3d12core'
 VKD3D_LIBS='libvkd3d-1 libvkd3d-shader-1 libvkd3d-utils-1'
 EXTRA_DLLS='nvapi64 nvofapi64 openvr_api_dxvk icuin68 icuuc68 icudt68'
 
+# Which names gpupin / link_dxvk place, from GPUBUILD rather than from RUNNER (the lists above, without the
+# .dll). A prefix whose GPU dlls are pinned to another build -- which is how this project runs DXVK at all --
+# must not have them pulled back to the wine build's copies just because the wine build changed.
+GPU_OWNED="$DXVK_DLLS $VKD3D_DLLS $VKD3D_LIBS $EXTRA_DLLS"
+
+# A prefix picks which Wine implementation a builtin DLL *is* by the links its creator left in
+# drive_c/windows/system32 (x86_64) and syswow64 (i386): every one of the ~600 links points inside that
+# runner's files/lib/wine/<arch>-windows, and changing the runner afterwards leaves them behind. Measured
+# on this box: a prefix built by GE-Proton11-16, run with the hardened wine-12.0rc1, still loaded
+# GE-Proton's i386 iphlpapi.dll, so a patched builtin never reached 32-bit processes -- which is exactly
+# the architecture Nexon's launcher (and its anti-cheat) runs as. Only links, and copies of Wine-built
+# images (they carry a `Wine builtin DLL` marker), are repointed: a real Windows dll that winetricks or an
+# installer put there is left alone, and dlls that are simply absent are left for Wine to create itself.
+# The GPU set is the exception inside the exception -- see GPU_OWNED below.
+link_runner_dlls() { # link_runner_dlls - repoint builtin dll links that belong to another runner
+    local pair dir arch src dst f target n total=0 name
+    for pair in 'system32 x86_64' 'syswow64 i386'; do
+        dir=${pair% *}; arch=${pair#* }
+        src=$RUNNER/files/lib/wine/$arch-windows
+        [[ -d $src ]] || continue
+        dir=$PREFIX/drive_c/windows/$dir
+        [[ -d $dir ]] || continue
+        n=0
+        for f in "$src"/*; do
+            [[ $f == *.dll || $f == *.sys || $f == *.exe ]] || continue
+            name=${f##*/}
+            dst=$dir/$name
+            if [[ -L $dst ]]; then
+                target=$(readlink -f "$dst")
+                [[ $target == "$src"/* ]] && continue
+                # Proton's DXVK/vkd3d images carry the builtin marker too (measured: GE-Proton11-16's
+                # dxgi.dll contains `Wine builtin DLL`), so the marker cannot tell a GPU pin from a
+                # leftover of the old runner. Those names are GPUBUILD's to place, not RUNNER's.
+                case " $GPU_OWNED " in *" ${name%.dll} "*) continue ;; esac
+                grep -qF 'Wine builtin DLL' "$target" 2>/dev/null || continue
+            elif [[ -f $dst ]]; then
+                case " $GPU_OWNED " in *" ${name%.dll} "*) continue ;; esac
+                grep -qF 'Wine builtin DLL' "$dst" 2>/dev/null || continue
+            else
+                continue
+            fi
+            ln -sf "$f" "$dst" && (( n++ ))
+        done
+        (( n )) && printf 'relinked %d builtin dlls in %s to %s\n' "$n" "$dir" "$RUNNER"
+        total=$(( total + n ))
+    done
+    return 0
+}
+
+# --- machine identity ---------------------------------------------------------------
+# What an anti-cheat client hashes into a fingerprint that survives deleting and recreating a prefix is a
+# short list, and every item on it comes out of the host kernel rather than out of the prefix: the burned-in
+# MAC of each interface, the disk's serial number, and the distribution hostname. (MachineGuid is generated
+# per prefix and the fake C:\ volume serial is the same for every Wine install on earth, so neither of those
+# says anything about this box.) The patched build -- ~/Games/build/wine-12.0rc1, patch saved as
+# build/wine-12.0rc1-identity.patch -- answers those out of the registry instead:
+#     HKLM\Software\Wine\Identity                             StorageVendor StorageProduct StorageRevision
+#                                                           StorageSerial StorageBusType
+#     HKLM\Software\Wine\Identity\Adapter\<unix interface>    Description FriendlyName MacAddress
+#     HKLM\Software\Wine\Identity\SMBIOS\<value name>         board / system / BIOS strings
+#     ...\CurrentControlSet\Control\ComputerName\ComputerName the name wineboot mirrors into
+#                                                           ActiveComputerName and Tcpip\Parameters\Hostname
+# Model strings stay with the real hardware on purpose: the adapter name, the disk model, the board and the
+# CPU are shared by every machine of this model, so they identify nothing, and swapping them for a random
+# ASUS/Intel mix would leave a machine no driver set could describe consistently. Only what is unique to
+# this box changes per prefix -- MAC, disk serial, hostname. Against an unpatched wine these keys are inert.
+IDENTF="$GAMEDIR/identity.env"   # data, not code, and copyable: one identity per game folder
+
+ident_get() { # ident_get KEY -> value from $IDENTF, empty when absent
+    sed -n "s/^$1=//p" "$IDENTF" 2>/dev/null | tail -1; }
+
+rand_str() { # rand_str N [charset] -> N random characters; head closes urandom early, so ignore the signal
+    local n=$1 set=${2:-'A-Z0-9'}
+    LC_ALL=C tr -dc "$set" </dev/urandom 2>/dev/null | head -c "$n" || true; }
+
+identity_patched() { # identity_patched -> 0 when $RUNNER's iphlpapi reads the Identity keys (UTF-16 literal)
+    grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' \
+         "$RUNNER/files/lib/wine/x86_64-windows/iphlpapi.dll" 2>/dev/null; }
+
+identity_gen() { # identity_gen - draw a fresh $IDENTF: real hardware models, unique numbers of this box
+    local src dev='' model='' bus=sata ifi cur drv desc friendly mac
+    src=$(findmnt -no SOURCE --target "$GAMEDIR" 2>/dev/null | head -1)
+    case $src in
+        /dev/nvme*)   dev=${src#/dev/}; dev=${dev%p*}; bus=nvme ;;
+        /dev/mmcblk*) dev=${src#/dev/}; dev=${dev%p*}; bus=ata   ;;
+        /dev/sd*)     dev=${src#/dev/}; dev=${dev%%[0-9]*}; bus=sata ;;
+    esac
+    [[ -n $dev ]] && model=$(sed 's/^ *//;s/ *$//' "/sys/block/$dev/device/model" 2>/dev/null)
+    {
+        printf '# One identity per game folder -- data, not code. Delete it and the next `play` draws a\n'
+        printf '# new one; copy the file into another game folder to answer with this identity there too.\n'
+        printf 'COMPUTERNAME=DESKTOP-%s\n' "$(rand_str 7)"
+        printf 'STORAGE_BUS=%s\n' "$bus"
+        [[ -n $model ]] && printf 'STORAGE_PRODUCT=%s\n' "$model"
+        [[ $bus = nvme ]] && printf 'STORAGE_VENDOR=NVMe\n'      # what a real nvme disk reports
+        printf 'STORAGE_SERIAL=%s\n' "$(rand_str 16)"
+        for ifi in /sys/class/net/*; do
+            ifi=${ifi##*/}
+            cur=$(cat "/sys/class/net/$ifi/address" 2>/dev/null) || continue
+            [[ -n $cur ]] || continue
+            drv=$(basename "$(readlink -f "/sys/class/net/$ifi/device/driver" 2>/dev/null)" 2>/dev/null)
+            case $drv in
+                iwlwifi|iwlmld) desc='Intel(R) Wi-Fi 6 AX201 160MHz';          friendly='Wi-Fi'     ;;
+                e1000e)         desc='Intel(R) Ethernet Connection (7) I219-V'; friendly='Ethernet' ;;
+                igc)            desc='Intel(R) Ethernet Controller I225-V';     friendly='Ethernet' ;;
+                igb)            desc='Intel(R) Ethernet Connection I210';       friendly='Ethernet' ;;
+                r8169)          desc='Realtek PCIe GbE Family Controller';      friendly='Ethernet' ;;
+                *)  if [[ $ifi == lo ]]; then desc='Generic Software Loopback Interface 127.0.0.1'; friendly=''
+                    elif [[ $ifi == wl* ]]; then desc='Realtek 8822CE Wireless LAN 802.11ac PCI-E NIC'; friendly='Wi-Fi'
+                    else desc='Realtek PCIe GbE Family Controller'; friendly='Ethernet'; fi ;;
+            esac
+            printf 'ADAPTER=%s\n' "$ifi"
+            printf 'ADAPTER_%s_DESC=%s\n' "$ifi" "$desc"
+            [[ -n $friendly ]] && printf 'ADAPTER_%s_FRIENDLY=%s\n' "$ifi" "$friendly"
+            if [[ $cur != '00:00:00:00:00:00' ]]; then
+                # the OUI (first three octets) stays: it is the vendor, and the vendor has to agree with the
+                # adapter name above. Only the part that is unique to this card is redrawn.
+                mac=$(printf '%s-%s-%s-%s-%s-%s' "${cur:0:2}" "${cur:3:2}" "${cur:6:2}" \
+                      "$(rand_str 2 '0-9a-f')" "$(rand_str 2 '0-9a-f')" "$(rand_str 2 '0-9a-f')")
+                printf 'ADAPTER_%s_MAC=%s\n' "$ifi" "${mac^^}"
+            fi
+        done
+    } >"$IDENTF"
+}
+
+identity_write() { # identity_write - one reg import + one wineboot, then record what was written
+    local reg="$GAMEDIR/logs/identity.reg" sum ifi v smbios=0
+    sum=$(md5sum "$IDENTF" | cut -c1-32)
+    [[ $(cat "$PREFIX/.mabi-identity" 2>/dev/null) == "$sum" ]] && return 0
+    {
+        printf 'Windows Registry Editor Version 5.00\n\n'
+        printf '[HKEY_LOCAL_MACHINE\\Software\\Wine\\Identity]\n'
+        [[ -n $(ident_get STORAGE_VENDOR) ]]  && printf '"StorageVendor"="%s"\n'  "$(ident_get STORAGE_VENDOR)"
+        [[ -n $(ident_get STORAGE_PRODUCT) ]] && printf '"StorageProduct"="%s"\n' "$(ident_get STORAGE_PRODUCT)"
+        [[ -n $(ident_get STORAGE_REVISION) ]] && printf '"StorageRevision"="%s"\n' "$(ident_get STORAGE_REVISION)"
+        [[ -n $(ident_get STORAGE_SERIAL) ]]  && printf '"StorageSerial"="%s"\n'  "$(ident_get STORAGE_SERIAL)"
+        [[ -n $(ident_get STORAGE_BUS) ]]     && printf '"StorageBusType"="%s"\n' "$(ident_get STORAGE_BUS)"
+        for ifi in $(sed -n 's/^ADAPTER=//p' "$IDENTF"); do
+            printf '\n[HKEY_LOCAL_MACHINE\\Software\\Wine\\Identity\\Adapter\\%s]\n' "$ifi"
+            [[ -n $(ident_get "ADAPTER_${ifi}_DESC") ]] &&
+                printf '"Description"="%s"\n' "$(ident_get "ADAPTER_${ifi}_DESC")"
+            [[ -n $(ident_get "ADAPTER_${ifi}_FRIENDLY") ]] &&
+                printf '"FriendlyName"="%s"\n' "$(ident_get "ADAPTER_${ifi}_FRIENDLY")"
+            [[ -n $(ident_get "ADAPTER_${ifi}_MAC") ]] &&
+                printf '"MacAddress"="%s"\n' "$(ident_get "ADAPTER_${ifi}_MAC")"
+        done
+        while IFS='=' read -r ifi v; do
+            [[ $ifi == SMBIOS_* ]] || continue
+            (( smbios = 1 ))
+        done <"$IDENTF"
+        if (( smbios )); then
+            printf '\n[HKEY_LOCAL_MACHINE\\Software\\Wine\\Identity\\SMBIOS]\n'
+            while IFS='=' read -r ifi v; do
+                [[ $ifi == SMBIOS_* ]] && printf '"%s"="%s"\n' "${ifi#SMBIOS_}" "$v"
+            done <"$IDENTF"
+        fi
+        printf '\n[HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName]\n'
+        printf '"ComputerName"="%s"\n' "$(ident_get COMPUTERNAME)"
+    } | sed 's/$/\r/' | { printf '\377\376'; iconv -f utf-8 -t utf-16le; } >"$reg" || return 1
+    # reg import reads UTF-16 only with the BOM, and says nothing at all when the file does not parse, so
+    # the failure has to be looked for in its output rather than in its exit status.
+    local out
+    # Start from an empty Identity tree: a value left over from an earlier identity.env (a disk revision
+    # this file no longer sets, an adapter the host stopped having) is a stale answer, not a fallback.
+    wine_env "$WINE" reg delete 'HKLM\Software\Wine\Identity' /f >/dev/null 2>&1
+    out=$(wine_env "$WINE" reg import "Z:${reg//\//\\}" 2>&1)
+    [[ $out != *'Unable to import'* ]] || { echo "identity    : reg import failed -- $out" >&2; return 1; }
+    # wineboot is what copies ComputerName into ActiveComputerName and Hostname, and what re-reads the
+    # SMBIOS overrides into the volatile HARDWARE hive; both are rebuilt at every boot. Neither one is
+    # allowed to decide the outcome: wineserver -w exits non-zero when the prefix was already idle.
+    wine_env "$WINE" wineboot -u >/dev/null 2>&1
+    wine_env "$WINE" wineserver -w >/dev/null 2>&1
+    printf '%s' "$sum" >"$PREFIX/.mabi-identity"
+    echo "identity    : $(ident_get COMPUTERNAME) -- written into $PREFIX"
+}
+
+identity_show() { # identity_show - what this prefix answers, and whether the runner is listening
+    local ifi
+    [[ -f $IDENTF ]] || { echo "identity    : none yet -- '$0 play' draws one into $IDENTF"; return 0; }
+    echo "identity    : $(ident_get COMPUTERNAME)  [$IDENTF]"
+    echo "  runner    : $(identity_patched && echo "$RUNNER reads the Identity keys" || echo "$RUNNER is unpatched -- these keys stay unused")"
+    echo "  disk      : $(ident_get STORAGE_VENDOR) $(ident_get STORAGE_PRODUCT) rev $(ident_get STORAGE_REVISION) serial $(ident_get STORAGE_SERIAL) bus $(ident_get STORAGE_BUS)"
+    for ifi in $(sed -n 's/^ADAPTER=//p' "$IDENTF"); do
+        printf '  %-9s : %s\n' "$ifi" "$(ident_get "ADAPTER_${ifi}_DESC") (mac $(ident_get "ADAPTER_${ifi}_MAC"))"
+    done
+}
+
 die() { printf 'start_mabi: %s\n' "$*" >&2; exit 1; }
 
 [[ -x $WINE ]]       || die "no wine in $RUNNER (run install_mabi_debian.sh)"
 mkdir -p "$GAMEDIR/logs"          # session.log lives here; created before anything writes to it
+# MABI_NO_PIN=1 holds these still too: an A/B that means to move only the wine *version* has to keep the
+# builtin implementations fixed as well, or two things move at once.
+[[ ${MABI_NO_PIN:-0} = 1 ]] || link_runner_dlls
 
 # Only the Windows side counts as "the game", and only this prefix's. pgrep -f also matches whoever
 # put an exe path on a command line, so the host-side names are filtered out; and the process has to
@@ -597,10 +788,20 @@ case $cmd in
         # different DXVK build than Lutris had linked into it, which silently changes what the two
         # routes are being asked to do.
         if [[ ${MABI_NO_PIN:-0} = 1 ]]; then
-            echo "  note: MABI_NO_PIN=1 -- leaving this prefix's DXVK and VC++ dlls untouched"
+            echo "  note: MABI_NO_PIN=1 -- leaving this prefix's DXVK, VC++ and builtin dll links untouched"
         else
             if dxvk_stale; then link_dxvk; echo "re-linked DXVK into the prefix ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"; fi
             if runtime_stale; then link_runtime; echo "re-pinned the VC++ runtime dlls to $RUNNER's copies (that is what Proton keeps in a prefix)"; fi
+        fi
+        # A recreated prefix is not a new machine to the anti-cheat client until the answers below change:
+        # MAC, disk serial and hostname all come from this host unless the patched wine build answers them
+        # out of the registry. Idempotent -- the write only happens when identity.env changed.
+        if [[ ${MABI_NO_IDENTITY:-0} = 1 ]]; then
+            echo "  note: MABI_NO_IDENTITY=1 -- leaving this prefix's machine identity alone"
+        elif identity_patched; then
+            identity_write
+        else
+            echo "  note: $RUNNER is not the patched wine build -- the identity in $IDENTF stays unused (see '$0 identity')"
         fi
         other=$(other_sessions)
         [[ -z $other ]] ||
@@ -1048,6 +1249,7 @@ case $cmd in
         env | grep -E '^(DXVK|PROTON)_' | sort | sed 's/^/  /'
         echo "  gpu pin   : VK_LOADER_DRIVERS_SELECT='*nvidia*' DXVK_FILTER_DEVICE_NAME=NVIDIA (eDP sits on the iGPU)"
         echo "  toggles   : $([[ -f $ENVF ]] && tr '\n' ' ' <"$ENVF" || echo '(none yet -- hud/cap write them)')"
+        identity_show
         ;;
 
     runner)
@@ -1251,6 +1453,22 @@ case $cmd in
         shift
         [[ -x $WT ]] || die "no winetricks in $RUNNER (protonfixes/winetricks)"
         wine_env "$WT" "$@"
+        ;;
+
+    identity)
+        [[ -f $PREFIX/system.reg ]] || die "no prefix at $PREFIX -- run core/install_mabi_debian.sh"
+        case ${2:-show} in
+            show)  identity_show ;;
+            apply) identity_patched || die "$RUNNER is unpatched -- the keys would be inert; see the header of this file"
+                   [[ -f $IDENTF ]] || identity_gen
+                   identity_write ;;
+            reset) rm -f "$IDENTF" "$PREFIX/.mabi-identity"
+                   identity_gen
+                   if identity_patched; then identity_write
+                   else echo "identity    : drew a new $IDENTF ($RUNNER is unpatched, so nothing was written)"
+                   fi ;;
+            *)     die "identity takes show|apply|reset" ;;
+        esac
         ;;
 
     *)

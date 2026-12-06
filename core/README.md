@@ -65,6 +65,7 @@ login. It is only a fault when `--client DIR` named a folder that exists and hol
 ./core/start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi/ICU dlls: a build name, this release's pairing, or the wine build's own copies
 ./core/start_mabi.sh gpu show|hide|default what GPU DXVK reports to the game (anti-cheat fingerprint A/B)
 ./core/start_mabi.sh gpucheck [SECS]       what GPU DXVK will report in this prefix, without playing
+./core/start_mabi.sh identity [show|reset|apply] what machine identity this prefix answers with
 ./core/start_mabi.sh ngs [status|start|stop|run|keep|chain|dbg|install|stub|real] the Nexon Game Security Service
 ```
 
@@ -111,6 +112,50 @@ Copying DXVK's files into the prefix is not enough — Wine has builtins for tho
 So the pinned set is exactly DXVK's five. `d3d12`/`d3d12core` and `libvkd3d-*` are copied unpinned (Mabinogi's client is D3D9, so a native D3D12 buys nothing), and `nvapi64`, `nvofapi64`, `openvr_api_dxvk` and the ICU set are copied too. Both arch trees get them, and that is not decoration: a 32-bit process loads the `SysWOW64` file, `nexon_client.exe` is PE32, and Wine does *not* fall back to the 64-bit host dll when a `SysWOW64` dll of that name exists — the seed leaves Wine's builtin i386 `d3d9`/`dxgi` there, so pinning `system32` alone still gives the 32-bit launcher a builtin.
 
 Two things the build's `proton` tool adds to a prefix are missing from a `default_pfx` seed: NVIDIA's DLSS pair `nvngx.dll`/`_nvngx.dll` (Proton downloads them on demand; nothing in a D3D9 client loads them, and the runs that render work without them), and **`drive_c/windows/Fonts`**, which Proton's `create_fonts_symlinks` fills with symlinks into the build's `files/share/fonts` and `files/share/wine/fonts` — a seeded prefix has an empty `Fonts` directory (measured: 0 entries versus 20). `install_mabi_debian.sh` makes those font links itself; `status` reports the count.
+
+## Machine identity
+
+Recreating a prefix does not produce a new machine. These answers come out of the host kernel, not out of the prefix, so a client that hashes them sees the same box every time:
+
+| what a client reads | where plain Wine gets it | unique to this box? |
+|---|---|---|
+| adapter MAC (`GetAdaptersInfo`, `GetAdaptersAddresses`, `GetIfTable2`) | the host interface (`SIOCGIFHWADDR`) | **yes** |
+| adapter description / friendly name | the host interface *name* — `enp61s0` | no, but it spells out the distro |
+| disk vendor / model / serial (`IOCTL_STORAGE_QUERY_PROPERTY`) | mountmgr reads the host block device | **serial yes**, model no |
+| computer name | `gethostname()` → `pop-os` | no, but it says Linux |
+| `MachineGuid` | generated per prefix | no |
+| `C:\` volume serial | Wine's constant `0x43000000` | no — every Wine install on earth |
+| SMBIOS board/system/BIOS (`HKLM\HARDWARE\DESCRIPTION\System\BIOS`) | the host's SMBIOS table | no (model strings, no serials published) |
+
+`build/wine-12.0rc1-identity.patch` (against wine-12.0-rc1; tree in `~/Games/build/wine-12.0rc1`, apply with `git apply`, rebuild the three components) makes Wine answer the four host-derived rows from the registry:
+
+| key | values | read by |
+|---|---|---|
+| `HKLM\Software\Wine\Identity` | `StorageVendor` `StorageProduct` `StorageRevision` `StorageSerial` `StorageBusType` (`nvme`/`sata`/`ata`) | `dlls/mountmgr.sys` |
+| `HKLM\Software\Wine\Identity\Adapter\<unix interface>` | `Description` `FriendlyName` `MacAddress` (`B0-25-AA-4E-76-1C`) | `dlls/iphlpapi` — all four adapter APIs plus the `NetworkCards` values |
+| `HKLM\Software\Wine\Identity\SMBIOS\<value name>` | `BaseBoardProduct`, `SystemManufacturer`, `BIOSVersion`, … | `programs/wineboot`, at every boot: the `HARDWARE` hive is rebuilt each time, so `reg add` alone does not survive |
+| `HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName` | `ComputerName` | `wineboot` mirrors it into `ActiveComputerName` (patched: persistent, was volatile) and `Tcpip\Parameters\Hostname` |
+
+Measured 2026-12-05 with `build/probe/winesysprobe32.exe` / `winesysprobe64.exe` against a patched `wine-12.0rc1`: `computer=[DESKTOP-ZACST20]`, `mac=B0:25:AA:4E:76:1C desc=[Realtek PCIe GbE Family Controller]`, `vendor=[NVMe] product=[INTEL SSDPEKNU020TZ] serial=[VQRRTKA6A8HHEO81] bus=17` — identical on both architectures.
+
+Two things that patch had to get right and would fail silently otherwise:
+
+- **`KEY_WOW64_64KEY`** on the lookups. A 32-bit caller of `RegOpenKeyExW` gets the `WOW6432Node` view of `HKLM\Software`, where the key does not live, so the override works for 64-bit processes and misses for 32-bit ones — the architecture `nexon_launcher.exe` and `nexon_client.exe` run as. It was wrong in exactly that shape first: the 64-bit probe reported the override, the 32-bit probe still reported the host MAC.
+- the disk strings are appended after the fixed `STORAGE_DEVICE_DESCRIPTOR`, so the length has to account for them **before** the "output buffer too small" branch reports that length back to the caller.
+
+Model strings stay real on purpose: adapter name, disk model, board and CPU are shared by every machine of that model, so they identify nobody, and an ASUS-board-with-Intel-CPU combination describes a machine no driver set could produce. Only the unique part is redrawn — and the MAC keeps its OUI, because the OUI *is* the vendor and has to agree with the adapter name above it.
+
+`identity` owns the values; they live in `$GAMEDIR/identity.env` (data, never sourced, and copyable — one identity per game folder):
+
+```
+./core/start_mabi.sh identity            show what this prefix answers
+./core/start_mabi.sh identity reset      draw a new hostname, host-octet MAC and disk serial
+./core/start_mabi.sh identity apply      write the existing identity.env into the prefix again
+```
+
+`play` applies it before launching: the `Identity` key tree is deleted and re-imported in one `reg import` (so a value the file no longer sets cannot linger as a stale answer), then `wineboot -u` fans the computer name and SMBIOS overrides out into the volatile keys, and `$pfx/.mabi-identity` records the md5 of `identity.env` so later launches do nothing. `MABI_NO_IDENTITY=1` skips it; against an unpatched runner the keys are inert and `play` says so instead of pretending the identity landed.
+
+**Changing runner changes which builtin DLLs are running.** A prefix keeps ~600 symlinks in `system32`/`SysWOW64` pointing inside the build that created it, and those files *are* the builtins. Measured: a GE-Proton11-16 prefix driven with `wine-12.0rc1` still loaded GE-Proton's `iphlpapi.dll` for 32-bit processes — the patch was installed in the runner and never ran. The main prefix's 599+598 links all point into GE-Proton11-16 while `RUNNER=dwproton-10.0-26`. `link_runner_dlls` (every subcommand) repoints links whose target is a Wine builtin at the active runner and leaves everything else — DXVK's `dxgi.dll`, a native dll an installer dropped, absent dlls — exactly where it is, printing what it changed. Worth knowing when reading §11-§14's wine-10 vs wine-11 kick timings: those sessions ran one build's loader on another build's builtins, and from now on `play` stops that.
 
 ## Client
 

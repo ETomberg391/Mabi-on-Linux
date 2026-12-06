@@ -798,6 +798,15 @@ printf '  launcher  %s\n' "$LAUNCHER"
 printf '  game      %s (%s)\n' "$client" "$([ -d "$client" ] && du -sh "$client" 2>/dev/null | cut -f1 || echo 'not downloaded yet - the launcher does it after login')"
 printf '  toggles   %s\n' "$([ -f "$ENVF" ] && tr '\n' ' ' <"$ENVF" || echo '(no mabi.env: DXVK runs with its own defaults)')"
 printf '  logs      %s\n' "$LOGS"
+# The answers an anti-cheat client hashes into a machine fingerprint -- adapter MAC, disk serial, hostname --
+# come from the host kernel unless Wine is the patched build (build/wine-12.0rc1-identity.patch), which reads
+# them out of HKLM\Software\Wine\Identity instead. Say which case this runner is, rather than let it be a
+# surprise later: core/start_mabi.sh identity draws and writes a per-prefix set.
+if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x86_64-windows/iphlpapi.dll" 2>/dev/null; then
+  printf '  identity  %s answers MAC / disk serial / hostname from the prefix; core/start_mabi.sh identity draws one\n' "${RUNNER##*/}"
+else
+  printf '  identity  %s is unpatched: Wine answers MAC / disk serial / hostname from this host (see build/wine-12.0rc1-identity.patch)\n' "${RUNNER##*/}"
+fi
 if [ "$CHECK_ONLY" = 1 ]; then
   if [ $PROBLEMS -gt 0 ]; then
     printf '\n%d problem(s) found; fix them and re-run without --check\n' "$PROBLEMS" >&2

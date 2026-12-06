@@ -1,0 +1,454 @@
+diff --git a/dlls/iphlpapi/iphlpapi_main.c b/dlls/iphlpapi/iphlpapi_main.c
+index b315490..81ed12a 100644
+--- a/dlls/iphlpapi/iphlpapi_main.c
++++ b/dlls/iphlpapi/iphlpapi_main.c
+@@ -48,6 +48,69 @@ WINE_DEFAULT_DEBUG_CHANNEL(iphlpapi);
+ 
+ static const WCHAR *device_tcpip = L"\\DEVICE\\TCPIP_";
+ 
++/* Wine's nsi table carries the host interface name as the adapter description and friendly name, and the
++ * host's burned-in ethernet address as the MAC, so every Windows view of this box -- MIB_IFROW,
++ * MIB_IF_ROW2, GetAdaptersInfo, GetAdaptersAddresses, and the NetworkCards values ndis.sys builds out of
++ * those rows -- answers `enp61s0` and an address that is unique to this machine. A prefix can hold its own
++ * per-adapter identity under HKLM\Software\Wine\Identity\Adapter\<host interface name>:
++ *     Description    REG_SZ   what a driver would call the adapter
++ *     FriendlyName   REG_SZ   optional; falls back to Description
++ *     MacAddress     REG_SZ   `B0-25-AA-11-22-33`
++ * The host name is the lookup key, so the mapping survives the host renaming its interfaces. */
++static BOOL get_adapter_value( const WCHAR *current, const WCHAR *value, WCHAR *out, DWORD size )
++{
++    static const WCHAR baseW[] = L"Software\\Wine\\Identity\\Adapter\\";
++    WCHAR path[512];
++    DWORD type, len = size;
++    BOOL ret = FALSE;
++    HKEY key;
++
++    if (!current || !current[0]) return FALSE;
++    lstrcpyW( path, baseW );
++    lstrcatW( path, current );
++    /* KEY_WOW64_64KEY: a 32-bit caller of RegOpenKeyExW gets the WOW6432Node view of HKLM\Software, where
++     * this key does not live -- without the flag the override works for 64-bit processes and silently
++     * misses in the 32-bit ones, which is the architecture Nexon's launcher runs as. */
++    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, path, 0, KEY_READ | KEY_WOW64_64KEY, &key )) return FALSE;
++    if (!RegQueryValueExW( key, value, NULL, &type, (BYTE *)out, &len ) && type == REG_SZ)
++    {
++        out[size / sizeof(WCHAR) - 1] = 0;
++        ret = TRUE;
++    }
++    RegCloseKey( key );
++    return ret;
++}
++
++static BOOL get_adapter_friendly_name( const WCHAR *current, WCHAR *out, DWORD size )
++{
++    if (get_adapter_value( current, L"FriendlyName", out, size )) return TRUE;
++    return get_adapter_value( current, L"Description", out, size );
++}
++
++static BOOL get_adapter_mac( const WCHAR *current, BYTE *addr, DWORD *len )
++{
++    WCHAR str[40], *p = str, *end;
++    BYTE bytes[IF_MAX_PHYS_ADDRESS_LENGTH];
++    DWORD count = 0;
++
++    if (!get_adapter_value( current, L"MacAddress", str, sizeof(str) )) return FALSE;
++    while (*p && count < ARRAY_SIZE(bytes))
++    {
++        LONG v;
++        while (*p == '-' || *p == ':' || *p == ' ') p++;
++        if (!*p) break;
++        v = wcstol( p, &end, 16 );
++        if (end == p || v > 0xff) return FALSE;
++        bytes[count++] = (BYTE)v;
++        p = end;
++    }
++    if (count != 6) return FALSE; /* only ethernet addresses are replaced */
++    memcpy( addr, bytes, count );
++    *len = count;
++    return TRUE;
++}
++
++
+ DWORD WINAPI AllocateAndGetIpAddrTableFromStack( MIB_IPADDRTABLE **table, BOOL sort, HANDLE heap, DWORD flags );
+ 
+ static const NPI_MODULEID *ip_module_id( USHORT family )
+@@ -659,13 +722,31 @@ DWORD WINAPI GetAdaptersInfo( IP_ADAPTER_INFO *info, ULONG *size )
+         info->Next = info + 1;
+         info->ComboIndex = 0;
+         ConvertGuidToStringA( &if_stat[i].if_guid, info->AdapterName, sizeof(info->AdapterName) );
+-        len = WideCharToMultiByte( CP_ACP, 0, if_stat[i].descr.String, if_stat[i].descr.Length / sizeof(WCHAR),
+-                                   info->Description, sizeof(info->Description) - 1, NULL, NULL );
+-        info->Description[len] = '\0';
+-        info->AddressLength = if_rw[i].phys_addr.Length;
+-        if (info->AddressLength > sizeof(info->Address)) info->AddressLength = 0;
+-        memcpy( info->Address, if_rw[i].phys_addr.Address, info->AddressLength );
+-        memset( info->Address + info->AddressLength, 0, sizeof(info->Address) - info->AddressLength );
++        {
++            WCHAR desc[IF_MAX_STRING_SIZE + 1];
++            BYTE mac[IF_MAX_PHYS_ADDRESS_LENGTH];
++            DWORD mac_len = 0;
++            if (get_adapter_value( if_stat[i].descr.String, L"Description", desc, sizeof(desc) ))
++                len = WideCharToMultiByte( CP_ACP, 0, desc, -1, info->Description, sizeof(info->Description) - 1,
++                                           NULL, NULL );
++            else
++                len = WideCharToMultiByte( CP_ACP, 0, if_stat[i].descr.String, if_stat[i].descr.Length / sizeof(WCHAR),
++                                           info->Description, sizeof(info->Description) - 1, NULL, NULL );
++            info->Description[len] = '\0';
++            if (get_adapter_mac( if_stat[i].descr.String, mac, &mac_len ))
++            {
++                memcpy( info->Address, mac, mac_len );
++                memset( info->Address + mac_len, 0, sizeof(info->Address) - mac_len );
++                info->AddressLength = mac_len;
++            }
++            else
++            {
++                info->AddressLength = if_rw[i].phys_addr.Length;
++                if (info->AddressLength > sizeof(info->Address)) info->AddressLength = 0;
++                memcpy( info->Address, if_rw[i].phys_addr.Address, info->AddressLength );
++                memset( info->Address + info->AddressLength, 0, sizeof(info->Address) - info->AddressLength );
++            }
++        }
+         info->Index = if_stat[i].if_index;
+         info->Type = if_stat[i].type;
+         info->DhcpEnabled = TRUE; /* FIXME */
+@@ -1288,15 +1369,34 @@ static DWORD adapters_addresses_alloc( ULONG family, ULONG flags, IP_ADAPTER_ADD
+         ConvertGuidToStringA( &guid, str_ptr, CHARS_IN_GUID );
+         aa[i].AdapterName = str_ptr;
+         str_ptr += (CHARS_IN_GUID + 1) & ~1;
+-        if_counted_string_copy( (WCHAR *)str_ptr, ARRAY_SIZE(stat[i].descr.String), &stat[i].descr );
+-        aa[i].Description = (WCHAR *)str_ptr;
+-        str_ptr += sizeof(stat[i].descr.String);
+-        if_counted_string_copy( (WCHAR *)str_ptr, ARRAY_SIZE(rw[i].alias.String), &rw[i].alias );
+-        aa[i].FriendlyName = (WCHAR *)str_ptr;
+-        str_ptr += sizeof(rw[i].alias.String);
+-        aa[i].PhysicalAddressLength = rw[i].phys_addr.Length;
+-        if (aa[i].PhysicalAddressLength > sizeof(aa[i].PhysicalAddress)) aa[i].PhysicalAddressLength = 0;
+-        memcpy( aa[i].PhysicalAddress, rw[i].phys_addr.Address, aa[i].PhysicalAddressLength );
++        {
++            WCHAR desc[IF_MAX_STRING_SIZE + 1], friendly[IF_MAX_STRING_SIZE + 1];
++            BYTE mac[IF_MAX_PHYS_ADDRESS_LENGTH];
++            DWORD mac_len = 0;
++            if (get_adapter_value( stat[i].descr.String, L"Description", desc, sizeof(desc) ))
++                lstrcpynW( (WCHAR *)str_ptr, desc, ARRAY_SIZE(stat[i].descr.String) );
++            else
++                if_counted_string_copy( (WCHAR *)str_ptr, ARRAY_SIZE(stat[i].descr.String), &stat[i].descr );
++            aa[i].Description = (WCHAR *)str_ptr;
++            str_ptr += sizeof(stat[i].descr.String);
++            if (get_adapter_friendly_name( stat[i].descr.String, friendly, sizeof(friendly) ))
++                lstrcpynW( (WCHAR *)str_ptr, friendly, ARRAY_SIZE(rw[i].alias.String) );
++            else
++                if_counted_string_copy( (WCHAR *)str_ptr, ARRAY_SIZE(rw[i].alias.String), &rw[i].alias );
++            aa[i].FriendlyName = (WCHAR *)str_ptr;
++            str_ptr += sizeof(rw[i].alias.String);
++            if (get_adapter_mac( stat[i].descr.String, mac, &mac_len ))
++            {
++                memcpy( aa[i].PhysicalAddress, mac, mac_len );
++                aa[i].PhysicalAddressLength = mac_len;
++            }
++            else
++            {
++                aa[i].PhysicalAddressLength = rw[i].phys_addr.Length;
++                if (aa[i].PhysicalAddressLength > sizeof(aa[i].PhysicalAddress)) aa[i].PhysicalAddressLength = 0;
++                memcpy( aa[i].PhysicalAddress, rw[i].phys_addr.Address, aa[i].PhysicalAddressLength );
++            }
++        }
+         aa[i].Mtu = dyn[i].mtu;
+         aa[i].IfType = stat[i].type;
+         aa[i].OperStatus = dyn[i].oper_status;
+@@ -1587,9 +1687,21 @@ static void if_row_fill( MIB_IFROW *row, struct nsi_ndis_ifinfo_rw *rw, struct n
+     row->dwType = stat->type;
+     row->dwMtu = dyn->mtu;
+     row->dwSpeed = dyn->rcv_speed;
+-    row->dwPhysAddrLen = rw->phys_addr.Length;
+-    if (row->dwPhysAddrLen > sizeof(row->bPhysAddr)) row->dwPhysAddrLen = 0;
+-    memcpy( row->bPhysAddr, rw->phys_addr.Address, row->dwPhysAddrLen );
++    {
++        BYTE mac[IF_MAX_PHYS_ADDRESS_LENGTH];
++        DWORD mac_len = 0;
++        if (get_adapter_mac( stat->descr.String, mac, &mac_len ))
++        {
++            memcpy( row->bPhysAddr, mac, mac_len );
++            row->dwPhysAddrLen = mac_len;
++        }
++        else
++        {
++            row->dwPhysAddrLen = rw->phys_addr.Length;
++            if (row->dwPhysAddrLen > sizeof(row->bPhysAddr)) row->dwPhysAddrLen = 0;
++            memcpy( row->bPhysAddr, rw->phys_addr.Address, row->dwPhysAddrLen );
++        }
++    }
+     row->dwAdminStatus = rw->admin_status;
+     row->dwOperStatus = (dyn->oper_status == IfOperStatusUp) ? MIB_IF_OPER_STATUS_OPERATIONAL : MIB_IF_OPER_STATUS_NON_OPERATIONAL;
+     row->dwLastChange = 0;
+@@ -1605,8 +1717,15 @@ static void if_row_fill( MIB_IFROW *row, struct nsi_ndis_ifinfo_rw *rw, struct n
+     row->dwOutDiscards = dyn->out_discards;
+     row->dwOutErrors = dyn->out_errors;
+     row->dwOutQLen = 0;
+-    row->dwDescrLen = WideCharToMultiByte( CP_ACP, 0, stat->descr.String, stat->descr.Length / sizeof(WCHAR),
+-                                           (char *)row->bDescr, sizeof(row->bDescr) - 1, NULL, NULL );
++    {
++        WCHAR desc[IF_MAX_STRING_SIZE + 1];
++        if (get_adapter_value( stat->descr.String, L"Description", desc, sizeof(desc) ))
++            row->dwDescrLen = WideCharToMultiByte( CP_ACP, 0, desc, -1, (char *)row->bDescr, sizeof(row->bDescr) - 1,
++                                                   NULL, NULL );
++        else
++            row->dwDescrLen = WideCharToMultiByte( CP_ACP, 0, stat->descr.String, stat->descr.Length / sizeof(WCHAR),
++                                                   (char *)row->bDescr, sizeof(row->bDescr) - 1, NULL, NULL );
++    }
+     row->bDescr[row->dwDescrLen] = '\0';
+ }
+ 
+@@ -1777,12 +1896,32 @@ static void if_row2_fill( MIB_IF_ROW2 *row, struct nsi_ndis_ifinfo_rw *rw, struc
+ {
+     row->InterfaceIndex = stat->if_index;
+     row->InterfaceGuid = stat->if_guid;
+-    if_counted_string_copy( row->Alias, ARRAY_SIZE(row->Alias), &rw->alias );
+-    if_counted_string_copy( row->Description, ARRAY_SIZE(row->Description), &stat->descr );
+-    row->PhysicalAddressLength = rw->phys_addr.Length;
+-    if (row->PhysicalAddressLength > sizeof(row->PhysicalAddress)) row->PhysicalAddressLength = 0;
+-    memcpy( row->PhysicalAddress, rw->phys_addr.Address, row->PhysicalAddressLength );
+-    memcpy( row->PermanentPhysicalAddress, stat->perm_phys_addr.Address, row->PhysicalAddressLength );
++    {
++        WCHAR desc[IF_MAX_STRING_SIZE + 1], friendly[IF_MAX_STRING_SIZE + 1];
++        BYTE mac[IF_MAX_PHYS_ADDRESS_LENGTH];
++        DWORD mac_len = 0;
++        if (get_adapter_friendly_name( stat->descr.String, friendly, sizeof(friendly) ))
++            lstrcpynW( row->Alias, friendly, ARRAY_SIZE(row->Alias) );
++        else
++            if_counted_string_copy( row->Alias, ARRAY_SIZE(row->Alias), &rw->alias );
++        if (get_adapter_value( stat->descr.String, L"Description", desc, sizeof(desc) ))
++            lstrcpynW( row->Description, desc, ARRAY_SIZE(row->Description) );
++        else
++            if_counted_string_copy( row->Description, ARRAY_SIZE(row->Description), &stat->descr );
++        if (get_adapter_mac( stat->descr.String, mac, &mac_len ))
++        {
++            memcpy( row->PhysicalAddress, mac, mac_len );
++            memcpy( row->PermanentPhysicalAddress, mac, mac_len ); /* a real nic reports its burned-in address twice */
++            row->PhysicalAddressLength = mac_len;
++        }
++        else
++        {
++            row->PhysicalAddressLength = rw->phys_addr.Length;
++            if (row->PhysicalAddressLength > sizeof(row->PhysicalAddress)) row->PhysicalAddressLength = 0;
++            memcpy( row->PhysicalAddress, rw->phys_addr.Address, row->PhysicalAddressLength );
++            memcpy( row->PermanentPhysicalAddress, stat->perm_phys_addr.Address, row->PhysicalAddressLength );
++        }
++    }
+     row->Mtu = dyn->mtu;
+     row->Type = stat->type;
+     row->TunnelType = TUNNEL_TYPE_NONE; /* fixme */
+diff --git a/dlls/mountmgr.sys/device.c b/dlls/mountmgr.sys/device.c
+index c972498..3c0a505 100644
+--- a/dlls/mountmgr.sys/device.c
++++ b/dlls/mountmgr.sys/device.c
+@@ -1552,6 +1552,27 @@ NTSTATUS query_unix_drive( void *buff, SIZE_T insize, SIZE_T outsize, IO_STATUS_
+     free( label );
+     return status;
+ }
++/* The block device the host exposes carries a model and a serial number that identify this exact machine,
++ * and Wine leaves VendorId/ProductId/ProductRevision empty -- a pair no Windows disk leaves empty. A prefix
++ * can state its own drive identity here; with nothing set the previous answers are kept. */
++static BOOL get_identity_string( const WCHAR *name, char *out, DWORD size )
++{
++    static const WCHAR keyW[] = L"Software\\Wine\\Identity";
++    WCHAR wide[128];
++    DWORD type, len = sizeof(wide);
++    BOOL ret = FALSE;
++    HKEY key;
++
++    out[0] = 0;
++    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, keyW, 0, KEY_READ | KEY_WOW64_64KEY, &key )) return FALSE;
++    if (!RegQueryValueExW( key, name, NULL, &type, (BYTE *)wide, &len ) && type == REG_SZ)
++    {
++        wide[ARRAY_SIZE(wide) - 1] = 0;
++        if (WideCharToMultiByte( CP_UTF8, 0, wide, -1, out, size, NULL, NULL )) ret = TRUE;
++    }
++    RegCloseKey( key );
++    return ret;
++}
+ 
+ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
+ {
+@@ -1576,9 +1597,19 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
+     case StorageDeviceProperty:
+     {
+         STORAGE_DEVICE_DESCRIPTOR *descriptor;
+-        DWORD len = sizeof(*descriptor);
+-
+-        if (device->disk_serial) len += strlen( device->disk_serial ) + 1;
++        char vendor[64] = "", product[128] = "", revision[32] = "", serial[64] = "", bustype[16] = "";
++        DWORD len = sizeof(*descriptor), offset = sizeof(*descriptor);
++
++        get_identity_string( L"StorageVendor", vendor, sizeof(vendor) );
++        get_identity_string( L"StorageProduct", product, sizeof(product) );
++        get_identity_string( L"StorageRevision", revision, sizeof(revision) );
++        get_identity_string( L"StorageBusType", bustype, sizeof(bustype) );
++        if (!get_identity_string( L"StorageSerial", serial, sizeof(serial) ) && device->disk_serial)
++            lstrcpynA( serial, device->disk_serial, sizeof(serial) );
++        if (vendor[0]) len += strlen( vendor ) + 1;
++        if (product[0]) len += strlen( product ) + 1;
++        if (revision[0]) len += strlen( revision ) + 1;
++        if (serial[0]) len += strlen( serial ) + 1;
+ 
+         if (irpsp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(STORAGE_DESCRIPTOR_HEADER))
+             status = STATUS_INVALID_PARAMETER;
+@@ -1602,16 +1633,35 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
+             descriptor->DeviceTypeModifier = 0;
+             descriptor->RemovableMedia = FALSE;
+             descriptor->CommandQueueing = FALSE;
+-            descriptor->VendorIdOffset = 0;
+-            descriptor->ProductIdOffset = 0;
+-            descriptor->ProductRevisionOffset = 0;
+-            descriptor->BusType = BusTypeScsi;
+             descriptor->RawPropertiesLength = 0;
+-            if (!device->disk_serial) descriptor->SerialNumberOffset = 0;
+-            else
++            descriptor->BusType = BusTypeScsi;
++            if (!stricmp( bustype, "nvme" )) descriptor->BusType = BusTypeNvme;
++            else if (!stricmp( bustype, "sata" )) descriptor->BusType = BusTypeSata;
++            else if (!stricmp( bustype, "ata" )) descriptor->BusType = BusTypeAta;
++            descriptor->VendorIdOffset = descriptor->ProductIdOffset = 0;
++            descriptor->ProductRevisionOffset = descriptor->SerialNumberOffset = 0;
++            if (vendor[0])
++            {
++                descriptor->VendorIdOffset = offset;
++                strcpy( (char *)descriptor + offset, vendor );
++                offset += strlen( vendor ) + 1;
++            }
++            if (product[0])
++            {
++                descriptor->ProductIdOffset = offset;
++                strcpy( (char *)descriptor + offset, product );
++                offset += strlen( product ) + 1;
++            }
++            if (revision[0])
++            {
++                descriptor->ProductRevisionOffset = offset;
++                strcpy( (char *)descriptor + offset, revision );
++                offset += strlen( revision ) + 1;
++            }
++            if (serial[0])
+             {
+-                descriptor->SerialNumberOffset = sizeof(*descriptor);
+-                strcpy( (char *)descriptor + descriptor->SerialNumberOffset, device->disk_serial );
++                descriptor->SerialNumberOffset = offset;
++                strcpy( (char *)descriptor + offset, serial );
+             }
+             irp->IoStatus.Information = len;
+             status = STATUS_SUCCESS;
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+index 65b402e..403c88d 100644
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -563,12 +563,33 @@ static WCHAR *get_smbios_string( BYTE id, const char *buf, UINT offset, UINT buf
+     return NULL;
+ }
+ 
++/* The host's SMBIOS table names this exact machine -- board vendor and product, system SKU, BIOS
++ * version and release date all land in HKLM\HARDWARE\DESCRIPTION\System\BIOS, which is volatile and
++ * rebuilt at every boot, so a client that hashes those strings sees the same hardware no matter how
++ * many times the prefix is recreated. A prefix can hold its own answers in the persistent
++ * HKLM\Software\Wine\Identity\SMBIOS key, keyed by the registry value name. */
+ static void set_value_from_smbios_string( HKEY key, const WCHAR *value, BYTE id, const char *buf, UINT offset, UINT buflen )
+ {
+-    WCHAR *str;
+-    str = get_smbios_string( id, buf, offset, buflen );
+-    set_reg_value( key, value, str ? str : L"" );
+-    free( str );
++    static const WCHAR keyW[] = L"Software\\Wine\\Identity\\SMBIOS";
++    WCHAR configured[MAX_PATH], *str;
++    DWORD type, size = sizeof(configured);
++    HKEY override;
++
++    configured[0] = 0;
++    if (!RegOpenKeyExW( HKEY_LOCAL_MACHINE, keyW, 0, KEY_READ, &override ))
++    {
++        if (RegQueryValueExW( override, value, NULL, &type, (BYTE *)configured, &size ) || type != REG_SZ)
++            configured[0] = 0;
++        else configured[ARRAY_SIZE(configured) - 1] = 0;
++        RegCloseKey( override );
++    }
++    if (!configured[0])
++    {
++        str = get_smbios_string( id, buf, offset, buflen );
++        lstrcpynW( configured, str ? str : L"", ARRAY_SIZE(configured) );
++        free( str );
++    }
++    set_reg_value( key, value, configured );
+ }
+ 
+ static void create_bios_baseboard_values( HKEY bios_key, const char *buf, UINT len )
+@@ -849,16 +870,42 @@ static void create_dynamic_registry_keys(void)
+ /* create the ComputerName registry keys */
+ static void create_computer_name_keys(void)
+ {
++    static const WCHAR computerW[] = L"ComputerName";
++    static const WCHAR name_keyW[] = L"System\\CurrentControlSet\\Control\\ComputerName\\ComputerName";
+     struct addrinfo hints = {0}, *res;
+     char *dot, buffer[256], *name = buffer;
++    char configured[256] = "";
++    WCHAR wide[256];
++    DWORD type, size = sizeof(wide);
+     HKEY key, subkey;
+ 
+-    if (gethostname( buffer, sizeof(buffer) )) return;
+-    hints.ai_flags = AI_CANONNAME | AI_DNS_ONLY;
+-    if (getaddrinfo( buffer, NULL, &hints, &res ) != 0)
+-        res = NULL;
+-    else if (res->ai_canonname && stricmp( res->ai_canonname, "localhost" ) != 0)
+-        name = res->ai_canonname;
++    /* SetComputerNameExW( ComputerNamePhysicalDnsHostname ) below also writes the persistent
++     * ComputerName value, out of the host hostname. A name chosen for the prefix therefore has to be
++     * read before that happens: it is the configured machine identity, and hostname and
++     * ActiveComputerName are meant to mirror it -- not the distribution's hostname. */
++    if (!RegOpenKeyW( HKEY_LOCAL_MACHINE, name_keyW, &subkey ))
++    {
++        if (RegQueryValueExW( subkey, computerW, NULL, &type, (BYTE *)wide, &size ) || type != REG_SZ) size = 0;
++        else
++        {
++            wide[ARRAY_SIZE(wide) - 1] = 0;
++            WideCharToMultiByte( CP_UTF8, 0, wide, -1, configured, sizeof(configured), NULL, NULL );
++        }
++        RegCloseKey( subkey );
++    }
++
++    if (configured[0])
++        lstrcpynA( buffer, configured, sizeof(buffer) );
++    else if (gethostname( buffer, sizeof(buffer) )) return;
++
++    if (!configured[0])
++    {
++        hints.ai_flags = AI_CANONNAME | AI_DNS_ONLY;
++        if (getaddrinfo( buffer, NULL, &hints, &res ) != 0) res = NULL;
++        else if (res->ai_canonname && stricmp( res->ai_canonname, "localhost" ) != 0) name = res->ai_canonname;
++    }
++    else res = NULL;
++
+     dot = strchr( name, '.' );
+     if (dot) *dot++ = 0;
+     else dot = name + strlen(name);
+@@ -871,11 +918,14 @@ static void create_computer_name_keys(void)
+ 
+     if (!RegOpenKeyW( key, L"ComputerName", &subkey ))
+     {
+-        DWORD type, size = sizeof(buffer);
++        size = sizeof(buffer);
+ 
+         if (RegQueryValueExW( subkey, L"ComputerName", NULL, &type, (BYTE *)buffer, &size )) size = 0;
+         RegCloseKey( subkey );
+-        if (size && !RegCreateKeyExW( key, L"ActiveComputerName", 0, NULL, REG_OPTION_VOLATILE,
++        /* Windows keeps ActiveComputerName in the hive. Wine created it volatile, so the name reached
++         * clients only while wineboot had run in the same wineserver session: a plain `wine app.exe`
++         * fell back to the host hostname, which on this box spells out the distribution. */
++        if (size && !RegCreateKeyExW( key, L"ActiveComputerName", 0, NULL, REG_OPTION_NON_VOLATILE,
+                                       KEY_ALL_ACCESS, NULL, &subkey, NULL ))
+         {
+             RegSetValueExW( subkey, L"ComputerName", 0, type, (const BYTE *)buffer, size );
+@@ -885,6 +935,7 @@ static void create_computer_name_keys(void)
+     RegCloseKey( key );
+ }
+ 
++
+ static void create_volatile_environment_registry_key(void)
+ {
+     WCHAR path[MAX_PATH];
