@@ -226,7 +226,8 @@ link_runner_dlls() { # link_runner_dlls - repoint builtin dll links that belong 
 # Model strings stay with the real hardware on purpose: the adapter name, the disk model, the board and the
 # CPU are shared by every machine of this model, so they identify nothing, and swapping them for a random
 # ASUS/Intel mix would leave a machine no driver set could describe consistently. Only what is unique to
-# this box changes per prefix -- MAC, disk serial, hostname. Against an unpatched wine these keys are inert.
+# this box changes per prefix -- MAC, disk serial, hostname, C:\ volume serial. Against an unpatched wine
+# the registry keys are inert; the volume serial is not a patch, it is a file mountmgr already understands.
 IDENTF="$GAMEDIR/identity.env"   # data, not code, and copyable: one identity per game folder
 
 ident_get() { # ident_get KEY -> value from $IDENTF, empty when absent
@@ -257,6 +258,10 @@ identity_gen() { # identity_gen - draw a fresh $IDENTF: real hardware models, un
         [[ -n $model ]] && printf 'STORAGE_PRODUCT=%s\n' "$model"
         [[ $bus = nvme ]] && printf 'STORAGE_VENDOR=NVMe\n'      # what a real nvme disk reports
         printf 'STORAGE_SERIAL=%s\n' "$(rand_str 16)"
+        # Wine answers 0x43000000 for every C:\ it ever mounts, on every install on the box and every box in
+        # the world; draw one like a real formatted volume instead.
+        while :; do vol=$(rand_str 8 '0-9A-F'); [[ $vol != 00000000 && $vol != 43000000 ]] && break; done
+        printf 'VOLUME_SERIAL=%s\n' "$vol"
         for ifi in /sys/class/net/*; do
             ifi=${ifi##*/}
             cur=$(cat "/sys/class/net/$ifi/address" 2>/dev/null) || continue
@@ -287,8 +292,16 @@ identity_gen() { # identity_gen - draw a fresh $IDENTF: real hardware models, un
 }
 
 identity_write() { # identity_write - one reg import + one wineboot, then record what was written
-    local reg="$GAMEDIR/logs/identity.reg" sum ifi v smbios=0
+    local reg="$GAMEDIR/logs/identity.reg" sum ifi v smbios=0 vol
     sum=$(md5sum "$IDENTF" | cut -c1-32)
+    # mountmgr.sys reads the volume serial of a filesystem with no superblock to take it from -- which is what
+    # a dos-device mount of a plain directory is -- out of a `.windows-serial` file at the root of the mount
+    # (dlls/mountmgr.sys/device.c get_filesystem_serial). No patch involved, so this half of the identity works
+    # on an unpatched runner too. Written every time rather than only on a change: it costs one small file and
+    # it self-heals if the prefix is partly rebuilt. mountmgr caches it at mount time, so a running session
+    # keeps the old answer until it exits.
+    vol=$(ident_get VOLUME_SERIAL)
+    [[ -n $vol ]] && printf '%s\n' "$vol" >"$PREFIX/drive_c/.windows-serial"
     [[ $(cat "$PREFIX/.mabi-identity" 2>/dev/null) == "$sum" ]] && return 0
     {
         printf 'Windows Registry Editor Version 5.00\n\n'
@@ -338,11 +351,13 @@ identity_write() { # identity_write - one reg import + one wineboot, then record
 }
 
 identity_show() { # identity_show - what this prefix answers, and whether the runner is listening
-    local ifi
+    local ifi vol
     [[ -f $IDENTF ]] || { echo "identity    : none yet -- '$0 play' draws one into $IDENTF"; return 0; }
     echo "identity    : $(ident_get COMPUTERNAME)  [$IDENTF]"
     echo "  runner    : $(identity_patched && echo "$RUNNER reads the Identity keys" || echo "$RUNNER is unpatched -- these keys stay unused")"
     echo "  disk      : $(ident_get STORAGE_VENDOR) $(ident_get STORAGE_PRODUCT) rev $(ident_get STORAGE_REVISION) serial $(ident_get STORAGE_SERIAL) bus $(ident_get STORAGE_BUS)"
+    vol=$(tr -dc '0-9A-Fa-f' <"$PREFIX/drive_c/.windows-serial" 2>/dev/null)
+    echo "  C:\\ serial : ${vol:-none (Wine answers 0x43000000)} -- from $PREFIX/drive_c/.windows-serial"
     for ifi in $(sed -n 's/^ADAPTER=//p' "$IDENTF"); do
         printf '  %-9s : %s\n' "$ifi" "$(ident_get "ADAPTER_${ifi}_DESC") (mac $(ident_get "ADAPTER_${ifi}_MAC"))"
     done

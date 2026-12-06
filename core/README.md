@@ -124,8 +124,10 @@ Recreating a prefix does not produce a new machine. These answers come out of th
 | disk vendor / model / serial (`IOCTL_STORAGE_QUERY_PROPERTY`) | mountmgr reads the host block device | **serial yes**, model no |
 | computer name | `gethostname()` → `pop-os` | no, but it says Linux |
 | `MachineGuid` | generated per prefix | no |
-| `C:\` volume serial | Wine's constant `0x43000000` | no — every Wine install on earth |
+| `C:\` volume serial (`GetVolumeInformation`) | Wine's constant `0x43000000` | no — every Wine install on earth |
 | SMBIOS board/system/BIOS (`HKLM\HARDWARE\DESCRIPTION\System\BIOS`) | the host's SMBIOS table | no (model strings, no serials published) |
+
+The volume serial is the one row that needs no patch. mountmgr already takes the serial of a mount whose filesystem has no superblock to read one from — which is what a dos-device mount of a plain `drive_c` is — out of a `.windows-serial` file at the root of that mount (`dlls/mountmgr.sys/device.c` `get_filesystem_serial`), so `identity` writes `VOLUME_SERIAL=` into `$pfx/drive_c/.windows-serial`, and this half of the identity works on an unpatched runner as well. mountmgr caches it when the volume is mounted, so a session already running keeps the answer it started with. Measured before the file existed: `C:\ serial=0x43000000 fs=[NTFS]`, 32-bit and 64-bit alike.
 
 `build/wine-12.0rc1-identity.patch` (against wine-12.0-rc1; tree in `~/Games/build/wine-12.0rc1`, apply with `git apply`, rebuild the three components) makes Wine answer the four host-derived rows from the registry:
 
