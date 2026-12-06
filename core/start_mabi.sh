@@ -807,6 +807,18 @@ case $cmd in
         else
             if dxvk_stale; then link_dxvk; echo "re-linked DXVK into the prefix ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"; fi
             if runtime_stale; then link_runtime; echo "re-pinned the VC++ runtime dlls to $RUNNER's copies (that is what Proton keeps in a prefix)"; fi
+            # And when *nothing* on the box supplies the d3d set for this pairing -- `gpupin follow` onto a wine
+            # build with no DXVK, or a pinned build that has since been uninstalled -- dxvk_stale has no copies
+            # to compare against, the prefix keeps the builtin link the runner relink left behind, and the
+            # launcher runs on wined3d. Measured here: the window maps, wined3d's GL path answers "libEGL
+            # warning: ... driver (null)" and the login page never paints. Better said than launched into.
+            if [[ -z $(d3d_dlls) ]]; then
+                tgt=$(readlink -f "$PREFIX/drive_c/windows/system32/dxgi.dll" 2>/dev/null)
+                [[ $tgt == "$RUNNER/files/lib/wine/x86_64-windows/"* ]] && {
+                    echo "  warning: this prefix's dxgi is Wine's builtin (wined3d) -- the launcher window maps but"
+                    echo "           the login page does not paint on it here; '${0##*/} gpupin default' fixes it"
+                }
+            fi
         fi
         # A recreated prefix is not a new machine to the anti-cheat client until the answers below change:
         # MAC, disk serial and hostname all come from this host unless the patched wine build answers them
@@ -1417,6 +1429,14 @@ case $cmd in
                 echo "gpu dlls pinned to this release's pairing: $GPU_BUILD   (wine stays ${RUNNER##*/})"
                 ;;
             follow)
+                # A wine build with no DXVK of its own cannot "follow" itself: link_src finds nothing, so
+                # d3d_dlls comes out empty, dxvk_stale has nothing to compare, and the prefix keeps whatever
+                # is already in system32 -- which after a runner relink is Wine's builtin dxgi (wined3d).
+                # Measured on the hardened wine-12.0rc1, 2026-12-05: the launcher's window maps (1024x720),
+                # wined3d's GL path answers "libEGL warning: pci id ... 10de:1f10, driver (null)" and "egl:
+                # failed to create dri2 screen" over and over, and the login page never renders.
+                [[ -d $RUNNER/files/lib/wine/dxvk ]] ||
+                    die "$RUNNER ships no DXVK (no files/lib/wine/dxvk): following it leaves the prefix on Wine's builtin d3d, which does not render this launcher here. 'gpupin default' pairs it with $GPU_DEFAULT's DXVK."
                 setting_set GPUBUILD "$RUNNER"
                 GPU_BUILD=$RUNNER
                 echo "gpu dlls come from the wine build again: $GPU_BUILD"
