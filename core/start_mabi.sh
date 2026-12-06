@@ -979,7 +979,27 @@ case $cmd in
         printf 'd3d9=%s\n' "$(dxvk_stale && echo 'not the pinned build' || echo 'pinned DXVK, md5 match')"
         export_toggles >/dev/null
         printf 'cap=%s\n' "$(read_cfg | sed -n 's/.*dxvk.maxFrameRate = \([0-9]*\).*/\1/p')"
-        printf 'hud=%s\n' "$(read_cfg | sed -n 's/.*dxvk.hud = \([a-z]*\).*/\1/p')"
+        # probe answers in the vocabulary the toggles take, not the raw DXVK string: the page's FPS-overlay
+        # dropdown holds on|graph|full|off, so mapping `dxvk.hud` back to the token that wrote it is what makes
+        # the dropdown show the current choice instead of an empty one (no key at all = off). `status` still
+        # prints the whole env line, so the raw string stays visible there.
+        hudtok=$(read_cfg)
+        case $hudtok in
+          *'dxvk.hud = '*devinfo*)   hudtok=full ;;
+          *'dxvk.hud = '*frametimes*) hudtok=graph ;;
+          *'dxvk.hud = '*)           hudtok=on ;;
+          *)                         hudtok=off ;;
+        esac
+        printf 'hud=%s\n' "$hudtok"
+        # ...and the GPU-identity switch in the token its own subcommand takes, read back from the two config
+        # keys it writes: absent means DXVK's Auto, which is what `default` chose.
+        gpumode=$(read_cfg)
+        case $gpumode in
+          *'hideNvidiaGpu = True'*)  gpumode=hide ;;
+          *'hideNvidiaGpu = False'*) gpumode=show ;;
+          *)                         gpumode=default ;;
+        esac
+        printf 'gpumode=%s\n' "$gpumode"
         printf 'dlloverrides=%s\n' "${MABI_DLLOVERRIDES:-}"
         ;;
 

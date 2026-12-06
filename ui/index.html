@@ -376,6 +376,7 @@ function renderState(){
   }else pill($('#installPill'),'','idle');
   if(s.cap) $('#cap').value=s.cap;
   if(s.hud) $('#hud').value=s.hud;
+  if(s.gpumode) $('#gpu').value=s.gpumode;   // setting .value does not fire onchange, so this cannot write back
 }
 
 async function state(){ try{ st=await api('state'); renderState(); }catch(e){ pill($('#runpill'),'err','launcher not answering'); } }
