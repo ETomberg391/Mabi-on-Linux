@@ -574,10 +574,50 @@ builds get different verdicts — but they are **not manipulable**:
 - Laying `cryptbase.dll` into a wine-10 prefix changes nothing, because wine 10 never looks for it: the symbol
   is inside `advapi32` there. The inverse test is inert, so the two-sided causal test cannot be run this way.
 
-What survives: the build fingerprint *does* track the kick clock (wine 10 ≈ 95 min, wine 11 ≈ 6-25 min, four
-runs, one build difference), and the only lever found that changes it is the build itself — which is already set
-to `dwproton-10.0-26`. `HKLM\Software\Wine\Drivers\Audio = winepulse.drv` is now set in this prefix (the value
-was absent, so each build chose its own backend), removing one host-visible difference that configuration can
-actually control. The watcher's `g_surfaces` column stays: its value going forward is as an early-warning
-counter — if the anti-cheat loads something new in the client at the moment the verdict lands, that column
-spikes, and tonight's censuses are the baseline that makes a spike visible.
+What survived at the time was a correlation: wine 10 ≈ 95 min, wine 11 ≈ 6-25 min, four runs, one build
+difference. **§13 falsified it 28 minutes later** — wine 10 with the fingerprint still absent kicked at 27m58s,
+inside wine 11's band. The fingerprint column and the `HKLM\Software\Wine\Drivers\Audio = winepulse.drv` setting
+(the value was absent, so each build chose its own backend) both stay: the first as an early-warning counter, the
+second because it removes a host-visible difference configuration can actually control. What no longer stands is
+the claim that the build moves the clock.
+
+## 13. 2026-12-05 19:32-20:01 — wine 10 kicked at 27m58s: the build hypothesis loses its margin
+
+The first run intended to break the account confound went to the same account again (`Sashjin@mabius6`: the
+session wrote `Cache/Sashjin@mabius6.tmp` and `Settings/custom.minimap.mabius6.Sashjin`), so what it did instead
+was break the build story.
+
+Shipped pairing, nothing hand-tweaked: `dwproton-10.0-26` (wine-10.0 CachyOS) with the GPU dlls md5-pinned to
+`GE-Proton11-16`, environment scrubbed by `export_toggles`, `cap 144`, `hud on`, GPU reporting at DXVK default,
+`Audio = winepulse.drv` in the registry. Recorder: `watch 15 7200`, 89 samples, plus the 2 s endpoint log
+(12 042 samples) and the census at the moment the client disappears.
+
+- **Client uptime at the kick: 1678 s = 27m58s** (launcher up 19:32:47, client gone 20:00:45). The launcher
+  survived with 7-8 processes; a client-only exit, as in every previous kick.
+- Anti-cheat files jumped at the kick exactly as before: `BlackCipher64.log` 219 060 B at 20:00:41.89,
+  `BlackCall64.log` 208 268 B and `NGClient64.log` 51 784 B at 20:00:39.85, `BlackXchg.log` untouched since
+  19:32:24. Nothing else in the prefix was written at that second.
+- **`g_surfaces` = 0 in all 89 samples, no spike.** The wine-10 fingerprint (no `cryptbase`, no
+  `kerberos`/`msv1_0`, no `cfgmgr32`, no `winealsa`) held for the whole session — the same mapping state as the
+  95m30s run — and the session still ended in a third of the time. The anti-cheat also loaded nothing new at
+  the verdict.
+
+| wine build (GPU dlls pinned to GE-Proton11-16 throughout) | client uptime at the kick |
+|---|---|
+| wine 11 (GE-Proton11-16) | 5m56s, 10m41s, 12m29s, 24m58s |
+| wine 10 (dwproton-10.0-26) | **27m58s**, 95m30s |
+
+24m58s and 27m58s are neighbours. With n=4 and n=2, all six sessions on one account, the two ranges overlap and
+there is no effect left to attribute to the build: the pairing is now a tie-breaker, not a finding, and the
+script headers and both READMEs have been corrected to say so.
+
+What has still never been varied: **the account** (one account, six sessions, several of them on the same day —
+an escalating per-account review state fits both builds and would explain 95m30s followed by 27m58s better than
+the exe does), and **behaviour inside the session** (macros on throughout). Ranked next experiments: a second
+account, either build, as the single cleanest axis; macros off on the same account; and more wine-10 samples,
+because n=2 has never supported anything.
+
+Unrelated but recorded: the client's census at the kick showed seven `dxvk-shader-*` threads still compiling,
+and `GLCache` is empty after every session — a client killed by the kick never flushes DXVK's pipeline cache, so
+each session starts cold. That is the best explanation for the micro-stutter noticed on this run, and it is
+separate from the kick.

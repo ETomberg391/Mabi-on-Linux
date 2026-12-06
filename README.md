@@ -218,10 +218,10 @@ Working end to end on the development box (Pop!_OS 24.04, RTX 2070 + UHD 630 hyb
 runner download and checksum, prefix, the wine build's own VC++ set, Nexon launcher bootstrap), `status` and
 `probe` reporting the real prefix, the launcher and the game running on the dGPU with DXVK's `d3d9`
 md5-matching the GPU build in **both** arch trees, frame cap and HUD toggles, and clean stop. The anti-cheat
-still ends the session, but the wine build moves the clock: holding the GPU pin and the environment fixed, wine
-11 was kicked at **5m56s** of play (10m41s, 12m29s and 24m58s in the earlier leaked-environment runs) against
-**95m30s** on this pairing — same NGS dialog, same socket-level signature. It is the default for that margin,
-not because the kick is understood or fixed (`ngs_status_report.md` §11, §12).
+still ends the session: six logged kicks run from **5m56s** to **95m30s** of play, wine 11 at 5m56s, 10m41s,
+12m29s and 24m58s against wine 10 at 27m58s and 95m30s, all on one account, so the wine build is a hint and not
+an established variable — wine 10 is the default because it holds the two longest observations, not because the
+kick is understood or fixed (`ngs_status_report.md` §11-§13).
 `core/README.md` holds the installer's step-by-step detail, the dll-pinning rationale and the failure table.
 
 ## Roadmap

@@ -59,16 +59,17 @@ INSTALL="$PREFIX/drive_c/Nexon/Library/mabinogi"
 # Measured: the client only ever starts from the launcher (the /P: token it hands Mabinogi.exe lives
 # ~3600 s, so `wine Mabinogi.exe /P:...` straight out of the client folder just exits).
 # This release's pairing, measured 2026-12-05 against the NA live server with BlackCipher loaded. Kick times by
-# wine build, with the GPU dlls md5-pinned to GE-Proton11-16 in every case and the inherited environment
-# scrubbed in the last of them:
-#   wine 11 (GE-Proton11-16, Staging)      10m41s, 12m29s, 24m58s (leaked Lutris env), 5m56s (scrubbed)
-#   wine 10 (dwproton-10.0-26, CachyOS)   95m30s
-# The control is run (report §12): scrubbing the environment made wine 11 *worse*, so the build is what moves
-# the clock -- WINEESYNC / nvapi / DXVK_CONFIG leakage never was the variable. Nothing is fixed either way: the
-# same NGS dialog ("kicked by Nexon Game Security for suspicious game or client behavior"), game and chat
-# sockets cut within ~3 s of each other, BlackCipher's helper and both in-process module mods intact before and
-# after, no dump. wine 10 is the default because it is the only build measured past an hour. `runner NAME`
-# moves wine, `gpupin NAME` holds the GPU side still so an A/B is one variable (§6, §8, §11, §12).
+# wine build, GPU dlls md5-pinned to GE-Proton11-16 in every case, inherited environment scrubbed in the last
+# of each row:
+#   wine 11 (GE-Proton11-16, Staging)      5m56s, 10m41s, 12m29s, 24m58s
+#   wine 10 (dwproton-10.0-26, CachyOS)   27m58s, 95m30s
+# Nothing is fixed either way: the same NGS dialog ("kicked by Nexon Game Security for suspicious game or
+# client behavior"), game and chat sockets cut within ~3 s of each other, BlackCipher's helper and both
+# in-process module mods intact before and after, no dump. And the build is **not** established as what moves
+# the clock: 27m58s lands inside wine 11's range, two wine-10 runs against four wine-11 runs, all six on the
+# same account (report §13). wine 10 stays the default on the strength of the two longest observations and
+# nothing more. `runner NAME` moves wine, `gpupin NAME` holds the GPU side still so an A/B is one variable
+# (§6, §8, §11, §12, §13).
 # Precedence matches ui/cgi-bin/mabi-api.sh, mabi-launcher.sh and install_mabi_debian.sh: explicit
 # $MABI_RUNNER (a one-off A/B), then the saved choice (`runner NAME`, the web picker), then the build the
 # installer recorded for this prefix ($PREFIX/.mabi-runner), then the default. Driving a prefix with another
