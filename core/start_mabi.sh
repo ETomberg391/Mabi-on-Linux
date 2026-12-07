@@ -6,6 +6,7 @@
 #   ./start_mabi.sh status                runner, prefix, install size, GPU, current toggles
 #   ./start_mabi.sh dxvk KEY VALUE      set one DXVK/dxgi option (bare `dxvk` lists what this build reads)
 #   ./start_mabi.sh cap 144|0|N           DXVK frame cap (0 = uncapped, for benchmark runs)
+#   ./start_mabi.sh options [show|cheap|K=V..] the game's own graphics/entity options (game side)
 #   ./start_mabi.sh wine CMD...           wine command in this prefix (winecfg, regedit, cmd...)
 #   ./start_mabi.sh winetricks VERB...    winetricks verb in this prefix (vcrun2015, d3dx9, ...)
 #   ./start_mabi.sh probe                 key=value state for the web interface (one per line)
@@ -225,6 +226,28 @@ link_runner_dlls() { # link_runner_dlls - repoint builtin dll links that belong 
         total=$(( total + n ))
     done
     return 0
+}
+
+# --- the game's own options -------------------------------------------------------------
+# Client.exe keeps its graphics and social-display settings as REG_SZ values under
+# HKCU\Software\Nexon\Mabinogi and rewrites the whole set when it exits, so they can only be
+# changed while the game is stopped. Frame rate in a crowd on this engine is main-thread work per
+# visible player -- measured on this box: 70 fps alone in a field, 8.9 fps with ~15 players on
+# screen while the GPU sat at 36 % and 360 MHz -- so these game-side values, not Wine or DXVK, are
+# the ones that buy it back.
+OPT_KEY='HKCU\Software\Nexon\Mabinogi'
+OPT_KEYS='NoEffectOption UseWholeEffect OthersErgEffect OthersItemEnhanceEffect UseGlowEffect
+    UseFootStepEffect Shadow ReflectionDetail MonsterNameShow OthersGuildNameShow PetAndPartnerNameShow'
+# everything on that list at its cheapest: no effects at all, no shadows, no reflections, no
+# nameplate text for other players' guilds or pets (all done on the main thread, per player).
+OPT_CHEAP=(NoEffectOption=1 UseWholeEffect=0 OthersErgEffect=0 OthersItemEnhanceEffect=0
+    UseGlowEffect=0 UseFootStepEffect=0 Shadow=0 ReflectionDetail=0 MonsterNameShow=0
+    OthersGuildNameShow=0 PetAndPartnerNameShow=0)
+opt_get() { # opt_get KEY -> the value the game last wrote, empty if it never wrote one
+    wine_env "$WINE" reg query "$OPT_KEY" /v "$1" 2>/dev/null | awk -v k="$1" '$1 == k { print $3 }'
+}
+opt_set() { # opt_set KEY VALUE
+    wine_env "$WINE" reg add "$OPT_KEY" /v "$1" /t REG_SZ /d "$2" /f >/dev/null 2>&1
 }
 
 # --- machine identity ---------------------------------------------------------------
@@ -1510,6 +1533,14 @@ case $cmd in
         other=$(other_sessions)
         [[ -z $other ]] || echo "other prefix: $other"
         echo "dGPU        : $(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null)"
+        # The engine runs its logic on one thread, so the clock that core gets is part of the
+        # setup, not a detail: the stalls measured here were main-thread work overrunning the
+        # frame budget, and EPP moves that clock (+6% single-core measured on this box).
+        epp=$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null)
+        echo "cpu         : $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null) governor, EPP ${epp:-n/a}, max $(awk '{printf "%.2f GHz", $1/1e6}' /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null)"
+        if [[ -x /usr/bin/system76-power && $epp != performance ]]; then
+            echo "cpu boost   : $(/usr/bin/system76-power profile 2>/dev/null | head -1) -- this daemon reverts sysfs EPP writes; 'sudo system76-power profile performance' is the persistent way to raise the clock"
+        fi
         if [[ $GPU_BUILD == "$RUNNER" ]]; then
             echo "gpu dlls from: $GPU_BUILD (the wine build itself)"
         else
@@ -1741,6 +1772,35 @@ case $cmd in
         write_cfg "$CFG"
         ;;
 
+    options)
+        act=${2:-show}
+        gp=$(game_pids | tr '\n' ' ')
+        [[ $act != show && -n $gp ]] &&
+            die "the game is up (pid $gp) -- Client.exe writes every option back when it exits; '${0##*/} stop' first"
+        case $act in
+            show)
+                for k in $OPT_KEYS; do printf '  %-24s %s\n' "$k" "$(opt_get "$k")"; done
+                echo "'options cheap' puts them all at their cheapest and prints the command that puts them back."
+                echo "'options K=V ...' sets individual values (reg add, the route the game itself uses)."
+                ;;
+            cheap)
+                keep=()
+                for kv in "${OPT_CHEAP[@]}"; do
+                    k=${kv%%=*}; v=${kv##*=}; old=$(opt_get "$k"); keep+=("$k=${old:-0}")
+                    opt_set "$k" "$v"; printf '  %-24s %s -> %s\n' "$k" "${old:-<unset>}" "$v"
+                done
+                echo "back out: $0 options ${keep[*]}"
+                ;;
+            *)
+                for kv in "${@:3}"; do
+                    [[ $kv == *=* ]] || die "usage: ${0##*/} options [show|cheap|KEY=VALUE ...]"
+                    k=${kv%%=*}; v=${kv##*=}; old=$(opt_get "$k")
+                    opt_set "$k" "$v"; printf '  %-24s %s -> %s\n' "$k" "${old:-<unset>}" "$v"
+                done
+                ;;
+        esac
+        ;;
+
     dxvk)
         # One DXVK option per command, so a rendering change stays one variable per session and `status`
         # still prints the whole effective line. The name is checked against the d3d9 image actually linked
@@ -1751,10 +1811,10 @@ case $cmd in
         key=${2:-}; value=${3:-}
         if [[ -z $key ]]; then
             echo "current : ${CFG:-(nothing set)}"
-            [[ -f $img ]] && { echo "accepted: $(strings -a "$img" | grep -oE '\b(dxvk|dxgi)\.[A-Za-z]+' | sort -u | tr '\n' ' ')"; }
+            [[ -f $img ]] && { echo "accepted: $(strings -a "$img" | grep -oE '\b(dxvk|dxgi|d3d9)\.[A-Za-z]+' | sort -u | tr '\n' ' ')"; }
             exit 0
         fi
-        [[ $key =~ ^(dxvk|dxgi)\.[A-Za-z]+$ ]] || die "usage: ${0##*/} dxvk <dxvk.name|dxgi.name> <value>  (no value clears it)"
+        [[ $key =~ ^(dxvk|dxgi|d3d9)\.[A-Za-z]+$ ]] || die "usage: ${0##*/} dxvk <dxvk.name|dxgi.name|d3d9.name> <value>  (no value clears it)"
         [[ -f $img && $(strings -a "$img" | grep -cxF "$key") == 0 ]] &&
             die "$key is not an option $img reads -- list them with '${0##*/} dxvk'"
         if [[ -n $value ]]; then cfg_set "$key" "$value"; else cfg_set "$key" __unset__; fi

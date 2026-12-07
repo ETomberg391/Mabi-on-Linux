@@ -1133,3 +1133,59 @@ not used: attaching to an NGS-protected process is what BlackCipher looks for.
 Next variables, cheapest first: what the player is doing when a cluster hits; the game's own effect options
 (`NoEffectOption`, `DummyCharRenderMode`); and the runner A/B (`MABI_RUNNER=GE-Proton11-16-x86_64`) to see whether
 wine-12.0rc1-h1 makes the blackout worse — the project's main question either way.
+
+## 10:2x: the crowd is the ceiling — and a correction to the numbers above
+
+The sampler's arithmetic was wrong in two places, so read the section above with this table instead.
+`/proc/<pid>/task/<tid>/schedstat` is `<run_ns> <wait_ns> <timeslices>`; the first parser took
+`wait_ns` for timeslices, and a per-window busy percentage was scaled twice. Re-measured with the real
+fields and the real window length (208-210 ms, the sampler's own cost):
+
+| capture | length | main thread | `dxvk-frame` | zero-frame windows |
+|---|---|---|---|---|
+| 09:43:50 (Session C, cap 72) | 126 s | 89.5 % of a core | 28.8 % | 12 (2.00 %) |
+| 09:50-09:53 (the EPP A/B) | 63 s ×2 | 97.8 % | **0.1 % — nothing was being presented** | 0, and that count is void: no frames the whole time |
+| 09:53:42-10:04:07 | 630 s | 48.2 % | 43.7 % | 3 (0.10 %) — 0.2 s at 10:00:25, 0.4 s at 10:08:45 |
+
+What the frame thread really is: **one timeslice per frame and ~0.01 ms of CPU**. It is DXVK's pacing
+notifier, not the present worker, so its *cadence* is a valid frame counter (35 ticks/s against the HUD's
+29.4 fps) but the CPU attributed to it earlier meant nothing.
+
+Then the measurement that settles the question, read off the DXVK HUD by the player on one character:
+
+| scene | fps | main-thread cost per frame |
+|---|---|---|
+| alone in a field | **70** (cap 72 is reachable) | ~14 ms |
+| city, 15 players visible, camera zoomed out | **8.9** | — |
+| instrument in the city, 10:24:32, 19 s | 14.8 frames/s | **67.9 ms** at 100.8 % of one core |
+
+So the ceiling is Mabinogi's engine: its single main thread does per-visible-player work (entity update
+plus UI text), and at 15 players it costs ~68 ms per frame against a 13.9 ms budget — a 5-10× overload,
+while DXVK's threads are idle and the dGPU sits at 36 % on 360 MHz clocks. Wine, DXVK, cosmic-comp and
+the network are not in the way. That also retires two ideas: a frame cap cannot help below the cap, and
+CPU pinning cannot recover a 10× overload (the main thread does migrate a lot — affinity `fff`, 82
+migrations in 15 s on a single-die 9750H — but the pin A/B was dropped as unmeasurable against this).
+
+Host notes measured on the way:
+
+- `EPP` moves the clock the main thread rides on: single-core busy loop pinned to cpu3 reached
+  **3504 MHz at `performance`, 3300 MHz at `balance_performance` (+6 %)**. But
+  `com.system76.PowerDaemon` (profile `Balanced`) owns it: sysfs writes revert within 5 s, and even
+  `sudo system76-power profile performance` (which does set "CPU: 17 % - 100%, Turbo") leaves EPP back at
+  `balance_performance`. `thermald` and TUXEDO's `tccd` are also active. Not worth fighting for 6 % when
+  the crowd costs 5-10×.
+- The stall-heavy capture ran at 85 °C package, the clean ones at 53-57 °C, so boost behaviour is part of
+  why the 2 % stall rate fell to 0.1 %; the player's activity is the other part and is not separated here.
+
+New subcommand, because this is a game-side knob set: `./core/start_mabi.sh options` reads the values
+`Client.exe` itself uses (`HKCU\Software\Nexon\Mabinogi`, `REG_SZ`; the game rewrites the whole set when
+it exits, so mutations refuse while it is running), `options cheap` puts this batch at their cheapest and
+prints the exact command that puts them back — `NoEffectOption`, `UseWholeEffect`, `OthersErgEffect`,
+`OthersItemEnhanceEffect`, `UseGlowEffect`, `UseFootStepEffect`, `Shadow`, `ReflectionDetail`,
+`MonsterNameShow`, `OthersGuildNameShow`, `PetAndPartnerNameShow`. `status` now also prints governor, EPP
+and max clock with the command that would raise it, and the `dxvk` subcommand accepts the `d3d9.*` option
+namespace this build carries (75 option strings, `d3d9.maxFrameLatency` among them) instead of rejecting it.
+
+Next: same spot, ~15 players, `options cheap` off vs on, cadence counted both ways. Verification of the
+tooling above: `bash -n`, `options` printing the 11 values, and `options cheap` refusing while
+`client.exe` (pid 4149401) was up.
