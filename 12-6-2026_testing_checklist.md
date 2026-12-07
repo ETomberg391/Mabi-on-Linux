@@ -382,6 +382,20 @@ Try in this order, one per session, judged by the frametime graph:
     `sudo sysctl vm.swappiness=10`, then `sudo swapoff /dev/zram0` (18.3 GB available, safe; it takes a few seconds
     and can itself stall the box), then optionally `sudo swapon /dev/zram0`. Persist with
     `echo vm.swappiness=10 | sudo tee /etc/sysctl.d/99-mabi.conf`.
+    **Applied 08:55 — measured, and it is hygiene, not a frame fix.** `vm.swappiness` 180 → 10 (persisted in
+    `/etc/sysctl.d/99-mabi.conf`), zram drained 4.5 GB → 0 B, `cosmic-comp` 163 MB and `Xwayland` 79 MB of swapped
+    pages back in RAM. But `pgmajfault +1` and `pswpin +1 page` per 15 s, before *and* after: nothing was faulting
+    in at all, and `client.exe` held 0 MB of swap — so zstd decompression was never inside a game frame.
+
+14. Two dead ends, measured 08:55, so they are not retried. (a) **`nvidia-smi -lgc` does not work on this
+    driver/GPU**: as root it prints `All done.` and `clocks.sm` stays at 885 MHz, while `-q -d CLOCK` answers
+    `Applications Clocks … Requested functionality has been deprecated` (driver 595.104.2, Max-Q 2070). Reverted
+    with `-rgc`; and at a capped 60 fps the dGPU sits at 15-42 % utilisation with headroom, so it was never a
+    convincing bottleneck. (b) **The `PSI io` ~30 % is not the game**: a 20 s D-state sampler shows exactly two
+    sources — `kworker/u49:2+i915_flip`, the iGPU page-flip worker waiting on vblank (normal blocking that PSI
+    accounts as io), and `tccd`, the Tuxedo Control Center daemon (pid 915) polling EC sensors. Zero i915/DRM
+    messages in the kernel log for the window. `sudo systemctl disable --now tccd` is free if you never use the
+    Tuxedo UI.
 
 New census columns (2026-12-07): `sw_subopt` (cumulative `VK_SUBOPTIMAL_KHR, recreating swapchain` in
 `session.log`), `d3d_reset` (cumulative `D3D9DeviceEx::ResetSwapChain`), `gpu_mhz`, `gpu_util`, `majflt` (system

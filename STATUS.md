@@ -1012,9 +1012,9 @@ them at 08:41. The `max: 438.8 ms` frame in the HUD belongs to the mode transiti
 display-mode sets inside 08:40-08:41), not to steady state — checklist item 11 is confirmed as the fix for the
 every-8-seconds spike.
 
-What the remaining stalls most likely are: **Pop's swap policy**. `pop-default-settings-zram.service` creates a
-16 G **zstd zram at priority 1000**, ahead of the 4 G encrypted disk swap, and Pop sets **`vm.swappiness=180`**. So
-on a 31 GB box with 18.3 GB available, 4.2 GB of program memory is still compressed into 1.2 GB of RAM —
+What the remaining stalls were blamed on first: **Pop's swap policy** — **superseded by the 08:55 measurement two
+sections down**, kept as the audit trail. `pop-default-settings-zram.service` creates a 16 G **zstd zram at priority
+1000**, ahead of the 4 G encrypted disk swap, and Pop sets **`vm.swappiness=180`**. So
 `pgsteal_anon` says 26 GB was pushed there since boot, and nothing brings it back on its own (`SwapCached 0.0 GB`,
 `pgsteal_proactive 0`). The game holds **0 MB** of swap; `omp` (1.6 GB), `cosmic-comp` (159 MB), `cosmic-files`
 (150 MB), `python3` (114 MB) and `Xwayland` (77 MB) hold the rest, and the compositor faulting a zstd page back in
@@ -1025,3 +1025,28 @@ census now carries `majflt` and `swap_mb` per row to time it against the HUD.
 GPU side, same pass: `clocks.sm` 660-915 MHz at 15-42 % utilisation, **P5**, and `nvidia-smi -q -d PERFORMANCE`
 reports `Idle: Active` — the dGPU is parked between capped frames, which is why `sudo nvidia-smi -lgc 1200,2100`
 stays on the list as the next live A/B.
+
+## Applied at 08:55: the host changes, and the theories they killed
+
+`vm.swappiness` 180 → **10**, persisted in `/etc/sysctl.d/99-mabi.conf`; `swapoff` + `swapon` drained zram
+**4.5 GB → 0 B**, which put `cosmic-comp`'s 163 MB and `Xwayland`'s 79 MB of swapped pages back in RAM
+(RSS 356→516 MB and 96→175 MB; available RAM 18 → 15 GiB). One trap: a plain `swapon /dev/zram0` puts the device
+back at priority **−1**, so it needs `swapon -p 1000` to restore Pop's ordering.
+
+The measurement that kills the swap theory: **`pgmajfault +1` and `pswpin +1 page` per 15 s**, before *and* after
+the change, and `client.exe` held **0 MB** of swap to start with. Nothing was faulting pages in, so zstd
+decompression was never inside a game frame. Drain the swap if you want the RAM back; it is not a stall fix.
+
+Item 12 also measured dead: `sudo nvidia-smi -lgc 1200,2100` prints `All done.` and then does nothing — `clocks.sm`
+stays **885 MHz** and `-q -d CLOCK` answers `Applications Clocks … Requested functionality has been deprecated`
+(driver 595.104.2 on a Max-Q 2070). Reverted with `-rgc`; clocks unchanged. And at a capped 60 fps the dGPU runs
+15-42 % utilisation, so it has headroom.
+
+What the ~30 % `PSI io` stall actually is, from a 20 s D-state sampler: `kworker/u49:2+i915_flip` (the iGPU
+page-flip worker waiting on vblank — normal blocking that PSI accounts as io) and **`tccd`, the Tuxedo Control
+Center daemon** (pid 915, `systemd` unit active), whose main thread sits in D state polling EC sensors. Neither is
+NGS or the game; the kernel log holds zero i915/DRM errors in the window.
+
+Steady state after the fullscreen change, read straight from the census: `sw_subopt 132` frozen, `d3d_reset 95`
+frozen, `swap 28 MB`, `majflt +0` per row, gpu 885 MHz at 14-34 % utilisation. The one measurement still missing is
+the HUD's own steady-state min/max (idle, then in a fight) with `hud full` — everything the shell can see is quiet.
