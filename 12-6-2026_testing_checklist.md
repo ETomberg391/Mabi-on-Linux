@@ -424,6 +424,26 @@ Try in this order, one per session, judged by the frametime graph:
     Local CPU is not the cause either: `client.exe` 1.08 cores of 12 (`dxvk-frame` 40 %, main thread 36 %),
     `BlackCipher64` 26 %, loadavg 2.5-3.3, run-queue wait 0 ms across 90 s, and `read_bytes` for the whole session
     only 38 MB (no asset streaming).
+18. **The freeze is the game's own main thread — 120 s of 200 ms per-thread CPU sampling, Session C (cap 72).**
+    Instrument: `dxvk-frame`'s `schedstat` timeslice count per window; a window with zero timeslices means the
+    renderer produced nothing at all. Runs found: `09:44:24.96/26.52/28.08/29.66` (0.2 s each, ~1.5 s apart) and
+    `09:45:28.88 (0.2 s), 30.89 (0.6 s), 32.45, 34.04, 35.61 (0.4 s)` — clusters about 60 s apart, and inside a
+    cluster a blackout every ~1.5 s. `12` of `600` windows idle (2 %). An earlier 60 s window caught `72` of `600`
+    (12 %) inside a heavier cluster.
+    Attribution during those windows: **every DXVK thread does nothing** (`dxvk-frame 0 ms`, `dxvk-cs 1 ms`,
+    `dxvk-submit 0`, `dxvk-queue 0`, `dxvk-descriptor 0`), while `client.exe`'s main thread (tid = pid) alone burns
+    **2.67 s of the 2.87 s total process CPU** — about one core pegged, and it is *computing*, not blocked. Process
+    CPU rate: 1.40 cores outside the freezes, 1.20 cores inside. So the render path, GPU, compositor and network are
+    all bystanders; the game's logic thread stops feeding frames because it is busy with something of its own.
+    Not testable by stack sampling here: `gdb`/`perf` attach = ptrace on an NGS-protected process, which is exactly
+    what the anti-cheat watches for. Test it through game behaviour and build choice instead.
+19. Candidate variables for the main-thread blackout, in the order worth trying: (a) **what the player is doing**
+    when the cluster hits — effects/combat, area change, warehouse-inventory, or UI (each points at a different
+    subsystem); (b) **game-side scene/effect cost**: `[Software\Nexon\Mabinogi]` has `"NoEffectOption"="0"`,
+    `"DummyCharRenderMode"="0"`, `"UseWideMode"="1"` and 210 other option values — flipping effects off is a real
+    Mabinogi option and is free to try; (c) **runner A/B**: launch with `MABI_RUNNER=$HOME/Games/runners/GE-Proton11-16-x86_64`
+    and re-run the same sampler — if the clusters are larger or more frequent on wine-12.0rc1-h1, the blackout has a
+    Wine-side contributor, which is the project's central question anyway.
 
 New census columns (2026-12-07): `sw_subopt` (cumulative `VK_SUBOPTIMAL_KHR, recreating swapchain` in
 `session.log`), `d3d_reset` (cumulative `D3D9DeviceEx::ResetSwapChain`), `gpu_mhz`, `gpu_util`, `majflt` (system

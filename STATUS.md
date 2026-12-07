@@ -1097,3 +1097,39 @@ for no vsync), so cosmic-comp holds each game frame for 2 or 3 refreshes — 13.
 perfectly good average frametime with uneven motion and an occasional slip, exactly the reported shape. Staged for
 the next launch: **`cap 72`** (72 × 2 = 144 exactly). If that does not remove it, the next single variable is
 `dxvk dxgi.syncInterval 1` so presents queue on vblank rather than being self-timed sleeps.
+
+## 09:4x: caught the spike objectively — it is the game's main thread, not the render path
+
+Session C (cap 72, IMMEDIATE, `1920x1080`). Sampling `dxvk-frame`'s `schedstat` every 200 ms for 120 s: whenever
+that thread takes **zero timeslices**, no frame is being produced. Twelve such windows, in clusters:
+
+```
+09:44:24.96 0.2 s   09:44:26.52 0.2 s   09:44:28.08 0.2 s   09:44:29.66 0.2 s
+09:45:28.88 0.2 s   09:45:30.89 0.6 s   09:45:32.45 0.2 s   09:45:34.04 0.2 s   09:45:35.61 0.4 s
+```
+
+Clusters ~60 s apart, and inside one a frame-production blackout every ~1.5 s — which is what "every 5-10 seconds"
+feels like. An earlier 60 s run caught 72 of 600 windows (12 %) inside a heavier cluster, so the rate depends on
+what the character is doing.
+
+Per-thread CPU *during* those windows vs outside them:
+
+```
+thread            during freezes   whole capture
+client.exe (main)      2666 ms        112755 ms      ← the only thing running
+dxvk-frame                0 ms         36309 ms      ← idle: no frame is produced
+dxvk-cs                   1 ms          5272 ms
+dxvk-submit               0 ms          2329 ms
+dxvk-queue                0 ms          1215 ms
+process total           2.87 s (1.20 cores) vs 165.14 s outside (1.40 cores)
+```
+
+So while the picture freezes, the game's main thread has ~1 core pinned and is **computing**, not waiting; DXVK's
+whole thread family is idle because there is nothing to render. That puts the blackout in the game's own logic
+(combat/entity/scene/UI work, or injected anti-cheat code running on that thread) and out of DXVK, the GPU,
+cosmic-comp and the network — all of which were already measured quiet. Stack sampling (gdb/perf) is deliberately
+not used: attaching to an NGS-protected process is what BlackCipher looks for.
+
+Next variables, cheapest first: what the player is doing when a cluster hits; the game's own effect options
+(`NoEffectOption`, `DummyCharRenderMode`); and the runner A/B (`MABI_RUNNER=GE-Proton11-16-x86_64`) to see whether
+wine-12.0rc1-h1 makes the blackout worse — the project's main question either way.
