@@ -1357,7 +1357,7 @@ case $cmd in
         # 6 h default; seconds or 15m/1h/2h -- 'watch 10 3600' is a one-hour probe
         cd "$GAMEDIR/logs" || die "no $GAMEDIR/logs"
         out=ngs-watch-$(date +%Y%m%d-%H%M%S)
-        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,shield,anticheat_bytes,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age,sw_subopt,d3d_reset,gpu_mhz,gpu_util,majflt,swap_mb\n' >"$out.csv"
+        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,bc_bytes,ngs_service,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age,sw_subopt,d3d_reset,gpu_mhz,gpu_util,majflt,swap_mb\n' >"$out.csv"
         echo "watching $(basename "$PREFIX") every ${interval}s -> logs/$out.csv (+ $out-sockets.txt at 2s) (${limit}s, or until everything exits, or Ctrl-C)"
         w_start='' w_game='' w_game_end='' w_launcher_end='' w_lastps='' gprev=0 snaps=0 w_played=0
         mapfile -t cs_dirs < <(find "$PREFIX/drive_c/users" -maxdepth 5 -type d -name Temp 2>/dev/null)

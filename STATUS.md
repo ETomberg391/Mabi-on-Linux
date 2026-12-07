@@ -1289,3 +1289,39 @@ has been smoke-tested without mounting — `APPIMAGE_EXTRACT_AND_RUN=1 ./dist/Ma
 cli deps` answers `nothing is missing: …/pfx is ready to play` with the right build, pin and 16 GB client — but
 nobody has opened its window from the AppImage since the Diagnostics tab landed: that is the last look before
 this goes out as a release.
+
+## 18:0x - the census ran out, not the session: 1h55m of play with no revocation marker
+
+`mabi-census` (the `watch 10 2h` started at 16:04) exited at 18:04 on its own time limit with the game **still
+playing** - a normal end, not a death, and the census process was not the thing being measured.
+
+| measurement | value |
+|---|---|
+| client | pid 374723, `appdata\client.exe code:1622 verstr:248`, started **16:10:38**, still up at 18:05 → **1h55m** of continuous play |
+| census | `logs/ngs-watch-20261207-160401.csv`, 401 data rows of 10 s; last row `launcher_s=7196 game_s=6802 procs=10 launcher_ui=1 game=1 launcher=8 bc_mods=2 g_threads=67 g_tcp=4 g_sockets=11` |
+| anti-cheat state | `bc_mods=2` (both BlackCipher in-process mods intact) and **no `Revocation` string in any of today's BlackCipher logs** - `BlackCipher64.log` was still growing at 18:04 (486 KB), `BlackCall64.log` 441 KB, `NGClient64.log` 116 KB. Compare the kicked runs, which gain a `NGSRevocation` line and then lose both sockets inside ~3 s |
+| peers held all session | `35.165.11.5:8913`, `52.41.162.90:11023` (game), `3.15.105.135:443`, `54.214.176.167:8002` (chat) - four, unchanging across the last 20 rows |
+| GPU | `gpu_mhz` 360-420, `gpu_util` 37-38 % across the whole tail - the dGPU half-idle while the engine's one thread drives the world, the same shape `load` measured (43 % of one core, 0 of 14 windows saturated in that area) at this session's `dxvk.maxFrameRate = 48` |
+| no swapchain churn, no host stall | `sw_subopt` constant at 726 and `d3d_reset` constant at 79 for the last 20 rows (the counters §3a09a88's fullscreen fix stopped), `majflt` constant at 28251 and `swap_mb` at 0 - so nothing in the host paging path is contributing to the fps ceiling |
+| anti-cheat byte counters | the census's `shield` column sits at 1,088,272 while `anticheat_bytes` is 0 on this prefix: BlackCipher's bytes land in `shield` in this layout, and `anticheat_bytes` stays 0 because no `anticheat.log` is written here - the file sizes in the anti-cheat row above are the byte evidence, not that column |
+
+That is the **third** h1 session past the hour (4h49m28s with no marker, the 30-minute one that ended at
+character select on its own, and this one at 1h55m and counting), and the second with no `Revocation` line at
+all. Census continued: `watch 10 4h` from 18:05:38 → `logs/ngs-watch-20261207-180538.csv` (pid 1338035). The
+runner is unchanged from the packaged configuration: `wine-12.0rc1-h1` with `GE-Proton11-16`'s DXVK v3.2-11
+pinned in both arch trees, `/dev/ntsync`, NVIDIA PRIME pins, and this session's toggles
+`dxvk.hud = fps,frametimes; dxgi.maxFrameLatency = 2; dxvk.maxFrameRate = 48`.
+
+Two follow-ups from reading those rows back. First, the census header was **mislabelled in the two columns that
+matter most**: the printf emits `$acbytes` (BlackCipher log bytes) into the field named `shield` and the
+`ngs_running` flag into the field named `anticheat_bytes`, so every pre-18:08 CSV reads `shield=1088272
+anticheat_bytes=0` when the truth is `bc_bytes=1088272 ngs_service=0`. Fixed in `core/start_mabi.sh:1360` and
+documented in `core/README.md`; older files keep the old header and need the swap when read. Second, that
+`ngs_service=0` across a 1h55m session with no revocation is itself a datum: the Nexon shield host was not
+running for the session that survived, which argues against the "missing service is the tell" reading (§15, §12).
+
+The fix required stopping the census first — `watch` *is* this script, and it reads it as it runs, so editing it
+under a live census is how a watcher starts executing garbage from a shifted byte offset. Census pid 1338035 was
+stopped (SIGTERM, exit 143; its CSV had 10 clean 24-field rows, no corruption), then restarted: pid 1363453,
+`watch 10 4h` → `logs/ngs-watch-20261207-180801.csv`, first row `bc_bytes=1088752 ngs_service=0 other_prefix=0
+bc_mods=2` with `bash -n` clean.
