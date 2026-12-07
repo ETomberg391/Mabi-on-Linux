@@ -1,3 +1,51 @@
+diff --git a/dlls/appwiz.cpl/addons.c b/dlls/appwiz.cpl/addons.c
+index 1b5aa19..a7b34ac 100644
+--- a/dlls/appwiz.cpl/addons.c
++++ b/dlls/appwiz.cpl/addons.c
+@@ -765,7 +765,7 @@ BOOL install_addon(addon_t addon_type)
+     if(!*addon->arch)
+         return FALSE;
+ 
+-    p_wine_get_version = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version");
++    p_wine_get_version = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "nt_get_version");
+ 
+     /*
+      * Try to find addon .msi file in following order:
+diff --git a/dlls/dbghelp/minidump.c b/dlls/dbghelp/minidump.c
+index 7a0c83d..ad28604 100644
+--- a/dlls/dbghelp/minidump.c
++++ b/dlls/dbghelp/minidump.c
+@@ -546,8 +546,8 @@ static  unsigned        dump_system_info(struct dump_context* dc)
+     ULONG                       slen;
+     DWORD                       wine_extra = 0;
+ 
+-    const char *(CDECL *wine_get_build_id)(void);
+-    void (CDECL *wine_get_host_version)(const char **sysname, const char **release);
++    const char *(CDECL *nt_get_build_id)(void);
++    void (CDECL *nt_get_host_version)(const char **sysname, const char **release);
+     const char* build_id = NULL;
+     const char* sys_name = NULL;
+     const char* release_name = NULL;
+@@ -556,14 +556,14 @@ static  unsigned        dump_system_info(struct dump_context* dc)
+     osInfo.dwOSVersionInfoSize = sizeof(osInfo);
+     RtlGetVersion(&osInfo);
+ 
+-    wine_get_build_id = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_build_id");
+-    wine_get_host_version = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_host_version");
+-    if (wine_get_build_id && wine_get_host_version)
++    nt_get_build_id = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "nt_get_build_id");
++    nt_get_host_version = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "nt_get_host_version");
++    if (nt_get_build_id && nt_get_host_version)
+     {
+         /* cheat minidump system information by adding specific wine information */
+         wine_extra = 4 + 4 * sizeof(slen);
+-        build_id = wine_get_build_id();
+-        wine_get_host_version(&sys_name, &release_name);
++        build_id = nt_get_build_id();
++        nt_get_host_version(&sys_name, &release_name);
+         wine_extra += strlen(build_id) + 1 + strlen(sys_name) + 1 + strlen(release_name) + 1;
+     }
+ 
 diff --git a/dlls/iphlpapi/iphlpapi_main.c b/dlls/iphlpapi/iphlpapi_main.c
 index b315490..81ed12a 100644
 --- a/dlls/iphlpapi/iphlpapi_main.c
@@ -238,10 +286,29 @@ index b315490..81ed12a 100644
      row->Type = stat->type;
      row->TunnelType = TUNNEL_TYPE_NONE; /* fixme */
 diff --git a/dlls/mountmgr.sys/device.c b/dlls/mountmgr.sys/device.c
-index c972498..3c0a505 100644
+index c972498..112f535 100644
 --- a/dlls/mountmgr.sys/device.c
 +++ b/dlls/mountmgr.sys/device.c
-@@ -1552,6 +1552,27 @@ NTSTATUS query_unix_drive( void *buff, SIZE_T insize, SIZE_T outsize, IO_STATUS_
+@@ -1048,6 +1048,18 @@ static NTSTATUS set_volume_info( struct volume *volume, struct dos_drive *drive,
+         id = volume->unix_mount;
+         id_len = strlen( volume->unix_mount ) + 1;
+     }
++    /* Windows stores a volume's 4-byte disk signature as the mount id, and that is what lands in
++     * HKLM\System\MountedDevices under \??\Volume{guid}. Wine stores the Unix mount point instead, which
++     * for a drive letter mapped to a plain directory is a relative path -- this prefix answers
++     * `../drive_c` -- so that key spells out the prefix layout to anything that reads it, and the mount
++     * manager ioctls hand the same string to user code. A serial is now always known by this point: taken
++     * from .windows-serial by get_filesystem_serial() above, or from the volume guid as the fallback
++     * below, so the Windows-shaped answer is available in every case. */
++    if (volume->serial)
++    {
++        id = &volume->serial;
++        id_len = sizeof(volume->serial);
++    }
+     if (volume->mount) set_mount_point_id( volume->mount, id, id_len );
+     if (drive && drive->mount) set_mount_point_id( drive->mount, id, id_len );
+ 
+@@ -1552,6 +1564,27 @@ NTSTATUS query_unix_drive( void *buff, SIZE_T insize, SIZE_T outsize, IO_STATUS_
      free( label );
      return status;
  }
@@ -269,7 +336,7 @@ index c972498..3c0a505 100644
  
  static NTSTATUS query_property( struct disk_device *device, IRP *irp )
  {
-@@ -1576,9 +1597,19 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
+@@ -1576,9 +1609,19 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
      case StorageDeviceProperty:
      {
          STORAGE_DEVICE_DESCRIPTOR *descriptor;
@@ -292,7 +359,7 @@ index c972498..3c0a505 100644
  
          if (irpsp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(STORAGE_DESCRIPTOR_HEADER))
              status = STATUS_INVALID_PARAMETER;
-@@ -1602,16 +1633,35 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
+@@ -1602,16 +1645,35 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
              descriptor->DeviceTypeModifier = 0;
              descriptor->RemovableMedia = FALSE;
              descriptor->CommandQueueing = FALSE;
@@ -336,14 +403,256 @@ index c972498..3c0a505 100644
              }
              irp->IoStatus.Information = len;
              status = STATUS_SUCCESS;
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index 14608fd..b4793ac 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -1786,6 +1786,6 @@
+ @ cdecl -norelay __wine_dbg_strdup(str)
+ 
+ # Version
+-@ cdecl wine_get_version()
+-@ cdecl wine_get_build_id()
+-@ cdecl wine_get_host_version(ptr ptr)
++@ cdecl nt_get_version()
++@ cdecl nt_get_build_id()
++@ cdecl nt_get_host_version(ptr ptr)
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+index 83084b8..057ac80 100644
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -2502,9 +2502,9 @@ static struct smbios_prologue *create_smbios_data(void)
+ 
+ static struct smbios_prologue *create_smbios_data(void)
+ {
+-    static const char *vendor  = "The Wine project";
+-    static const char *product = "Wine";
+-    static const char *version = PACKAGE_VERSION;
++    static const char *vendor  = "Intel Corporation";
++    static const char *product = "Intel(R) Client Systems";
++    static const char *version = "1.0";
+     static const char *serial  = "0";
+     GUID uuid = { 0 };
+     BYTE chassis;
+@@ -4119,12 +4119,17 @@ NTSTATUS WINAPI NtQuerySystemInformation( SYSTEM_INFORMATION_CLASS class,
+ 
+     case SystemWineVersionInformation:  /* 1000 */
+     {
+-        static const char version[] = PACKAGE_VERSION;
+-        struct utsname buf;
+-
+-        uname( &buf );
+-        snprintf( info, size, "%s%c%s%c%s%c%s", version, 0, wine_build, 0, buf.sysname, 0, buf.release );
+-        len = strlen(version) + strlen(wine_build) + strlen(buf.sysname) + strlen(buf.release) + 4;
++        /* What the guest is told about the environment: nt_get_build_id() and nt_get_host_version()
++         * hand out this blob and any process can also ask for it by information class, so it has to agree
++         * with the Windows surface the registry already claims instead of naming the Wine release, the
++         * build id and the host kernel. The Unix-side 'wine --version' still prints the real thing. */
++        static const char version[] = "10.0.19045";
++        static const char build_id[] = "19045.1.amd64fre.vb_release.191209-1206";
++        static const char sysname[] = "Windows NT";
++        static const char release[] = "10.0";
++
++        snprintf( info, size, "%s%c%s%c%s%c%s", version, 0, build_id, 0, sysname, 0, release );
++        len = sizeof(version) + sizeof(build_id) + sizeof(sysname) + sizeof(release);
+         if (size < len) ret = STATUS_INFO_LENGTH_MISMATCH;
+         break;
+     }
+diff --git a/dlls/ntdll/version.c b/dlls/ntdll/version.c
+index c58fa2f..1298071 100644
+--- a/dlls/ntdll/version.c
++++ b/dlls/ntdll/version.c
+@@ -215,18 +215,18 @@ static const RTL_OSVERSIONINFOEXW *current_version;
+ static char wine_version[256];
+ 
+ /*********************************************************************
+- *                  wine_get_version
++ *                  nt_get_version
+  */
+-const char * CDECL wine_get_version(void)
++const char * CDECL nt_get_version(void)
+ {
+     return wine_version;
+ }
+ 
+ 
+ /*********************************************************************
+- *                  wine_get_build_id
++ *                  nt_get_build_id
+  */
+-const char * CDECL wine_get_build_id(void)
++const char * CDECL nt_get_build_id(void)
+ {
+     const char *p = wine_version;
+     p += strlen(p) + 1;  /* skip version */
+@@ -235,9 +235,9 @@ const char * CDECL wine_get_build_id(void)
+ 
+ 
+ /*********************************************************************
+- *                  wine_get_host_version
++ *                  nt_get_host_version
+  */
+-void CDECL wine_get_host_version( const char **sysname, const char **release )
++void CDECL nt_get_host_version( const char **sysname, const char **release )
+ {
+     const char *p = wine_version;
+     p += strlen(p) + 1;  /* skip version */
+diff --git a/dlls/shell32/recyclebin.c b/dlls/shell32/recyclebin.c
+index 0e7ca9e..a289cb1 100644
+--- a/dlls/shell32/recyclebin.c
++++ b/dlls/shell32/recyclebin.c
+@@ -78,13 +78,13 @@ static WCHAR *trash_dir;
+ static WCHAR *trash_info_dir;
+ static ULONG random_seed;
+ 
+-extern void CDECL wine_get_host_version( const char **sysname, const char **release );
++extern void CDECL nt_get_host_version( const char **sysname, const char **release );
+ 
+ static BOOL is_macos(void)
+ {
+     const char *sysname;
+ 
+-    wine_get_host_version( &sysname, NULL );
++    nt_get_host_version( &sysname, NULL );
+     return !strcmp( sysname, "Darwin" );
+ }
+ 
+diff --git a/dlls/shell32/shell32_main.c b/dlls/shell32/shell32_main.c
+index 3b34292..f9afa36 100644
+--- a/dlls/shell32/shell32_main.c
++++ b/dlls/shell32/shell32_main.c
+@@ -904,12 +904,12 @@ static INT_PTR CALLBACK AboutDlgProc( HWND hWnd, UINT msg, WPARAM wParam,
+         {
+             ABOUT_INFO *info = (ABOUT_INFO *)lParam;
+             WCHAR template[512], buffer[512], version[64];
+-            const char *(CDECL *wine_get_build_id)(void);
++            const char *(CDECL *nt_get_build_id)(void);
+ 
+             if (info)
+             {
+-                wine_get_build_id = (void *)GetProcAddress( GetModuleHandleA("ntdll.dll"),
+-                                                            "wine_get_build_id");
++                nt_get_build_id = (void *)GetProcAddress( GetModuleHandleA("ntdll.dll"),
++                                                            "nt_get_build_id");
+                 SendDlgItemMessageW(hWnd, stc1, STM_SETICON,(WPARAM)info->hIcon, 0);
+                 GetWindowTextW( hWnd, template, ARRAY_SIZE(template) );
+                 swprintf( buffer, ARRAY_SIZE(buffer), template, info->szApp );
+@@ -918,9 +918,9 @@ static INT_PTR CALLBACK AboutDlgProc( HWND hWnd, UINT msg, WPARAM wParam,
+                 SetWindowTextW( GetDlgItem(hWnd, IDC_ABOUT_STATIC_TEXT2), info->szOtherStuff );
+                 GetWindowTextW( GetDlgItem(hWnd, IDC_ABOUT_STATIC_TEXT3),
+                                 template, ARRAY_SIZE(template) );
+-                if (wine_get_build_id)
++                if (nt_get_build_id)
+                 {
+-                    MultiByteToWideChar( CP_UTF8, 0, wine_get_build_id(), -1, version, ARRAY_SIZE(version) );
++                    MultiByteToWideChar( CP_UTF8, 0, nt_get_build_id(), -1, version, ARRAY_SIZE(version) );
+                     swprintf( buffer, ARRAY_SIZE(buffer), template, version );
+                     SetWindowTextW( GetDlgItem(hWnd, IDC_ABOUT_STATIC_TEXT3), buffer );
+                 }
+diff --git a/dlls/user32/nonclient.c b/dlls/user32/nonclient.c
+index d65e7c9..9c3e0ea 100644
+--- a/dlls/user32/nonclient.c
++++ b/dlls/user32/nonclient.c
+@@ -84,7 +84,7 @@ LRESULT NC_HandleSysCommand( HWND hwnd, WPARAM wParam, LPARAM lParam )
+                 const char * (CDECL *p_wine_get_version)(void);
+                 char app[256];
+ 
+-                p_wine_get_version = (void *)GetProcAddress( GetModuleHandleW(L"ntdll.dll"), "wine_get_version" );
++                p_wine_get_version = (void *)GetProcAddress( GetModuleHandleW(L"ntdll.dll"), "nt_get_version" );
+                 aboutproc = (void *)GetProcAddress( hmodule, "ShellAboutA" );
+                 if (p_wine_get_version && aboutproc)
+                 {
+diff --git a/dlls/wined3d/adapter_vk.c b/dlls/wined3d/adapter_vk.c
+index 5dc82e7..6acd58c 100644
+--- a/dlls/wined3d/adapter_vk.c
++++ b/dlls/wined3d/adapter_vk.c
+@@ -1919,14 +1919,14 @@ static const struct wined3d_adapter_ops wined3d_adapter_vk_ops =
+ 
+ static unsigned int wined3d_get_wine_vk_version(void)
+ {
+-    const char * (CDECL *wine_get_version)(void) = (void *)GetProcAddress( GetModuleHandleW(L"ntdll.dll"),
+-                                                                           "wine_get_version" );
++    const char * (CDECL *nt_get_version)(void) = (void *)GetProcAddress( GetModuleHandleW(L"ntdll.dll"),
++                                                                           "nt_get_version" );
+     const char *ptr;
+     int major, minor;
+ 
+-    if (!wine_get_version) return VK_MAKE_VERSION(1, 0, 0);
++    if (!nt_get_version) return VK_MAKE_VERSION(1, 0, 0);
+ 
+-    ptr = wine_get_version();
++    ptr = nt_get_version();
+     major = atoi(ptr);
+ 
+     while (isdigit(*ptr))
+diff --git a/loader/wine.inf.in b/loader/wine.inf.in
+index 3ca8f7b..cd9778a 100644
+--- a/loader/wine.inf.in
++++ b/loader/wine.inf.in
+@@ -333,8 +333,8 @@ HKCU,%CurrentVersion%\ImmersiveShell,"TabletMode",0x10003,0
+ HKCU,%CurrentVersion%\Run,,16
+ HKCU,%CurrentVersionNT%\Winlogon,,16
+ HKLM,%CurrentVersion%,"CommonFilesDir",,"%16427%"
+-HKLM,%CurrentVersion%,"FirstInstallDateTime",1,21,81,7c,23
+-HKLM,%CurrentVersion%,"ProductId",,"12345-oem-0000001-54321"
++HKLM,%CurrentVersion%,"FirstInstallDateTime",1,00,84,53,62
++HKLM,%CurrentVersion%,"ProductId",,"00331-OEM-0034852-02715"
+ HKLM,%CurrentVersion%,"ProgramFilesDir",,"%16422%"
+ HKLM,%CurrentVersion%,"ProgramFilesPath",0x20000,"%%ProgramFiles%%"
+ HKLM,%CurrentVersion%,"RegisteredOrganization",2,""
+@@ -359,8 +359,8 @@ HKLM,%CurrentVersion%\Setup\WindowsFeatures\WindowsMediaVersion,,,"12.0.7601.188
+ HKLM,%CurrentVersion%\Shell Extensions\Approved,,16
+ HKLM,%CurrentVersion%\Time Zones,"SymbolicLinkValue",0x60000,"\Registry\Machine\%CurrentVersionNT%\Time Zones"
+ HKLM,%CurrentVersion%\Uninstall,,16
+-HKLM,%CurrentVersionNT%,"InstallDate",0x10003,1273299354
+-HKLM,%CurrentVersionNT%,"ProductId",,"12345-oem-0000001-54321"
++HKLM,%CurrentVersionNT%,"InstallDate",0x10003,1649678400
++HKLM,%CurrentVersionNT%,"ProductId",,"00331-OEM-0034852-02715"
+ HKLM,%CurrentVersionNT%,"RegisteredOrganization",2,""
+ HKLM,%CurrentVersionNT%,"RegisteredOwner",2,""
+ HKLM,%CurrentVersionNT%,"SystemRoot",,"%10%"
+@@ -1146,6 +1146,10 @@ HKLM,%CurrentVersionNT%,"CurrentMinorVersionNumber",0x10003,0
+ HKLM,%CurrentVersionNT%,"CurrentBuild",2,"19045"
+ HKLM,%CurrentVersionNT%,"CurrentBuildNumber",2,"19045"
+ HKLM,%CurrentVersionNT%,"UBR",0x10003,5796
++HKLM,%CurrentVersionNT%,"BuildLab",,"19041.vb_release.191209-1206"
++HKLM,%CurrentVersionNT%,"BuildLabEx",,"19041.5796.amd64fre.vb_release.191209-1206"
++HKLM,%CurrentVersionNT%,"DisplayVersion",2,"22H2"
++HKLM,%CurrentVersionNT%,"ReleaseId",2,"2009"
+ HKLM,%CurrentVersionNT%,"CurrentType",2,"Multiprocessor Free"
+ HKLM,%CurrentVersionNT%,"DigitalProductId",1,00,00,00,00,00,00,00,00,00,00,00,\
+ 00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,00,\
 diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
-index 65b402e..403c88d 100644
+index 65b402e..506ca8d 100644
 --- a/programs/wineboot/wineboot.c
 +++ b/programs/wineboot/wineboot.c
-@@ -563,12 +563,33 @@ static WCHAR *get_smbios_string( BYTE id, const char *buf, UINT offset, UINT buf
+@@ -563,12 +563,46 @@ static WCHAR *get_smbios_string( BYTE id, const char *buf, UINT offset, UINT buf
      return NULL;
  }
  
++/* Read one answer that a prefix configured for itself out of the persistent
++ * HKLM\Software\Wine\Identity\SMBIOS key. FALSE means the key or value is missing, which is the signal to
++ * fall back on the SMBIOS table. Every consumer of a BIOS-derived string has to take the override, or a
++ * client that compares the two places it appears finds a contradiction instead of a machine. */
++static BOOL get_configured_smbios_value( const WCHAR *value, WCHAR *out, UINT chars )
++{
++    static const WCHAR keyW[] = L"Software\\Wine\\Identity\\SMBIOS";
++    DWORD type, size = chars * sizeof(*out);
++    BOOL found = FALSE;
++    HKEY override;
++
++    out[0] = 0;
++    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, keyW, 0, KEY_READ, &override )) return FALSE;
++    if (!RegQueryValueExW( override, value, NULL, &type, (BYTE *)out, &size ) && type == REG_SZ)
++    {
++        out[chars - 1] = 0;
++        found = TRUE;
++    }
++    else out[0] = 0;
++    RegCloseKey( override );
++    return found;
++}
++
 +/* The host's SMBIOS table names this exact machine -- board vendor and product, system SKU, BIOS
 + * version and release date all land in HKLM\HARDWARE\DESCRIPTION\System\BIOS, which is volatile and
 + * rebuilt at every boot, so a client that hashes those strings sees the same hardware no matter how
@@ -355,19 +664,9 @@ index 65b402e..403c88d 100644
 -    str = get_smbios_string( id, buf, offset, buflen );
 -    set_reg_value( key, value, str ? str : L"" );
 -    free( str );
-+    static const WCHAR keyW[] = L"Software\\Wine\\Identity\\SMBIOS";
 +    WCHAR configured[MAX_PATH], *str;
-+    DWORD type, size = sizeof(configured);
-+    HKEY override;
 +
-+    configured[0] = 0;
-+    if (!RegOpenKeyExW( HKEY_LOCAL_MACHINE, keyW, 0, KEY_READ, &override ))
-+    {
-+        if (RegQueryValueExW( override, value, NULL, &type, (BYTE *)configured, &size ) || type != REG_SZ)
-+            configured[0] = 0;
-+        else configured[ARRAY_SIZE(configured) - 1] = 0;
-+        RegCloseKey( override );
-+    }
++    get_configured_smbios_value( value, configured, ARRAY_SIZE(configured) );
 +    if (!configured[0])
 +    {
 +        str = get_smbios_string( id, buf, offset, buflen );
@@ -378,7 +677,81 @@ index 65b402e..403c88d 100644
  }
  
  static void create_bios_baseboard_values( HKEY bios_key, const char *buf, UINT len )
-@@ -849,16 +870,42 @@ static void create_dynamic_registry_keys(void)
+@@ -705,7 +739,72 @@ static void create_bios_processor_values( HKEY system_key, const char *buf, UINT
+             fpu_key = 0;
+         break;
+     }
+-    set_reg_value( system_key, L"SystemBiosDate", L"01/01/70" );
++    /* Windows mirrors the machine's BIOS record here; Wine hardcoded the epoch, which contradicts the
++     * SMBIOS-derived values written under \BIOS below. Read the same type-0 record instead, and add the
++     * SystemBiosVersion multi-sz Windows builds from the strings the BIOS publishes. */
++    {
++        const struct smbios_header *bios_hdr = find_smbios_entry( SMBIOS_TYPE_BIOS, 0, buf, len );
++        if (bios_hdr && bios_hdr->length >= sizeof(struct smbios_bios))
++        {
++            const struct smbios_bios *bios = (const struct smbios_bios *)bios_hdr;
++            UINT off = (const char *)bios - buf + bios->hdr.length;
++            char *date = get_smbios_string( bios->date, buf, off, len );
++            char *version = get_smbios_string( bios->version, buf, off, len );
++            char *vendor = get_smbios_string( bios->vendor, buf, off, len );
++            char ansi[MAX_PATH + 32];
++            WCHAR wide[MAX_PATH];
++            WCHAR multisz[4 * (MAX_PATH + 32)];
++            WCHAR *p = multisz;
++
++            if (date && date[0])
++            {
++                MultiByteToWideChar( CP_UTF8, 0, date, -1, wide, ARRAY_SIZE(wide) );
++                set_reg_value( system_key, L"SystemBiosDate", wide );
++            }
++            else set_reg_value( system_key, L"SystemBiosDate", L"01/01/70" );
++
++            multisz[0] = 0;
++            if (version && version[0])
++            {
++                UINT i, bytes = 0;
++                for (i = 0; i < 4 && version[i]; i++) bytes = (bytes << 8) | (unsigned char)version[i];
++                snprintf( ansi, sizeof(ansi), "%s - %08X", vendor ? vendor : "", bytes );
++                MultiByteToWideChar( CP_UTF8, 0, ansi, -1, p, MAX_PATH + 32 );
++                p += wcslen(p) + 1;
++                MultiByteToWideChar( CP_UTF8, 0, version, -1, p, MAX_PATH + 32 );
++                p += wcslen(p) + 1;
++                if (vendor && vendor[0])
++                {
++                    MultiByteToWideChar( CP_UTF8, 0, vendor, -1, p, MAX_PATH + 32 );
++                    p += wcslen(p) + 1;
++                }
++                *p++ = 0;
++                RegSetValueExW( system_key, L"SystemBiosVersion", 0, REG_MULTI_SZ,
++                                (const BYTE *)multisz, (BYTE *)p - (const BYTE *)multisz );
++            }
++            free( date );
++            free( version );
++            free( vendor );
++        }
++        else set_reg_value( system_key, L"SystemBiosDate", L"01/01/70" );
++        /* A prefix that names its own machine overrides both values. On a box where /sys/firmware/dmi is
++         * readable only by root the table Wine sees is its own built-in one, and the epoch date it yields
++         * contradicts the 2021 BIOS record written under \BIOS a few lines below. */
++        {
++            WCHAR configured[MAX_PATH];
++            if (get_configured_smbios_value( L"SystemBiosDate", configured, ARRAY_SIZE(configured) ))
++                set_reg_value( system_key, L"SystemBiosDate", configured );
++            if (get_configured_smbios_value( L"SystemBiosVersion", configured, ARRAY_SIZE(configured) ))
++            {
++                WCHAR multi[2 * MAX_PATH], *q = multi;
++                lstrcpyW( q, configured );
++                q += wcslen( q ) + 1;
++                *q++ = 0;
++                RegSetValueExW( system_key, L"SystemBiosVersion", 0, REG_MULTI_SZ,
++                                (const BYTE *)multi, (BYTE *)q - (const BYTE *)multi );
++            }
++        }
++    }
+ 
+     if (RegCreateKeyExW( system_key, L"CentralProcessor", 0, NULL, REG_OPTION_VOLATILE,
+                          KEY_ALL_ACCESS, NULL, &cpu_key, NULL ))
+@@ -849,16 +948,42 @@ static void create_dynamic_registry_keys(void)
  /* create the ComputerName registry keys */
  static void create_computer_name_keys(void)
  {
@@ -427,7 +800,7 @@ index 65b402e..403c88d 100644
      dot = strchr( name, '.' );
      if (dot) *dot++ = 0;
      else dot = name + strlen(name);
-@@ -871,11 +918,14 @@ static void create_computer_name_keys(void)
+@@ -871,11 +996,14 @@ static void create_computer_name_keys(void)
  
      if (!RegOpenKeyW( key, L"ComputerName", &subkey ))
      {
@@ -444,7 +817,7 @@ index 65b402e..403c88d 100644
                                        KEY_ALL_ACCESS, NULL, &subkey, NULL ))
          {
              RegSetValueExW( subkey, L"ComputerName", 0, type, (const BYTE *)buffer, size );
-@@ -885,6 +935,7 @@ static void create_computer_name_keys(void)
+@@ -885,6 +1013,7 @@ static void create_computer_name_keys(void)
      RegCloseKey( key );
  }
  
@@ -452,3 +825,147 @@ index 65b402e..403c88d 100644
  static void create_volatile_environment_registry_key(void)
  {
      WCHAR path[MAX_PATH];
+diff --git a/programs/winecfg/about.c b/programs/winecfg/about.c
+index 0b860bb..24eb7aa 100644
+--- a/programs/winecfg/about.c
++++ b/programs/winecfg/about.c
+@@ -38,7 +38,7 @@ static HFONT titleFont = NULL;
+ INT_PTR CALLBACK
+ AboutDlgProc (HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+ {
+-    const char * (CDECL *wine_get_version)(void);
++    const char * (CDECL *nt_get_version)(void);
+     HWND hWnd;
+     HDC hDC;
+     RECT rcClient, rcRect;
+@@ -110,8 +110,8 @@ AboutDlgProc (HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+                                  0, 0, 0, 0, FALSE, 0, 0, 0, 0, 0, 0, 0, L"Tahoma" );
+         SendDlgItemMessageW(hDlg, IDC_ABT_TITLE_TEXT, WM_SETFONT, (WPARAM)titleFont, TRUE);
+ 
+-        wine_get_version = (void *)GetProcAddress( GetModuleHandleW(L"ntdll.dll"), "wine_get_version" );
+-        if (wine_get_version) SetDlgItemTextA(hDlg, IDC_ABT_PANEL_TEXT, wine_get_version());
++        nt_get_version = (void *)GetProcAddress( GetModuleHandleW(L"ntdll.dll"), "nt_get_version" );
++        if (nt_get_version) SetDlgItemTextA(hDlg, IDC_ABT_PANEL_TEXT, nt_get_version());
+ 
+         ReleaseDC(hDlg, hDC);
+ 
+diff --git a/programs/winedbg/info.c b/programs/winedbg/info.c
+index feeaf42..f0bd9bf 100644
+--- a/programs/winedbg/info.c
++++ b/programs/winedbg/info.c
+@@ -1232,8 +1232,8 @@ void info_win32_system(void)
+     USHORT current, native;
+     int i, count;
+ 
+-    const char *(CDECL *wine_get_build_id)(void);
+-    void (CDECL *wine_get_host_version)( const char **sysname, const char **release );
++    const char *(CDECL *nt_get_build_id)(void);
++    void (CDECL *nt_get_host_version)( const char **sysname, const char **release );
+ 
+     static USHORT guest_machines[] =
+     {
+@@ -1247,13 +1247,13 @@ void info_win32_system(void)
+         return;
+     }
+ 
+-    wine_get_build_id = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_build_id");
+-    wine_get_host_version = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_host_version");
++    nt_get_build_id = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "nt_get_build_id");
++    nt_get_host_version = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "nt_get_host_version");
+ 
+     RtlWow64GetProcessMachines( GetCurrentProcess(), &current, &native );
+ 
+     dbg_printf( "System information:\n" );
+-    if (wine_get_build_id) dbg_printf( "    Wine build: %s\n", wine_get_build_id() );
++    if (nt_get_build_id) dbg_printf( "    Wine build: %s\n", nt_get_build_id() );
+     dbg_printf( "    Platform: %s", get_machine_str(native));
+     for (count = i = 0; i < ARRAY_SIZE(guest_machines); i++)
+     {
+@@ -1266,10 +1266,10 @@ void info_win32_system(void)
+     dbg_printf("%s\n", count ? ")" : "");
+ 
+     dbg_printf( "    Version: Windows %s\n", get_windows_version() );
+-    if (wine_get_host_version)
++    if (nt_get_host_version)
+     {
+         const char *sysname, *release;
+-        wine_get_host_version( &sysname, &release );
++        nt_get_host_version( &sysname, &release );
+         dbg_printf( "    Host system: %s\n", sysname );
+         dbg_printf( "    Host version: %s\n", release );
+     }
+diff --git a/programs/winetest/main.c b/programs/winetest/main.c
+index 859ab87..8b282cd 100644
+--- a/programs/winetest/main.c
++++ b/programs/winetest/main.c
+@@ -467,9 +467,9 @@ static void print_version (void)
+     RTL_OSVERSIONINFOEXW rtlver;
+     BOOL ext;
+     int is_win2k3_r2, is_admin, is_elevated;
+-    const char *(CDECL *wine_get_build_id)(void);
++    const char *(CDECL *nt_get_build_id)(void);
+     HMODULE hntdll = GetModuleHandleA("ntdll.dll");
+-    void (CDECL *wine_get_host_version)( const char **sysname, const char **release );
++    void (CDECL *nt_get_host_version)( const char **sysname, const char **release );
+     BOOL (WINAPI *pGetProductInfo)(DWORD, DWORD, DWORD, DWORD, DWORD *);
+     NTSTATUS (WINAPI *pRtlGetVersion)(RTL_OSVERSIONINFOEXW *);
+     DWORD revision, size = sizeof(revision);
+@@ -533,13 +533,13 @@ static void print_version (void)
+         RegCloseKey( hkey );
+     }
+ 
+-    wine_get_build_id = (void *)GetProcAddress(hntdll, "wine_get_build_id");
+-    wine_get_host_version = (void *)GetProcAddress(hntdll, "wine_get_host_version");
+-    if (wine_get_build_id) xprintf( "    WineBuild=%s\n", wine_get_build_id() );
+-    if (wine_get_host_version)
++    nt_get_build_id = (void *)GetProcAddress(hntdll, "nt_get_build_id");
++    nt_get_host_version = (void *)GetProcAddress(hntdll, "nt_get_host_version");
++    if (nt_get_build_id) xprintf( "    WineBuild=%s\n", nt_get_build_id() );
++    if (nt_get_host_version)
+     {
+         const char *sysname, *release;
+-        wine_get_host_version( &sysname, &release );
++        nt_get_host_version( &sysname, &release );
+         xprintf( "    Host system=%s\n    Host version=%s\n", sysname, release );
+     }
+     is_win2k3_r2 = GetSystemMetrics(SM_SERVERR2);
+diff --git a/programs/winver/winver.c b/programs/winver/winver.c
+index ee31204..4554471 100644
+--- a/programs/winver/winver.c
++++ b/programs/winver/winver.c
+@@ -25,11 +25,11 @@
+ int PASCAL WinMain (HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
+ {
+     char name[128] = "Wine ";
+-    const char * (CDECL *wine_get_version)(void);
++    const char * (CDECL *nt_get_version)(void);
+ 
+     InitCommonControls();
+ 
+-    wine_get_version = (void *)GetProcAddress( GetModuleHandleA("ntdll.dll"), "wine_get_version" );
+-    if (wine_get_version) strcat( name, wine_get_version() );
++    nt_get_version = (void *)GetProcAddress( GetModuleHandleA("ntdll.dll"), "nt_get_version" );
++    if (nt_get_version) strcat( name, nt_get_version() );
+     return !ShellAboutA( NULL, name, NULL, 0 );
+ }
+diff --git a/programs/wscript/main.c b/programs/wscript/main.c
+index c801e0b..549d4c8 100644
+--- a/programs/wscript/main.c
++++ b/programs/wscript/main.c
+@@ -257,12 +257,12 @@ void schedule_timeout(LONG seconds)
+ 
+ static void print_banner(void)
+ {
+-    const char * (CDECL *wine_get_version)(void);
++    const char * (CDECL *nt_get_version)(void);
+     WCHAR header[64];
+ 
+-    wine_get_version = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version");
+-    if(wine_get_version)
+-        swprintf(header, ARRAY_SIZE(header), L"Wine %S Script Host", wine_get_version());
++    nt_get_version = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "nt_get_version");
++    if(nt_get_version)
++        swprintf(header, ARRAY_SIZE(header), L"Wine %S Script Host", nt_get_version());
+     else
+         swprintf(header, ARRAY_SIZE(header), L"Wine Script Host");
+     print_string(header);

@@ -1,0 +1,340 @@
+# wine-12 × NGS — per-variable test checklist (written 2026-12-06, to run 2026-12-07)
+
+## Summary
+
+One wine-12 run survived **4h49m28s in world with no revocation** (2026-12-06 20:02:26 → 2026-12-07 00:51:54,
+pid 1780115, census `logs/ngs-watch-20261206-201715.csv` + `logs/ngs-watch-20261206-234009.csv`). It ended when
+the **client** closed its own connections, not when the server cut them (see the ordering test in step 6).
+Every previous wine-12/wine-11 session was cut in the 5–25 min band (measured cut 21m16s, both game `:8002` and chat `:11021`
+endpoints disappearing in the same 2 s socket sample, no local crash). Between the 08:06 cut run and this one,
+**seven things changed**, so the survival is unattributed. This file turns those seven into one-variable-per-
+session tests. Judge each session against the reference numbers: cut at **21m16s**, band **5–25 min**,
+all-time best before that run **95m30s** (wine-10, unhardened), baseline now **4h49m28s**. A session cut under
+~25 min by revocation means the variable you flipped matters; a session that survives ≥60 min means no effect
+was detected for that variable — both are results, record both.
+
+Only `wine-12.0rc1-h1` (and the `h2` build described at the end) is in scope. No wine-10 or wine-11 sessions.
+
+## How the `Breaks NGS:` field works
+
+Leave each field empty until that variable has been tested as **the only difference** from the surviving
+baseline; then write one line per session in this exact shape:
+
+```
+Breaks NGS: yes | no | unclear — uptime to cut HhMMm, cut HH:MM:SS, both endpoints (or which one) gone in the
+same 2 s sample [yes/no], user closed it [yes/no], census logs/ngs-watch-<stamp>.csv, dump logs/bc-<runid>-*/
+```
+
+Rules: write a line even when nothing breaks (`no — 1h12m survived, user closed, …`) — a negative result is
+the data we are missing. `unclear` only with a reason (network drop, launcher crash, user alt-f4, census gap).
+Keep measurements only in that field: no theories, no verdicts — a verdict needs ≥2 sessions with the same flip,
+and goes in the item's own `Verdict:` line, then in `STATUS.md`. If a session gets cut, copy the BlackCipher
+logs out **first** (they are written live, see protocol step 4) before reading anything else. Do not edit
+`core/start_mabi.sh` while a census is running: a running census is a bash process reading that file.
+
+## Protocol, every session, in this order
+
+1. Preflight, nothing live: `core/install_mabi_debian.sh --check` then `MABI_NO_PIN=1 core/start_mabi.sh status`
+   — expect `nothing is missing`, `hostpaths=0`, `d3dx9_43 : … pinned native`, and the runner you intend to test.
+   Then confirm the GPU stack is the one the last session ran with, or a variable changed silently:
+   `grep -m1 'DXVK: v' logs/session.log` (what the last client loaded) against `status`'s `dxvk : … (vX)` line
+   (what is linked now). Measured 2026-12-07 01:25: both are `v3.2-11-ga541938e36e0587-GE-Proton(dirty)`, so
+   R00-baseline ran on that build — no drift. Note the deliberate split in the saved config: `RUNNER` is
+   `wine-12.0rc1-h1` while `GPUBUILD` is `GE-Proton11-16-x86_64`, which is why `status` prints "gpu dlls from
+   GE-Proton11-16 … wine runs wine-12.0rc1-h1". Write the DXVK version into each run-log row.
+2. Set the one variable for this run (sections below). Note the exact command you used in the run log.
+3. `./core/start_mabi.sh play`, write down the client start time (`pgrep -af 'client.exe code'` gives the
+   cmdline; `/proc/<pid>` mtime gives the start).
+4. Census immediately: `MABI_NO_PIN=1 nohup setsid core/start_mabi.sh watch 15 7200 >/dev/null 2>&1 </dev/null &`
+   (`MABI_NO_PIN=1` always — an unpinned subcommand relinks 651+668 dlls under a live client).
+5. Mid-session, while still alive: `P=$(pgrep -f 'client.exe code' | head -1)`, then record
+   `grep -c wined3d /proc/$P/maps`, `grep -c VkLayer_MESA /proc/$P/maps`, `grep -cE 'BlackCall|BlackXchg' /proc/$P/maps`,
+   and copy the anti-cheat logs: `BC="pfx/drive_c/Nexon/Library/mabinogi/appdata/BlackCipher"; D="logs/bc-<runid>-alive";
+   mkdir -p "$D"; cp -p "$BC"/*.log "$D"/` — also `stat -c '%y %s %n' "$BC"/*.log` (BlackCipher64.log is live-written;
+   its write times are our only clue about whether a scan ran). For the frame-spike question also sample the DXVK
+   shader caches: `stat -c '%10s %y %n' pfx/drive_c/users/*/AppData/Local/dxvk/*.dxvk.bin`. They did **not** change
+   across the 4h49m run (78 157 B and 22 931 B, last written 12-06 01:00 / 01:18), which is why live pipeline
+   compilation stays a candidate for the spikes — watch whether they grow while playing.
+6. At the end (kick or clean): `cp -p "$BC"/*.log "logs/bc-<runid>-kick/"`, note uptime and what the census shows
+   (`awk -F, '$6==0' <csv>` = first row where `game` goes 0). Then decide *how* it ended from the 2 s socket file,
+   by **ordering**, not by TCP states (`FIN_WAIT`/`CLOSE_WAIT` last 1-2 s and a 2 s sampler steps over them):
+   `awk '$1>=<cut-6> && $1<=<cut+20> && /client\.exe/' logs/ngs-watch-<stamp>-sockets.txt`.
+   Revocation = every `client.exe`-owned socket gone in one sample and the client then living **socket-less**
+   (08:29:01 run: 0 owned lines for the 63 s it stayed up). Client-side exit = sockets closing one by one over
+   several seconds while the client still opens new ones (00:51:54 run: chat `:11023` first, game `:8002` 2 s
+   later, two HTTPS peers re-established, then the rest closed over 8 s).
+   Second-precise world-exit marker: the client's **character-select portrait**, a 98 304-byte JPEG in
+   `pfx/drive_c/users/steamuser/AppData/Local/Temp/####.tmp` — `stat -c '%y %s' …/Temp/*.tmp`. Its mtime is the
+   second that screen rendered, and it re-appears every 30 min while the screen stays up (proof the client was
+   alive at char select). `watch` now emits `cs_age` (seconds since the newest one) in every row and
+   `ngs_snapshot` copies the newest three next to the anti-cheat dump.
+7. Block-wise comparison of the dumps — **done for the 00:52 dump, result in `STATUS.md`** ("The `.log`
+   ciphertext" section): the logs are constant-length encrypted records (40 / 48 / 112 / 156 B), deterministic,
+   entropy 7.94-7.95 bits/B, and the repeating-XOR-key idea is falsified (`c[i]^c[i+L]` printable only 25-40 %).
+   What still works is the diff: 16-byte blocks unique to the death dump = 496 `BlackCall64`, 700
+   `BlackCipher64`, 144 `NGClient64`, and `BlackXchg.log` (the NGS exchange log) never moved across three dumps
+   of a surviving run — a free tripwire for "NGS re-handshook".
+   `for f in logs/bc-<runid>-kick/*.log; do split -b 16 "$f" "$f.b"; done`,
+   repeated blocks: `md5sum logs/bc-<runid>-kick/*.log.b* | awk '{print $1}' | sort | uniq -cd | sort -rn | head`,
+   blocks only in the kick dump: `comm -23 <(md5sum …-kick/*.log.b* | awk '{print $1}' | sort -u) <(md5sum …-alive/*.log.b* | awk '{print $1}' | sort -u) | wc -l`
+   (split the `-alive` set the same way first).
+
+Run ids: `R<nn>-<variable>` e.g. `R01-volserial`, and use them in the census note and the dump folders.
+
+## 1. Volume serial — `GetVolumeInformationW`
+
+**What it is.** Wine reports the same 4-byte serial for every `C:\` on every install on the planet:
+`0x43000000` — the ASCII `C` + NUL. Our mountmgr hunk reads a 4-byte serial from `pfx/drive_c/.windows-serial`
+and uses it as the volume signature, so `MountedDevices` and `vol c:` carry a real-looking value (`3ADF3380`).
+
+**Why it matters.** `nmconew64.dll` names `GetVolumeInformationW` and `bdcap64.dll` names
+`GetVolumeInformationA`. Before this run, the answer NGS could read was the Wine constant — that is a
+classification tell, not just a fingerprint, which is why this is the top candidate for why 08:06 died at
+21m16s and this run did not.
+
+**Flip off (back to Wine's constant):** with nothing live, `mv pfx/drive_c/.windows-serial ~/volserial-keep`,
+`core/start_mabi.sh stop`, `MABI_NO_PIN=1 core/start_mabi.sh wine wineserver -k`.
+**Flip on:** `mv ~/volserial-keep pfx/drive_c/.windows-serial`.
+**Prove the answer changed:** `cat pfx/drive_c/.windows-serial` (expect `3ADF3380`) and
+`MABI_NO_PIN=1 core/start_mabi.sh wine vol c:` → `3adf-3380`, or `4300-0000` when flipped off.
+
+Breaks NGS:
+-
+-
+
+Verdict:
+
+## 2. ntdll self-identifying exports and the version blob
+
+**What it is.** `wine-12.0rc1-h1` renamed the ntdll exports `wine_get_version` / `wine_get_build_id` /
+`wine_get_host_version` to `nt_get_*`, and `NtQuerySystemInformation(SystemWineVersionInformation)` now returns
+`10.0.19045` / `19045.1.amd64fre.vb_release.191209-1206` / `Windows NT` instead of the Wine release plus this
+host's kernel release `7.2.6-76070206-generic`.
+
+**Why it matters.** `GetProcAddress("wine_get_version")` is the cheapest "is this Wine" probe that exists, and
+the version class is a Wine-only information class whose payload named our Linux kernel. The 08:06 run used the
+un-renamed `wine-12.0rc1` build, so both tells were live then and are gone now.
+
+**Flip off:** `core/start_mabi.sh runner wine-12.0rc1` (relinks the prefix — nothing live, and it costs a
+re-pin back afterwards). **Flip on:** `core/start_mabi.sh runner wine-12.0rc1-h1`.
+**Prove it:** `strings -a "$(readlink -f pfx/drive_c/windows/system32/ntdll.dll)" | grep -c wine_get_version`
+→ 0 on h1, non-zero on `wine-12.0rc1`.
+
+Breaks NGS:
+-
+-
+
+Verdict:
+
+## 3. Mesa's implicit Vulkan layer in the game process
+
+**What it is.** `VK_LOADER_LAYERS_DISABLE='~implicit~'` in `wine_env()` keeps
+`libVkLayer_MESA_device_select.so` (and `anti_lag`) from mapping into an NVIDIA-only game process.
+
+**Why it matters.** It puts a Linux-named library inside the address space that `nmconew64`/`nmcogame64`
+walk with `VirtualQuery`, and on this hybrid box it is also an iGPU-selection hazard. Landed between the 08:06
+cut run and this one.
+
+**Flip off:** with all censuses stopped, comment out the `VK_LOADER_LAYERS_DISABLE='~implicit~'` line inside
+`wine_env()` in `core/start_mabi.sh`, then `bash -n core/start_mabi.sh`. **Flip on:** uncomment it.
+**Prove it (live, read-only):** `P=$(pgrep -f 'client.exe code' | head -1); grep -c VkLayer_MESA /proc/$P/maps`
+→ 0 with the guard, ≥1 without.
+
+Breaks NGS:
+-
+-
+
+Verdict:
+
+## 4. The identity set — hostname, MACs, disk serial, volume serial
+
+**What it is.** `identity` draws a per-prefix machine (`DESKTOP-RMVTA4H`, MACs, disk model/serial, volume
+serial, GIGABYTE AERO 15 X9 / `FB11C` / 07/15/2019) into `identity.env` and the patched wineboot / iphlpapi /
+mountmgr answer from it.
+
+**Why it matters.** These are the values an anti-cheat hashes to link sessions and accounts. They change
+*attribution* far more than classification — except the volume serial inside this set, which is item 1 and
+should be tested separately so the two do not blur.
+
+**Flip off (real revert, not just skipping):** with nothing live, delete `identity.env` and `pfx/.mabi-identity`,
+then `MABI_NO_PIN=1 core/start_mabi.sh wine reg delete 'HKLM\Software\Wine\Identity' /f` and
+`MABI_NO_PIN=1 core/start_mabi.sh wine wineboot -u`. Note that `MABI_NO_IDENTITY=1` alone only *skips writing* —
+values already in the hives keep being served, so it is not a clean off-switch.
+**Flip on:** `core/start_mabi.sh identity` (or `identity reset` for a fresh machine).
+**Prove it:** `grep -o 'POP-OS\|DESKTOP-[A-Z0-9]*' pfx/system.reg | sort -u` and
+`MABI_NO_PIN=1 core/start_mabi.sh wine ipconfig /all | grep -iE 'physical|enp61s0'` — compare with
+`ip link` on the host.
+
+Breaks NGS:
+-
+-
+
+Verdict:
+
+## 5. The registry scrub (this host's filesystem in the hives)
+
+**What it is.** `scrub` rewrites 2041 values whose data was `Z:\usr\share\fonts\…` or a host MSI cache path
+onto `C:\windows\Fonts` / `C:\Windows\Installer`; dwrite reads that font table, so any process drawing text was
+handed this box's directory tree.
+
+**Why it matters.** It is a cheap, persistent host tell, but no NGS module we can read names the font table —
+so it is insurance, not a prime suspect. Recommend **not** A/B-ing it (undoing it means re-poisoning the
+prefix); measure it instead.
+
+**Measure:** `MABI_NO_PIN=1 core/start_mabi.sh probe | grep hostpaths` (expect `hostpaths=0`) and
+`grep -c '"Z:\\\\' pfx/system.reg pfx/user.reg`.
+
+Breaks NGS:
+- not A/B-ing: insurance kept on (state the reason if this changes)
+
+Verdict:
+
+## 6. Build hardening (strip + `-ffile-prefix-map`)
+
+**What it is.** The `-h1` build used `-O2 -g0 -fno-ident -ffile-prefix-map -Wl,--build-id=none`. Measured
+2026-12-06: it **did not** take effect on the shipped Windows images — `x86_64-windows/ntdll.dll` carries 402
+absolute build paths and 8 `.debug_*` sections; `strip` takes it to 745 486 B and 19 paths (the survivors are
+Wine's `__FILE__`-derived shm names like `dlls/ntdll/heap.c: heap.cs`, in mapped `.rdata`).
+
+**Why it matters.** A memory scan over any loaded builtin reads `/home/<user>/Games/build/wine-12.0rc1/...`
+and `wine-12.0rc1`. Because both the 08:06 cut run and this run had these strings, this cannot explain the
+difference — it is a fix to land, not a variable to A/B. Test it as part of the `h2` build (below) with the
+other build-level changes.
+
+**Land it:** build recipe changes only, no session A/B: strip the shipped `*-windows` images, pass the prefix
+map to the Windows-side compile, then rebuild the identity patch file.
+**Prove it:** `strings -a "$(readlink -f pfx/drive_c/windows/system32/ntdll.dll)" | grep -c /home/<user>`
+→ 402 today, expect 19 after strip, 0 if the prefix map reaches that compile.
+
+Breaks NGS:
+-
+-
+
+Verdict:
+
+## 7. The `d3dx9_43 = native` pin (control)
+
+**What it is.** `GAME_OWNED` + `dll_overrides` put the client's own `appdata/D3DX9_43.dll` in `system32` pinned
+native, which is what stops Wine's builtin dragging `wined3d` + `opengl32` into the client.
+
+**Why it matters.** It was **identical** in the 08:06 cut run and this run, so it cannot be the discriminator.
+Keep it as a control row: flipping it is expected to break the *rendering* (flat grey world, frozen
+"Logging in…"), not NGS — and a visibly broken render is itself evidence a human reviewer can see, since
+`bdcap64.dll` (screen capture) is mapped and two fresh 443 channels opened after the last cut.
+
+**Flip (only if bored, expect rendering to die):** move `pfx/drive_c/windows/system32/d3dx9_43.dll` aside and
+run; restore it immediately after.
+**Prove it:** `P=$(pgrep -f 'client.exe code' | head -1); grep -c wined3d /proc/$P/maps` → 0 pinned, ≥1 flipped.
+
+Breaks NGS:
+-
+-
+
+Verdict:
+
+## 8. The SMBIOS firmware table — `h1` → `h2` (runner built and measured 2026-12-07 00:05)
+
+**What it is.** Wine does not read a firmware blob: `create_smbios_data()` in `dlls/ntdll/unix/system.c` builds
+the `GetSystemFirmwareTable("RSMB")` table out of `/sys/class/dmi/id/*`, and derives the type-1 UUID and the
+board serial from `/var/lib/dbus/machine-id`. `wine-12.0rc1-h2` is a `cp -al` copy of `h1` with **only**
+`files/lib/wine/x86_64-unix/ntdll.so` replaced (`6acbfd02…` → `b7a8e6ba…`); the shipped
+`x86_64-windows/ntdll.dll` stays byte-identical at 4 755 096 B. One variable.
+
+**Measured** with `build/probe/smbscan64.exe` against `~/Games/scratch/smbpfx`:
+
+| field | h1 (host) | h2 (drawn) |
+|---|---|---|
+| BIOS | Intel Corp. / QCCFL357.0140.2021.0812.1143 / 08/12/2021 | GIGABYTE / FB11C / 07/15/2019 |
+| type-1 UUID | `d7:79:65:…:2e (machine-id, masked)` = this install's machine-id | the drawn UUID |
+| system | Intel(R) Client Systems / LAPQC71B / K63036-304 / “System Serial Number” | GIGABYTE / AERO 15 X9 / O.E.M. / drawn serial |
+| chassis | Intel Corporation / “Chassis Serial Number” | GIGABYTE / drawn serial |
+| board | Intel Corporation / LAPQC71B / K54900-303 / `<this install machine-id, masked>` | GIGABYTE / AERO 15 X9 / 1.0 / UUID-derived |
+| processor | Socket #0 / GenuineIntel / i7-9750H | unchanged, from `/proc/cpuinfo` — it agrees with `CentralProcessor\0`, leave it |
+
+**Flip on:** with no session and no census, `core/start_mabi.sh runner wine-12.0rc1-h2`, then `play`. The first
+`play` also re-imports the identity tree because `identity.env` gained 7 values (below) — those are inert on h1,
+live on h2. **Flip off:** `core/start_mabi.sh runner wine-12.0rc1-h1`.
+
+**Prove it (scratch prefix, no NGS involved):**
+`WINEPREFIX=~/Games/scratch/smbpfx ~/Games/runners/wine-12.0rc1-h2/files/bin/wine ~/Games/mabinogi/build/probe/smbscan64.exe | grep -E 'str\[|UUID'`
+→ GIGABYTE/AERO/drawn UUID; the same with `…/wine-12.0rc1-h1/…` → Intel/LAPQC71B/`d7:79:65:…`. There is no
+outside-visible read of the live prefix's answer, so the scratch check is the proof.
+
+**Values the live prefix will answer** — hand-appended to `identity.env` at 00:09 (previous file:
+`identity.env.pre-smbios`); `identity reset` was deliberately **not** used, it would redraw the hostname, MACs,
+disk serial and volume serial this account has been seen with for 4 h: UUID
+`02d580f8-72f9-4801-bc60-dbff2dd53a01`, system+chassis serial `SY0YDBT4K2VI`, chassis `GIGABYTE` / `1.0` /
+`To be filled by O.E.M.`, board asset tag `To be filled by O.E.M.`.
+
+Breaks NGS:
+-
+-
+
+Verdict:
+
+## Run log
+
+| run | date | start | variable flipped (command) | uptime | cut / exit | endpoints gone | census csv | dump folder | notes |
+|---|---|---|---|---|---|---|---|---|---|
+| R00-baseline | 2026-12-06 | 20:02:26 | none (h1 + identity + scrub + VK guard) | **4h49m28s in world**, process gone 00:52:10 | **no revocation** — the **user logged out** (confirmed 12-07): chat `:11023` 00:51:52→54, game `:8002` 00:51:54→56, client still opening connections at 00:51:56, all closed over 8 s; portrait 00:51:54.341 | none gone by the server | `…-201715.csv`, `…-234009.csv` | `logs/bc-20261206-2002-alive/`, `-alive2/`, `-event/` | first identity-on client session; survived every band that ever cut it |
+| R01-volserial | | | | | | | | | |
+| R02-ntdll-tells | | | | | | | | | |
+| R03-vk-layer | | | | | | | | | |
+| R04-identity | | | | | | | | | |
+| R05-control-d3dx9 | | | | | | | | | |
+| R06-h2 | | | | | | | | | |
+
+## Suggested order and the build work that runs alongside it
+
+Priority: 1 → 2 → 3 on the **h1** baseline, then 8 (`h1` → `h2`) as its own session, then 4 if 1–3 survived;
+5 and 6 are not A/B-ed, 7 is control only.
+
+Item 8's build work is finished: `runners/wine-12.0rc1-h2` exists and is verified above, `identity_gen` draws
+`SMBIOS_UUID` + system/chassis serials + chassis and asset-tag strings, and `get_system_serial`,
+`get_chassis_serial`, `get_board_serial` now consult `HKLM\Software\Wine\Identity\SMBIOS` before
+`/sys/class/dmi/id/*` (upstream fallbacks kept, so an identity-less prefix behaves exactly as before). Left on
+the build side: strip the shipped `*-windows` images and get `-ffile-prefix-map` into the Windows-side compile —
+that goes into a **third** runner (`h3`), never into `h2`, so the `h1`→`h2` session stays single-variable.
+Hard rules: `MABI_NO_PIN=1` on every inspection subcommand, and never `runner …`, `identity apply/reset` or
+`wine …` against the prefix while a session or a census is live.
+
+## Performance, one variable at a time (nothing here adds an NGS surface)
+
+All of it is DXVK config plus host-side frequency policy: no injection, no affinity, no renicing of the protected
+process. `core/start_mabi.sh dxvk <key> <value>` writes one key at a time and refuses a name the linked
+`d3d9.dll` does not carry; bare `dxvk` lists the ~45 this build reads; `status` prints the effective line.
+
+Staged now (all config only): `dxvk.maxFrameRate = 60`, `dxvk.hud = fps,frametimes` (the graph is the instrument),
+and `dxgi.maxFrameLatency = 2`. The last one is **new versus R00-baseline**, so the next session is R00b, not a
+repeat; if the graph looks worse, `core/start_mabi.sh dxvk dxgi.maxFrameLatency` clears it in one command.
+
+Measured starting point (4h49m run): the frame loop owns one core at ~99.7 %, the chip runs at 2.80-2.90 GHz of a
+4.50 GHz ceiling, `min_perf_pct=17`, `max_perf_pct=100`, `no_turbo=0`, `hwp_dynamic_boost=1`, RAPL PL1 65 W /
+PL2 100 W (root-only), 8-12 DXVK compiler threads, swapchain `Image count: 3`, present mode
+`IMMEDIATE (dynamic: yes)`, 97 `ResetSwapChain` + 53 `Setting display mode` in the DXVK log, and 61
+`i915 … Atomic update failure on pipe A` in the kernel log.
+
+Try in this order, one per session, judged by the frametime graph:
+
+1. *(staged)* `dxgi.maxFrameLatency = 2` — the queue ran 3 images deep; a shallower queue removes the
+   run-ahead-then-stall pattern and cuts input lag.
+2. `core/start_mabi.sh dxvk dxgi.syncInterval 1` — FIFO pacing instead of IMMEDIATE plus a sleep limiter, so the
+   dGPU is never left idle between frames (the P8-parking hypothesis).
+3. Root, host-side, nothing inside the prefix: `echo 50 | sudo tee /sys/devices/system/cpu/intel_pstate/min_perf_pct`
+   (today 17 %, so the frame-loop core starts each frame from an idle clock) and optionally
+   `echo 100000000 | sudo tee /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uj` to lift PL1 to PL2.
+   `gigabyte-wmi` does **not** bind this board (`/sys/class/dmi/id/board_name` = `LAPQC71B`, no matching alias), so
+   there is no EC/fan-control route from Linux — frequency policy and power limit are the whole lever.
+4. Free, no config: close the desktop load (last session: `cosmic-term` 17 %, `omp` 8.5 %, `bpytop` 4.2 %,
+   `remmina` 2.1 % of a core each — the balancer was migrating the game thread across four physical cores), and
+   do not resize or fullscreen-toggle the game window mid-play: each toggle is one of those 97 device Resets.
+5. Hardware, biggest single change to the frame path: the panel is on the **iGPU** (`/sys/class/drm/card1-eDP-1`
+   connected, `card1` driver `i915`), while `card0` is the 2070 with **DP-1/DP-2/HDMI-A-1 disconnected**. Today every
+   frame goes 2070 → copy → i915 scanout through `cosmic-comp` under Xwayland, and that path is what produced the 61
+   `i915 … Atomic update failure on pipe A`. A monitor plugged into the 2070 removes the cross-device copy, the
+   compositor hop and the i915 deadline misses at once.
+6. Untested variable, still open: the session is Wayland (`cosmic-comp` + `Xwayland :1 -rootless`, 8.5 % and 0.7 %
+   CPU at idle), not X11 — a native X11 session is a different display path and has never been measured here.
+7. Before blaming the game for a toggle that did nothing, confirm DXVK took it:
+   `MABI_NO_PIN=1 core/start_mabi.sh wine build/probe/dxvkcfg64.exe` — DXVK prints `Found config env` and then
+   `Effective configuration`; a key that appears only in the first block is being ignored.

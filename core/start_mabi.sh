@@ -4,7 +4,7 @@
 #   ./start_mabi.sh                       start (Nexon launcher route, the verified path)
 #   ./start_mabi.sh stop                  shut the game/launcher down cleanly
 #   ./start_mabi.sh status                runner, prefix, install size, GPU, current toggles
-#   ./start_mabi.sh hud on|graph|full|off DXVK fps (+frametime) overlay
+#   ./start_mabi.sh dxvk KEY VALUE      set one DXVK/dxgi option (bare `dxvk` lists what this build reads)
 #   ./start_mabi.sh cap 144|0|N           DXVK frame cap (0 = uncapped, for benchmark runs)
 #   ./start_mabi.sh wine CMD...           wine command in this prefix (winecfg, regedit, cmd...)
 #   ./start_mabi.sh winetricks VERB...    winetricks verb in this prefix (vcrun2015, d3dx9, ...)
@@ -16,6 +16,7 @@
 #   ./start_mabi.sh gpucheck [SECS]  what GPU DXVK will report in this prefix, without playing
 #   ./start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi dlls
 #   ./start_mabi.sh identity [show|reset|apply]  the machine identity this prefix answers with
+#   ./start_mabi.sh scrub              rewrite registry values that name this host's filesystem
 #   MABI_DLLOVERRIDES='kerberos=;msv1_0='  extra WINEDLLOVERRIDES entries -- the anti-cheat surface A/B
 #                                          (report §12). `status` prints the whole set and `watch` counts
 #                                          the mappings, so a run proves the surface went away rather than
@@ -132,6 +133,17 @@ ARGS=(${MABI_ARGS:---no-sandbox --disable-gpu-sandbox --disable-features=Calcula
 # Chrome_InProcGpuThread) and the launcher window vanishes seconds after "Loading Nexon Launcher".
 ENVF="$GAMEDIR/mabi.env"
 LOG="$GAMEDIR/logs/session.log"   # one log per game folder: two prefixes on one box must not overwrite each other's session
+# `export MABI_GAMEDIR=... MABI_RUNNER=...` is how an A/B is driven, but an export left behind in an
+# interactive shell silently moves every later run to another prefix and another wine build: the saved
+# config keeps saying one pair while the session is another. Name what is inherited, so a run can never
+# be quiet about what it actually was.
+env_oneoff() { # env_oneoff - the MABI_* one-offs sitting in the environment, nothing if none
+    local k out=''
+    for k in MABI_GAMEDIR MABI_RUNNER MABI_GPU MABI_DLLOVERRIDES MABI_ARGS MABI_NO_PIN MABI_NO_IDENTITY MABI_NGS; do
+        [[ -n ${!k-} ]] && out+="${out:+ }$k=${!k}"
+    done
+    printf '%s' "$out"
+}
 # The game client is appdata\client.exe -- lowercase, and a different exe from the launcher's own
 # bin\nexon_client\nexon_client.exe. Measured from the launcher's breadcrumb store
 # (`Launch command:  C:\Nexon\Library\mabinogi\appdata\client.exe code:1622 verstr:248 ver:248
@@ -166,6 +178,11 @@ EXTRA_DLLS='nvapi64 nvofapi64 openvr_api_dxvk icuin68 icuuc68 icudt68'
 # must not have them pulled back to the wine build's copies just because the wine build changed.
 GPU_OWNED="$DXVK_DLLS $VKD3D_DLLS $VKD3D_LIBS $EXTRA_DLLS"
 
+# And the names the client ships for itself, which must be answered by the client's own file and never by
+# Wine's builtin. Same reason as the GPU set, opposite direction: leaving them to `link_runner_dlls` puts a
+# builtin link back where a real Windows image belongs. Why this one matters: `game_dll_src` below.
+GAME_OWNED='d3dx9_43'
+
 # A prefix picks which Wine implementation a builtin DLL *is* by the links its creator left in
 # drive_c/windows/system32 (x86_64) and syswow64 (i386): every one of the ~600 links points inside that
 # runner's files/lib/wine/<arch>-windows, and changing the runner afterwards leaves them behind. Measured
@@ -194,10 +211,10 @@ link_runner_dlls() { # link_runner_dlls - repoint builtin dll links that belong 
                 # Proton's DXVK/vkd3d images carry the builtin marker too (measured: GE-Proton11-16's
                 # dxgi.dll contains `Wine builtin DLL`), so the marker cannot tell a GPU pin from a
                 # leftover of the old runner. Those names are GPUBUILD's to place, not RUNNER's.
-                case " $GPU_OWNED " in *" ${name%.dll} "*) continue ;; esac
+                case " $GPU_OWNED $GAME_OWNED " in *" ${name%.dll} "*) continue ;; esac
                 grep -qF 'Wine builtin DLL' "$target" 2>/dev/null || continue
             elif [[ -f $dst ]]; then
-                case " $GPU_OWNED " in *" ${name%.dll} "*) continue ;; esac
+                case " $GPU_OWNED $GAME_OWNED " in *" ${name%.dll} "*) continue ;; esac
                 grep -qF 'Wine builtin DLL' "$dst" 2>/dev/null || continue
             else
                 continue
@@ -242,7 +259,7 @@ identity_patched() { # identity_patched -> 0 when $RUNNER's iphlpapi reads the I
          "$RUNNER/files/lib/wine/x86_64-windows/iphlpapi.dll" 2>/dev/null; }
 
 identity_gen() { # identity_gen - draw a fresh $IDENTF: real hardware models, unique numbers of this box
-    local src dev='' model='' bus=sata ifi cur drv desc friendly mac
+    local src dev='' model='' bus=sata ifi cur drv desc friendly mac uu sys_ser
     src=$(findmnt -no SOURCE --target "$GAMEDIR" 2>/dev/null | head -1)
     case $src in
         /dev/nvme*)   dev=${src#/dev/}; dev=${dev%p*}; bus=nvme ;;
@@ -262,6 +279,49 @@ identity_gen() { # identity_gen - draw a fresh $IDENTF: real hardware models, un
         # the world; draw one like a real formatted volume instead.
         while :; do vol=$(rand_str 8 '0-9A-F'); [[ $vol != 00000000 && $vol != 43000000 ]] && break; done
         printf 'VOLUME_SERIAL=%s\n' "$vol"
+        # Wine answers SMBIOS from a table it builds into itself -- SystemManufacturer "Intel(R) Client
+        # Systems", product and board LAPQC71B, BIOS QCCFL357.0140.2021.0812.1143. That blob is byte-identical
+        # on every Wine install on the planet, so it is a marker rather than a machine. The patched wineboot
+        # lets a prefix answer with its own board (HKLM\Software\Wine\Identity\SMBIOS, read at every boot;
+        # inert on an unpatched runner). The strings have to agree with the CPU this prefix already reports:
+        # CentralProcessor\0 says "Intel64 Family 6 Model 158 Stepping 10" and "Intel(R) Core(TM) i7-9750H",
+        # a Coffee Lake-H mobile chip, so the machine drawn here is a 2019 Coffee Lake-H laptop spelled the
+        # way that vendor's BIOS spells it. (`gpu hide` breaks the agreement deliberately -- an AMD desktop
+        # card in a laptop -- because it is the A/B switch for the GPU-fingerprint hypothesis, not the
+        # configuration this machine is drawn for.) Model names are not randomised on purpose: a model is
+        # shared by every unit that shipped with it, and an invented combination is a tell by itself. Only the
+        # hostname, disk serial, volume serial and MACs above differ between prefixes.
+        printf 'SMBIOS_SystemManufacturer=GIGABYTE\n'
+        printf 'SMBIOS_SystemProductName=AERO 15 X9\n'
+        printf 'SMBIOS_SystemVersion=To be filled by O.E.M.\n'
+        printf 'SMBIOS_SystemSKU=To be filled by O.E.M.\n'
+        printf 'SMBIOS_SystemFamily=To be filled by O.E.M.\n'
+        printf 'SMBIOS_BaseBoardManufacturer=GIGABYTE\n'
+        printf 'SMBIOS_BaseBoardProduct=AERO 15 X9\n'
+        printf 'SMBIOS_BaseBoardVersion=1.0\n'
+        printf 'SMBIOS_BIOSVendor=GIGABYTE\n'
+        printf 'SMBIOS_BIOSVersion=FB11C\n'
+        printf 'SMBIOS_BIOSReleaseDate=07/15/2019\n'
+        # HARDWARE\DESCRIPTION\System's own BIOS date/version come from the same type-0 record, so they are
+        # drawn here too: the patched wineboot takes them from this key as well, which is what keeps the
+        # epoch date from sitting next to a 2019 board.
+        printf 'SMBIOS_SystemBiosDate=07/15/2019\n'
+        printf 'SMBIOS_SystemBiosVersion=GIGABYTE - 20190715\n'
+        # The per-unit half of this table: Wine builds the type-1 UUID out of /var/lib/dbus/machine-id and
+        # leaves the serials as the vendor placeholders ("System Serial Number"), so a client reading
+        # GetSystemFirmwareTable("RSMB") gets this install's machine-id inside a table that claims a 2019
+        # AERO 15 X9. wine-12.0rc1-h2's ntdll reads these names from the same key; the board serial stays
+        # UUID-derived, the way upstream builds it. One serial for system and chassis, the way laptops ship.
+        uu=$(rand_str 32 '0-9a-f')
+        uu="${uu:0:8}-${uu:8:4}-4${uu:13:3}-$(rand_str 1 '89ab')${uu:17:3}-${uu:20:12}"
+        sys_ser=$(rand_str 12 '0-9A-Z')
+        printf 'SMBIOS_UUID=%s\n' "$uu"
+        printf 'SMBIOS_SystemSerial=%s\n' "$sys_ser"
+        printf 'SMBIOS_ChassisSerial=%s\n' "$sys_ser"
+        printf 'SMBIOS_ChassisManufacturer=GIGABYTE\n'
+        printf 'SMBIOS_ChassisVersion=1.0\n'
+        printf 'SMBIOS_ChassisAssetTag=To be filled by O.E.M.\n'
+        printf 'SMBIOS_BaseBoardAssetTag=To be filled by O.E.M.\n'
         for ifi in /sys/class/net/*; do
             ifi=${ifi##*/}
             cur=$(cat "/sys/class/net/$ifi/address" 2>/dev/null) || continue
@@ -293,6 +353,12 @@ identity_gen() { # identity_gen - draw a fresh $IDENTF: real hardware models, un
 
 identity_write() { # identity_write - one reg import + one wineboot, then record what was written
     local reg="$GAMEDIR/logs/identity.reg" sum ifi v smbios=0 vol
+    # `identity.env`'s own header promises "delete it and the next play draws a new one", and `identity
+    # apply|reset` honour that -- `play` called this with no file at all: md5sum failed on the missing path,
+    # sum came out empty, and the "already applied" test below then matched two empty strings, so the identity
+    # was never written and nothing said so. Draw the file here, where every caller gets it.
+    [[ -f $IDENTF ]] || { identity_gen && echo "identity    : drew a fresh identity into $IDENTF"; }
+    [[ -f $IDENTF ]] || { echo "identity    : cannot write $IDENTF -- leaving this prefix's identity alone" >&2; return 1; }
     sum=$(md5sum "$IDENTF" | cut -c1-32)
     # mountmgr.sys reads the volume serial of a filesystem with no superblock to take it from -- which is what
     # a dos-device mount of a plain directory is -- out of a `.windows-serial` file at the root of the mount
@@ -302,7 +368,7 @@ identity_write() { # identity_write - one reg import + one wineboot, then record
     # keeps the old answer until it exits.
     vol=$(ident_get VOLUME_SERIAL)
     [[ -n $vol ]] && printf '%s\n' "$vol" >"$PREFIX/drive_c/.windows-serial"
-    [[ $(cat "$PREFIX/.mabi-identity" 2>/dev/null) == "$sum" ]] && return 0
+    [[ -n $sum && $(cat "$PREFIX/.mabi-identity" 2>/dev/null) == "$sum" ]] && return 0
     {
         printf 'Windows Registry Editor Version 5.00\n\n'
         printf '[HKEY_LOCAL_MACHINE\\Software\\Wine\\Identity]\n'
@@ -596,6 +662,121 @@ link_runtime() {
     done
 }
 
+# `d3dx9_43` is a Wine builtin, and which image answers for it depends on the wine build -- measured
+# 2026-12-06 on one prefix: dwproton's wine-10 resolves the client's import to `appdata\D3DX9_43.dll` (the
+# game's own Microsoft build, mapped as …/Nexon/Library/mabinogi/appdata/D3DX9_43.dll), wine-12.0rc1 resolves
+# it to the builtin, and the builtin brings Wine's second D3D stack into the same process as DXVK's `d3d9`:
+# `wined3d`, `opengl32`, `d3dxof`, `d3dcompiler_43`. Every texture, font atlas and sprite the client builds
+# through D3DX9 then lives in a device DXVK never presents -- flat grey ground, black band for the sky,
+# `Message` dialogs with a title and no body text, frozen on `Logging in…` -- while the geometry and the
+# presented image are DXVK's. Pinning the name to the client's own copy (2 401 112 B, PE32+, no builtin
+# marker) gives the wine-10 module list back and the world renders. That list is also what the anti-cheat
+# sees, but the pin changes nothing about the kick: the cut still came at 21m16s (STATUS.md).
+game_dll_src() { # game_dll_src <dll> -> the client's own copy, when the install ships one
+    local dll=$1 d hit
+    for d in "$(client_dir)/appdata" "$(client_dir)"; do
+        [[ -d $d ]] || continue
+        hit=$(find "$d" -maxdepth 1 -iname "$dll.dll" -printf '%p\n' 2>/dev/null | head -1)
+        [[ -n $hit ]] && { printf '%s' "$hit"; return 0; }
+    done
+    return 1
+}
+game_dll_stale() { # game_dll_stale -> 0 when a game-owned name is missing, a symlink, a builtin, or not the client's copy
+    local dll src want f
+    for dll in $GAME_OWNED; do
+        src=$(game_dll_src "$dll") || continue
+        f=$PREFIX/drive_c/windows/system32/$dll.dll
+        [[ -f $f && ! -L $f ]] || return 0
+        grep -qF 'Wine builtin DLL' "$f" && return 0
+        want=$(md5sum "$src" | cut -d' ' -f1)
+        [[ $want == $(md5sum "$f" | cut -d' ' -f1) ]] || return 0
+    done
+    return 1
+}
+link_game_dlls() { # link_game_dlls - put the client's own copies where Wine looks for them
+    local dll src
+    for dll in $GAME_OWNED; do
+        src=$(game_dll_src "$dll") || continue
+        cp --remove-destination -f "$src" "$PREFIX/drive_c/windows/system32/$dll.dll" || continue
+        printf 'placed %s from %s\n' "$dll" "${src#"$GAMEDIR"/}"
+    done
+}
+
+# Wine mirrors every font the host has into the registry: a prefix created today carries 2040 values whose
+# data is a host path (`Z:\usr\share\fonts\truetype\noto\NotoColorEmoji.ttf` and friends), spread over
+# `CurrentVersion\Fonts`, `Windows NT\CurrentVersion\Fonts`, their Wow6432Node mirrors and
+# `HKCU\Software\Wine\Fonts\External Fonts`. Windows keeps its font table under C:\windows\Fonts, and any
+# process that reads the table -- dwrite does, and anything fingerprinting the machine can -- sees this
+# box's directory tree instead. Each file is copied into C:\windows\Fonts (a hard link is attempted
+# first, but the host's system fonts are root-owned and `fs.protected_hardlinks` denies the link, so on
+# a normal box this costs the size of the font set -- 467 MB here) and the values are rewritten to the
+# path they now live at. Windows Installer's records get the same treatment: the folder an MSI came out of
+# is kept verbatim -- in this prefix it was winetricks' download cache, and in one that came from
+# Proton-GE somebody's build directory (`Z:\mnt\Storage\Projects\Development\proton\build\dist\...`) --
+# and that string is not a Windows path. Nothing here is copied, and it is idempotent: a scrubbed prefix
+# finds no entries and does nothing.
+host_path_entries() { # host_path_entries - registry values whose data names this host's filesystem
+    local f root
+    for f in "$PREFIX/system.reg" "$PREFIX/user.reg"; do
+        [[ -r $f ]] || continue
+        [[ $f == *system.reg ]] && root=HKEY_LOCAL_MACHINE || root=HKEY_CURRENT_USER
+        awk -v root="$root" '
+            /^\[/ { key = substr($0, 2); sub(/\].*/, "", key); gsub(/\\\\/, "\\", key); next }
+            {
+                line = $0
+                if (line !~ /^"/) next
+                p = index(line, "=\"")
+                if (p == 0 && line ~ /=str\([0-9]+\):"/) p = index(line, ":\"")
+                if (p == 0) next
+                name = substr(line, 1, index(line, "\"=") - 1)
+                gsub(/^"|"$/, "", name)
+                val = substr(line, p + 1)
+                sub(/^"/, "", val); sub(/"$/, "", val)
+                gsub(/\\\\/, "\\", val)
+                if (index(val, "Z:\\") == 0) next
+                if (key !~ /[Ff]onts$/ && key !~ /SourceList|InstallProperties|Uninstall/) next
+                kind = (key ~ /[Ff]onts$/) ? "font" : "installer"
+                printf "%s\t%s\t%s\t%s\t%s\n", root, key, name, kind, val
+            }
+        ' "$f"
+    done
+}
+host_path_count() { # host_path_count - how many such values are still in the hives
+    grep -c '"Z:\\\\' "$PREFIX/system.reg" "$PREFIX/user.reg" 2>/dev/null |
+        awk -F: '{ s += $NF } END { print s + 0 }'
+}
+scrub_host_paths() { # scrub_host_paths - move those values onto C: and hard-link the files they point at
+    local regf="$GAMEDIR/logs/host-paths.reg" root key name kind val src base
+    local dir="$PREFIX/drive_c/windows/Fonts" n=0 links=0 stale=0 out
+    [[ -f $PREFIX/system.reg ]] || return 0
+    wine_env "$WINE" wineserver -w >/dev/null 2>&1 # flush the hives before reading them off disk
+    printf 'Windows Registry Editor Version 5.00\n\n' >"$regf"
+    while IFS=$'\t' read -r root key name kind val; do
+        n=$((n + 1))
+        [[ $val == '\\?\\'* ]] && val=${val:4}
+        printf '[%s\\%s]\n' "$root" "$key" >>"$regf"
+        if [[ $kind = installer ]]; then
+            pre=''; [[ $val == 'n;1;'* ]] && pre='n;1;'
+            printf '"%s"="%sC:\\\\Windows\\\\Installer\\\\"' "$name" "$pre" >>"$regf"
+        else
+            src=${val#Z:}; src=${src//\\//}; base=${src##*/}
+            if [[ ! -f $src ]]; then stale=$((stale + 1)); printf '"%s"=-\n\n' "$name" >>"$regf"; continue; fi
+            mkdir -p "$dir"
+            [[ -e $dir/$base ]] || { ln "$src" "$dir/$base" 2>/dev/null || cp "$src" "$dir/$base"; links=$((links + 1)); }
+            printf '"%s"="C:\\\\windows\\\\Fonts\\\\%s"' "$name" "$base" >>"$regf"
+        fi
+        printf '\n\n' >>"$regf"
+    done < <(host_path_entries)
+    (( n )) || { rm -f "$regf"; return 0; }
+    out=$(wine_env "$WINE" reg import "Z:${regf//\//\\}" 2>&1)
+    if [[ $out == *'Unable to import'* ]]; then
+        echo "host paths  : import failed -- $out" >&2
+        return 1
+    fi
+    echo "host paths  : $n registry values moved onto C: ($links font files hard-linked into drive_c/windows/Fonts, $stale dead ones dropped)"
+    rm -f "$regf"
+}
+
 # What a build ships, for the picker and for `runner`. Read from files the builds carry, so answering
 # starts nothing: dxvk/version holds "<sha> dxvk (v3.1.1-198-g829e377)", and the wine version line costs
 # 3 ms to ask. A build that carries neither version file still lists, with blanks.
@@ -620,10 +801,16 @@ build_names() { # build_names - every build under ~/Games/runners that has a win
         b=${b%/}; [[ -x $b/files/bin/wine ]] && printf '%s\n' "${b##*/}"
     done
 }
-dll_overrides() { # dll_overrides - DXVK's five, only the ones the prefix really holds, plus MABI_DLLOVERRIDES
-    local ovr='' dll extra=${MABI_DLLOVERRIDES:-}
+dll_overrides() { # dll_overrides - the names that must be native, plus MABI_DLLOVERRIDES
+    local ovr='' dll extra=${MABI_DLLOVERRIDES:-} f
     for dll in $DXVK_DLLS; do
         [[ -f $PREFIX/drive_c/windows/system32/$dll.dll ]] && ovr+="${ovr:+,}$dll"
+    done
+    # A game-owned name goes native only when the prefix really holds a Windows image: a leftover symlink
+    # into the runner would be loaded *as* native, which is a builtin wearing a native name.
+    for dll in $GAME_OWNED; do
+        f=$PREFIX/drive_c/windows/system32/$dll.dll
+        if [[ -f $f && ! -L $f ]] && ! grep -qF 'Wine builtin DLL' "$f"; then ovr+="${ovr:+,}$dll"; fi
     done
     printf 'winemenubuilder.exe=d%s%s' "${ovr:+;$ovr=n}" "${extra:+;$extra}"
 }
@@ -632,6 +819,10 @@ wine_env() { # wine_env - the environment every Wine process in this prefix gets
     # DXVK_STATE_CACHE_PATH below points here, and a game dir this project creates has no GLCache until
     # something writes it; Proton's tool creates it as part of prefix setup, so do the same here.
     mkdir -p "$GAMEDIR/GLCache"
+    # Mesa's implicit Vulkan layers (device_select, anti_lag) otherwise map into the game process -- measured
+    # in the census detail as libVkLayer_MESA_device_select.so inside Client.exe. On this hybrid box that is
+    # both an iGPU-selection hazard and a Linux tell in an address space the anti-cheat walks.
+    # Comments stay above the assignment list: a `#` inside a backslash-continued line swallows the rest.
     WINEPREFIX="$PREFIX" \
     WINEDEBUG="${WINEDEBUG:--all}" \
     WINEDLLOVERRIDES="$(dll_overrides)" \
@@ -641,6 +832,7 @@ wine_env() { # wine_env - the environment every Wine process in this prefix gets
     __GLX_VENDOR_LIBRARY_NAME=nvidia \
     __VK_LAYER_NV_optimus=NVIDIA_only \
     VK_LOADER_DRIVERS_SELECT='*nvidia*' \
+    VK_LOADER_LAYERS_DISABLE='~implicit~' \
     DXVK_FILTER_DEVICE_NAME=NVIDIA \
     "$@"
 }
@@ -651,8 +843,19 @@ wine_env() { # wine_env - the environment every Wine process in this prefix gets
 # store, whose `Launch command:` line carries the game's command line and whose last entries bracket the
 # exit. Read entirely from the host; nothing here runs inside Wine, so the anti-cheat cannot see it.
 ngs_snapshot() { # reads w_start / w_game / w_game_end / w_launcher_end / w_lastps from the watch loop
-    local stem=$1 acdir sc
+    local stem=$1 acdir sc p cs
+    local -a shots cs_dirs
     acdir=$(client_dir)/appdata/BlackCipher
+    # The client writes a 98 304-byte character portrait into its Temp dir every time the character-select
+    # screen renders: once when it leaves the world, and again every 30 min while that screen stays up (measured
+    # over 12 sessions, each one within 0-18 s of the census row where the client died). Its mtime is therefore
+    # the *second* the client left the world, which no 15 s row can give; keep the newest three with the dump.
+    mapfile -t cs_dirs < <(find "$PREFIX/drive_c/users" -maxdepth 5 -type d -name Temp 2>/dev/null)
+    (( ${#cs_dirs[@]} )) &&
+        mapfile -t shots < <(find "${cs_dirs[@]}" -maxdepth 1 -type f -size 98304c -name '*.tmp' -printf '%T@\t%p\n' 2>/dev/null |
+                             sort -rn | head -3 | cut -f2-)
+    local i=0
+    for p in "${shots[@]}"; do cp -p "$p" "$stem-cs$((i += 1)).jpg" 2>/dev/null; done
     {
         echo "watch stopped $(date -Iseconds) after ${SECONDS}s"
         [[ -n $w_start ]] &&
@@ -662,6 +865,10 @@ ngs_snapshot() { # reads w_start / w_game / w_game_end / w_launcher_end / w_last
         else
             echo "the game client never came up while watching"
         fi
+        echo; echo "character-select portraits (mtime = the second that screen rendered; 98 304 bytes):"
+        (( ${#cs_dirs[@]} )) &&
+            find "${cs_dirs[@]}" -maxdepth 1 -type f -size 98304c -name '*.tmp' \
+                 -printf '%10s  %TY-%Tm-%Td %TH:%TM:%TS  %p\n' 2>/dev/null | sort -k2,2r -k3,3r | head -6
         echo; echo "anti-cheat files, newest first:"
         find "$acdir" "$PREFIX/drive_c/ProgramData/Nexon/NGS" -type f \
              -printf '%10s  %TY-%Tm-%Td %TH:%TM:%TS  %p\n' 2>/dev/null | sort -k2,2r -k3,3r | head -12
@@ -807,6 +1014,7 @@ case $cmd in
         else
             if dxvk_stale; then link_dxvk; echo "re-linked DXVK into the prefix ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"; fi
             if runtime_stale; then link_runtime; echo "re-pinned the VC++ runtime dlls to $RUNNER's copies (that is what Proton keeps in a prefix)"; fi
+            if game_dll_stale; then link_game_dlls; fi
             # And when *nothing* on the box supplies the d3d set for this pairing -- `gpupin follow` onto a wine
             # build with no DXVK, or a pinned build that has since been uninstalled -- dxvk_stale has no copies
             # to compare against, the prefix keeps the builtin link the runner relink left behind, and the
@@ -829,6 +1037,13 @@ case $cmd in
             identity_write
         else
             echo "  note: $RUNNER is not the patched wine build -- the identity in $IDENTF stays unused (see '$0 identity')"
+        fi
+        # The registry this prefix hands out must not name this host: Wine's font mirror and Windows
+        # Installer's source records both do, in a fresh prefix as much as an old one.
+        if [[ ${MABI_NO_SCRUB:-0} = 1 ]]; then
+            echo "  note: MABI_NO_SCRUB=1 -- leaving the host paths Wine wrote into the registry alone"
+        else
+            scrub_host_paths
         fi
         other=$(other_sessions)
         [[ -z $other ]] ||
@@ -859,6 +1074,7 @@ case $cmd in
         fi
         echo "launching $EXE"
         echo "  wine $WINE ($("$WINE" --version 2>/dev/null))"
+        o=$(env_oneoff); [[ -n $o ]] && echo "  one-off from the environment, nothing saved: $o"
         wine_env setsid "$WINE" "$EXE" "${ARGS[@]}" >"$LOG" 2>&1 </dev/null &
         # A live nexon_client.exe proves nothing: the Chromium children outlive a dead browser process,
         # and a windowless launcher sits there for minutes looking alive. What proves the launcher came up
@@ -885,6 +1101,11 @@ case $cmd in
             tail -12 "$LOG" >&2
             exit 1
         fi
+        ;;
+
+    scrub)
+        scrub_host_paths
+        echo "            $(host_path_count) host-path values left in the hives"
         ;;
 
     stop)
@@ -1094,9 +1315,10 @@ case $cmd in
         limit=${3:-21600}                       # 6 h; watch 10 3600 for a one-hour probe
         cd "$GAMEDIR/logs" || die "no $GAMEDIR/logs"
         out=ngs-watch-$(date +%Y%m%d-%H%M%S)
-        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,shield,anticheat_bytes,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces\n' >"$out.csv"
+        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,shield,anticheat_bytes,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age\n' >"$out.csv"
         echo "watching $(basename "$PREFIX") every ${interval}s -> logs/$out.csv (+ $out-sockets.txt at 2s) (${limit}s, or until everything exits, or Ctrl-C)"
         w_start='' w_game='' w_game_end='' w_launcher_end='' w_lastps='' gprev=0 snaps=0 w_played=0
+        mapfile -t cs_dirs < <(find "$PREFIX/drive_c/users" -maxdepth 5 -type d -name Temp 2>/dev/null)
         # A snapshot taken once the client is gone reads a vanished /proc and comes out empty; the census the
         # loop appends every interval is the record of what was actually mapped and connected.
         last_census() { [[ -s $out-detail.txt ]] && tail -c 40000 "$out-detail.txt" >"$1-census.txt" 2>/dev/null; }
@@ -1159,13 +1381,22 @@ case $cmd in
             # helper processes, not in-process modules: their absence is the chain breaking (msclassic's
             # "helper absent, its log frozen"), their presence alongside a dying client is a different failure
             aes=$(game_pids '\.aes' | grep -c .)
-            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
+            # cs_age: seconds since the client last rendered the character-select portrait. A fresh portrait
+            # while g_peers still holds the game endpoint means the client left the world on its own (logout,
+            # character switch) - the case a revocation must not be mistaken for, and the one that ended the
+            # 4h49m run of 2026-12-07 (portrait 00:51:54 with all five peers still ESTAB, process gone by 00:52:10).
+            cs=''
+            (( ${#cs_dirs[@]} )) &&
+                cs=$(find "${cs_dirs[@]}" -maxdepth 1 -type f -size 98304c -name '*.tmp' -printf '%T@\n' 2>/dev/null |
+                     sort -rn | head -1 | cut -d. -f1)
+            csage=-1; [[ -n $cs ]] && csage=$(( $(date +%s) - cs ))
+            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
                 "$([[ -n $w_game ]] && echo "$(( $(date +%s) - w_game ))" || echo -1)" \
                 "$(printf '%s\n' $pids | wc -l)" "$(launcher_window && echo 1 || echo 0)" \
                 "$g" "$(game_pids "$LAUNCHER_ROLE" | grep -c .)" \
                 "$acbytes" "$(ngs_running && echo 1 || echo 0)" \
                 "$([[ -n $(other_sessions) ]] && echo 1 || echo 0)" \
-                "$bcmods" "$gthreads" "$gtcp" "$gsocks" "$aes" "$gpeers" "$gsurf" >>"$out.csv"
+                "$bcmods" "$gthreads" "$gtcp" "$gsocks" "$aes" "$gpeers" "$gsurf" "$csage" >>"$out.csv"
             if (( gprev > 0 && g == 0 )); then          # the game client just died: that is the kick
                 w_game_end=$(date +%s); snaps=$((snaps + 1))
                 ngs_snapshot "$out-$snaps"
@@ -1204,6 +1435,8 @@ case $cmd in
         ngs_installed && printf 'ngs=%s\n' "$(ngs_running && echo running || echo stopped)" || printf 'ngs=none\n'
         printf 'gpu=%s\n' "$(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null)"
         printf 'd3d9=%s\n' "$(dxvk_stale && echo 'not the pinned build' || echo 'pinned DXVK, md5 match')"
+        printf 'd3dx9=%s\n' "$(game_dll_stale && echo 'not the client copy' || echo 'client copy, native')"
+        printf 'hostpaths=%s\n' "$(host_path_count)"
         export_toggles >/dev/null
         printf 'cap=%s\n' "$(read_cfg | sed -n 's/.*dxvk.maxFrameRate = \([0-9]*\).*/\1/p')"
         # probe answers in the vocabulary the toggles take, not the raw DXVK string: the page's FPS-overlay
@@ -1228,6 +1461,7 @@ case $cmd in
         esac
         printf 'gpumode=%s\n' "$gpumode"
         printf 'dlloverrides=%s\n' "${MABI_DLLOVERRIDES:-}"
+        printf 'oneoff=%s\n' "$(env_oneoff)"
         ;;
 
     status)
@@ -1237,6 +1471,7 @@ case $cmd in
         echo "  ntsync    : $([[ -e /dev/ntsync ]] && echo '/dev/ntsync present' || echo 'absent -- Wine falls back to esync/fsync')"
         echo "  winetricks: ${WT} ($("$WT" --version 2>/dev/null | head -1))"
         echo "prefix      : $PREFIX ($(du -sh "$PREFIX" 2>/dev/null | cut -f1))"
+        o=$(env_oneoff); [[ -n $o ]] && echo "one-off     : $o (from the environment, nothing saved)"
         gi=$(client_dir)
         echo "game install: $gi ($(du -sh "$gi" 2>/dev/null | cut -f1))"
         ld=${EXE%/*}
@@ -1264,6 +1499,11 @@ case $cmd in
         else
             echo "d3d9 in use : DXVK $(stat -c%s "$PREFIX/drive_c/windows/system32/d3d9.dll") bytes 64-bit / $(stat -c%s "$PREFIX/drive_c/windows/syswow64/d3d9.dll") bytes 32-bit, md5-matches $GPU_BUILD (pinned native: $DXVK_DLLS)"
         fi
+        if game_dll_stale; then
+            echo "d3dx9_43    : NOT the client's own copy in system32 -- '$0 play' places it and pins it native"
+        else
+            echo "d3dx9_43    : $(stat -c%s "$PREFIX/drive_c/windows/system32/d3dx9_43.dll") bytes, the client's own Windows copy, pinned native (Wine's builtin would drag wined3d into the game)"
+        fi
         [[ -z ${MABI_DLLOVERRIDES:-} ]] ||
             echo "dll overrides+: $MABI_DLLOVERRIDES   (whole set passed to wine: $(dll_overrides))"
         if runtime_stale; then
@@ -1272,9 +1512,10 @@ case $cmd in
             echo "ucrtbase    : $RUNNER's copy, md5-matches (re-pinned after any winetricks vcrun*)"
         fi
         echo "prefix fonts: $(ls "$PREFIX/drive_c/windows/Fonts" 2>/dev/null | wc -l) entries in drive_c/windows/Fonts"
+        echo "host paths  : $(host_path_count) registry values naming this host's filesystem -- '$0 scrub' (or play) moves them onto C:"
         export_toggles >/dev/null
         env | grep -E '^(DXVK|PROTON)_' | sort | sed 's/^/  /'
-        echo "  gpu pin   : VK_LOADER_DRIVERS_SELECT='*nvidia*' DXVK_FILTER_DEVICE_NAME=NVIDIA (eDP sits on the iGPU)"
+        echo "  gpu pin   : VK_LOADER_DRIVERS_SELECT='*nvidia*' DXVK_FILTER_DEVICE_NAME=NVIDIA VK_LOADER_LAYERS_DISABLE='~implicit~' (eDP sits on the iGPU; Mesa's implicit layers stay out of the game process)"
         echo "  toggles   : $([[ -f $ENVF ]] && tr '\n' ' ' <"$ENVF" || echo '(none yet -- hud/cap write them)')"
         identity_show
         ;;
@@ -1476,6 +1717,26 @@ case $cmd in
         CFG=$(read_cfg)
         if [[ $value == 0 ]]; then cfg_set dxvk.maxFrameRate "__unset__";
         else cfg_set dxvk.maxFrameRate "$value"; fi
+        write_cfg "$CFG"
+        ;;
+
+    dxvk)
+        # One DXVK option per command, so a rendering change stays one variable per session and `status`
+        # still prints the whole effective line. The name is checked against the d3d9 image actually linked
+        # into the prefix: DXVK accepts the keys its own build carries and quietly ignores the rest (only a
+        # warn line), which is how a typo turns into a silent no-op.
+        CFG=$(read_cfg)
+        img=$(readlink -f "$PREFIX/drive_c/windows/system32/d3d9.dll" 2>/dev/null)
+        key=${2:-}; value=${3:-}
+        if [[ -z $key ]]; then
+            echo "current : ${CFG:-(nothing set)}"
+            [[ -f $img ]] && { echo "accepted: $(strings -a "$img" | grep -oE '\b(dxvk|dxgi)\.[A-Za-z]+' | sort -u | tr '\n' ' ')"; }
+            exit 0
+        fi
+        [[ $key =~ ^(dxvk|dxgi)\.[A-Za-z]+$ ]] || die "usage: ${0##*/} dxvk <dxvk.name|dxgi.name> <value>  (no value clears it)"
+        [[ -f $img && $(strings -a "$img" | grep -cxF "$key") == 0 ]] &&
+            die "$key is not an option $img reads -- list them with '${0##*/} dxvk'"
+        if [[ -n $value ]]; then cfg_set "$key" "$value"; else cfg_set "$key" __unset__; fi
         write_cfg "$CFG"
         ;;
 

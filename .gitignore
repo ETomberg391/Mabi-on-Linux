@@ -41,3 +41,4 @@ handoff/
 # from tools/winesysprobe.c: local state, and a fingerprint is not something to publish
 identity.env
 build/probe/*.exe
+identity.env.pre-*

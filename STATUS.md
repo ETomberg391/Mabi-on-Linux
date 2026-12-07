@@ -1,4 +1,4 @@
-# Status — 2026-12-04
+# Status — 2026-12-06
 
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
@@ -13,6 +13,626 @@ and `core/README.md`.
 | AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` (980 K) | builds; `cli dir`, `cli deps` verified from the extracted bundle |
 | Nexon launcher login window | **solved 2026-12-04**: Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64` — both scripts pinned only `system32`; `play` re-pins both arch trees |
 | 16 GB game client in the default folder | downloaded: `pfx/drive_c/Nexon/Library/mabinogi` (16 GB), launcher up and rendering on `GE-Proton11-16` |
+| 3D world once inside the game | **textured on `wine-12.0rc1` as well, 2026-12-06 01:09** — the untextured world is Wine's *builtin* `d3dx9_43` pulling `wined3d` into the client beside DXVK. The fix is **script state now** (`GAME_OWNED` + `link_game_dlls`, landed ~09:00): `status` reports `d3dx9_43 : 2401112 bytes, the client's own Windows copy, pinned native` and every route gets it |
+| wine build in use | `~/Games/runners/wine-12.0rc1-h1` (`wine-12.0-rc1`, built from `~/Games/build/wine-12.0rc1` with `build/wine-12.0rc1-identity.patch`, hardened flags: `-fno-ident`, no build-id, `-ffile-prefix-map`, `-O2 -g0`), GPU dlls from `GE-Proton11-16`'s DXVK 3.2-11. **The saved pair is now this one** — `runner wine-12.0rc1-h1` flipped it and re-pinned 651+668 links |
+
+## First `Client.exe` session with the identity written — started 20:02, census running
+
+Logged in on the launcher this session's `play` left up, now in game. Everything below is measured from
+`/proc` at 20:17; nothing inside the prefix was touched while the client is up (no relink, no `scrub`, no
+`reg`/probe exe — each would start a process in a prefix NGS is watching).
+
+| item | measured |
+|---|---|
+| game process | `1780115` = `C:\Nexon\Library\mabinogi\appdata\client.exe code:1622 verstr:248 ver:248 locale:USA env:Regular`, up 888 s at 20:17:14 (started **20:02:26**) |
+| loader / builtins | mapped out of `runners/wine-12.0rc1-h1/…` — the patched hardened build, so this is the **first client session where the `HKLM\Software\Wine\Identity` keys and `drive_c/.windows-serial` are the answers on offer**; every session before it ran `MABI_NO_IDENTITY=1` |
+| identity in effect | `DESKTOP-RMVTA4H`, disk `INTEL SSDPEKNU020TZ` serial `JPR5IL9YSJ3N9CT7`, volume `3ADF3380`, MACs `B0-25-AA-XX-XX-XX` / `5C-80-B6-XX-XX-XX`, board `GIGABYTE AERO 15 X9` rev `1.0`, BIOS `FB11C` 07/15/2019 |
+| render stack | the client's own `appdata/D3DX9_43.dll` is mapped and there are **zero** `wined3d`/`opengl32` mappings — the native pin is in force, and the world renders (the user is playing) |
+| census | `watch 15 7200`, pid 1783189, `logs/ngs-watch-20261206-201715.csv`; first rows `game=1 bc_mods=2 g_threads=67 g_tcp=4`, peers `…:11021` (game) and `…:8002` (chat) |
+
+What it can and cannot decide: one sample of whether an NGS session survives now that hostname, MACs,
+disk/volume serials and the board strings are per-prefix rather than this box's. It cannot separate that from
+the runner swap (`wine-12.0rc1-h1` replaced `wine-12.0rc1` in the same launch) — both changed together, so a
+clean run or a kick is evidence about the pair, not either half. And `GetSystemFirmwareTable` still answers
+with the host's real DMI plus this install's dbus machine-id (see "What `GetSystemFirmwareTable` answers"
+below): a client that parses the firmware table sees `LAPQC71B` while the registry says GIGABYTE AERO 15 X9.
+
+### Same session at 23:56 — 3h54m, still no revocation
+
+`client.exe` pid 1780115 up 14 050 s. Successor census (`watch 15 14400`, pids 2632738/2632751, started 23:40,
+`logs/ngs-watch-20261206-234009.csv`) row 23:56:18: `game=1 bc_mods=2 threads=67 tcp=5 socks=12`, chat
+`35.160.179.201:11021` and game `54.214.176.167:8002` still held. The first census (20:17, cap 7200 s) ended at
+22:17 with the same picture. 3h54m is 2.5× the best anything else on this box has managed (95m30s on wine-10)
+and ~10× the wine-11 median.
+
+New observable: `appdata/BlackCipher/BlackCipher64.log` is written **during** play (mtime 23:56, 339 160 B),
+while `BlackXchg.log` 31 756 B / `BlackCall64.log` 313 388 B / `NGClient64.log` 80 340 B are launch-time files.
+Copied to `logs/bc-20261206-2002-alive/` as a live reference set — correlate that log's write times with the
+census rows to see whether a scan actually ran, and diff block-wise against a kick-time dump.
+
+Why this run may differ from the 08:06 wine-12 run (cut at 21m16s) — the bundle that changed, ranked:
+
+1. **volume serial** (`GetVolumeInformationW`, an API `nmconew64`/`bdcap64` name): was `0x43000000` = the ASCII
+   `C\0`, identical on every Wine install on the planet; now drawn `3ADF3380` via `drive_c/.windows-serial` and
+   the patched mountmgr. A detection channel, not just attribution.
+2. **ntdll tells** (h1 only): `wine_get_version`/`wine_get_build_id`/`wine_get_host_version` renamed to
+   `nt_get_*`, and `SystemWineVersionInformation` answers `10.0.19045` / `19045.1.amd64fre.vb_release.191209-1206`
+   / `Windows NT` instead of the Wine release plus this host's kernel `7.2.6-76070206-generic`.
+3. `VK_LOADER_LAYERS_DISABLE=~implicit~`: `libVkLayer_MESA_device_select.so` is no longer mapped in the game.
+4. identity strings (hostname, MACs, disk serial, SMBIOS registry): linking/attribution, not classification.
+5. `scrub`: 2041 registry values whose data was `Z:\usr\share\fonts\…` → 0.
+6. hardening flags: not effective as shipped (402 build paths, 8 debug sections in `ntdll.dll`) — probably nothing.
+7. `d3dx9_43=n` pin: identical in both runs, so not the variable.
+
+Null hypothesis to respect: the same configs produced 27m58s, 43m21s and 95m30s on wine-10, so "no revocation
+this time" explains the result on its own. The per-variable A/B for 2026-12-07 is
+`12-6-2026_testing_checklist.md` (one variable per session, census plus `.log` dump each time).
+
+Code state at the end of 2026-12-06: the ntdll SMBIOS hook (`get_identity_smbios_string`,
+`get_machine_string`, drawn UUID before the machine-id fallback) is **written in
+`~/Games/build/wine-12.0rc1/dlls/ntdll/unix/system.c` and not compiled** — the last `make` failed on the
+`Rtl*AnsiString` helpers and the rewrite is unbuilt. `identity_gen` does not draw `SMBIOS_UUID` yet
+(`core/start_mabi.sh` must not be edited while a census has it open). Sequence for tomorrow: draw the UUID,
+`make`, `cp -al runners/wine-12.0rc1-h1 runners/wine-12.0rc1-h2`, replace only
+`files/lib/wine/x86_64-unix/ntdll.so` in the copy, verify with `build/probe/smbscan64.exe` against
+`~/Games/scratch/smbpfx`, then `runner wine-12.0rc1-h2` with nothing live. Independent of that: strip the
+shipped `*-windows` images (4 755 096 → 745 486 B, 402 → 19 build paths) and get `-ffile-prefix-map` into the
+Windows-side compile.
+
+### 00:10 - same session 4h08m old, and `wine-12.0rc1-h2` is built and measured
+
+This supersedes the `Code state at the end of 2026-12-06` paragraph above: the hook is compiled, the UUID is
+drawn, and `h2` exists.
+
+`client.exe` pid 1780115 up 14 857 s (4h07m37s) with `game=1` in all 91 rows of
+`logs/ngs-watch-20261206-234009.csv`. `BlackCipher64.log` is a heartbeat, not a close-time file: 339 160 B at
+23:56 -> 340 680 B at 00:10 (mtime 00:10:03), while `BlackCall64.log` 313 388 B (20:04), `BlackXchg.log`
+31 756 B and `NGClient64.log` 80 340 B (both 20:02:37) stay at launch. Second live dump:
+`logs/bc-20261206-2002-alive2/`.
+
+`~/Games/runners/wine-12.0rc1-h2` = `cp -al` of `h1` with only `files/lib/wine/x86_64-unix/ntdll.so` replaced
+(`6acbfd02…` -> `b7a8e6ba…`); the shipped `x86_64-windows/ntdll.dll` is byte-identical (4 755 096 B), so the
+runner switch is one variable. `build/probe/smbscan64.exe` in `~/Games/scratch/smbpfx`, h1 vs h2: BIOS
+`Intel Corp./QCCFL357.0140.2021.0812.1143/08-12-2021` -> `GIGABYTE/FB11C/07-15-2019`; type-1 UUID
+`d7:79:65:…:2e (machine-id, masked)` (machine-id) -> the drawn UUID; system `Intel(R) Client
+Systems / LAPQC71B / K63036-304 / "System Serial Number"` -> `GIGABYTE / AERO 15 X9 / O.E.M. / drawn serial`;
+chassis `Intel Corporation / "Chassis Serial Number"` -> `GIGABYTE / drawn serial`; board `Intel Corporation /
+LAPQC71B / K54900-303 / <this install machine-id, masked>` -> `GIGABYTE / AERO 15 X9 / 1.0 / UUID-derived`.
+Type-4 processor (`Socket #0`, `GenuineIntel`, `i7-9750H`) stays host-derived from `/proc/cpuinfo` - it already
+agrees with `CentralProcessor\0`.
+
+Wine builds that table itself (`create_smbios_data`), it does not copy a sysfs blob, so patching the string
+sources is enough. `get_system_serial`, `get_chassis_serial` and `get_board_serial` still read
+`/sys/class/dmi/id/*` before the identity - on this box those four files are root-only, so the answer fell back
+to the vendor placeholders ("System Serial Number", "Chassis Serial Number") and to the machine-id-derived board
+serial; they now try `HKLM\Software\Wine\Identity\SMBIOS` first and keep the upstream fallbacks, so an
+identity-less prefix behaves exactly as upstream.
+
+`identity_gen` draws the per-unit half it was missing (`SMBIOS_UUID` v4, equal `SMBIOS_SystemSerial` /
+`SMBIOS_ChassisSerial`, chassis maker/version/asset tag, board asset tag). The live `identity.env` was
+**appended**, not redrawn - `identity reset` would change the hostname, MACs, disk serial and volume serial this
+account has been seen with for 4h. New values: UUID `02d580f8-72f9-4801-bc60-dbff2dd53a01`, serial
+`SY0YDBT4K2VI`; old file kept as `identity.env.pre-smbios`. That flips the `identity.env` md5 gate, so the next
+`play` deletes and re-imports the tree and re-runs `wineboot -u`; on h1 those seven values are inert, which is
+what keeps R01-R03 comparable with this baseline. `core/start_mabi.sh` was edited as
+`core/.start_mabi.sh.edit` + `mv`, so the running census kept the inode it was started from (1714 -> 1729 lines,
+`bash -n` clean).
+
+Not switched, deliberately: `runner wine-12.0rc1-h2` relinks the prefix, so it waits for the session and the
+census to end, and R01-R03 of `12-6-2026_testing_checklist.md` are meant to run on h1 first. Strip +
+`-ffile-prefix-map` go into a third runner (`h3`), not into `h2`.
+
+### 00:50 - why the frame rate spikes when new content appears (measured, nothing changed)
+
+Sampled the live session (pid 1780115, 4h12m in) for 240 s at 2 s intervals, per-thread CPU keyed by TID
+(`comm` is `client.exe` for every Wine thread, so joining on it is meaningless - DXVK names its threads and
+they only show up per TID: `dxvk-frame`, `dxvk-cs`, `dxvk-submit`, `dxvk-queue`, `dxvk-descriptor`).
+
+* Game main thread (tid == pid): **239.30 s of the 240 s window** - the frame loop is pinned at ~100 % of one
+  core. Whole process: 290.0 s of thread CPU = **1.21 cores**. Nonvoluntary context switches of that thread
+  1-46/s, `Cpus_allowed_list: 0-11` (nothing pinned it), 10 of 12 cores otherwise free, so it is not being
+  displaced: it is simply at its ceiling.
+* Competitors, measured: `BlackCipher64.aes` is its **own process**, 21.4 % CPU, 16 threads (not inside the
+  client); `cosmic-comp` 9.1 % (the COSMIC compositor, i.e. the iGPU-side copy of every frame); `CrGpuMain`
+  1.9 %; `cosmic-term` 17 %, `omp` 8.5 %, `bpytop` 4.2 %, `remmina` 2.1 %.
+* **The GPU is starved and oscillating between clock states**: utilisation 0-44 % (mean ~27 %), `pstate` P8 at
+  375 MHz in one sample and P0 at 1 050-1 260 MHz in the next, power 17-46 W against an **80 W** limit, GPU
+  70-73 °C, package (`x86_pkg_temp`, `acpitz`) 82 °C, and the only throttle bit set the whole time was
+  `0x1 = GpuIdle`. The RTX 2070 drives no panel on this box (`DRI_PRIME=pci-0000_00_02_0`, Wayland/COSMIC on
+  the iGPU), so between frames it parks to P8; a frame submitted into a parked GPU renders at roughly a third
+  of the clock. That is the spike.
+* CPU frequency: `intel_pstate` active, governor `powersave`, cores sitting at ~3.40 GHz of a 4.50 GHz
+  `cpuinfo_max_freq`, `no_turbo=0`. Single-core headroom is what this frame loop is buying, and 82 °C is
+  paying for it.
+* Not the cause: VRAM 719 MiB of a 7.58 GiB budget (`nvidia-smi --query-compute-apps`), `majflt` **3 739**
+  across 4h12m, `VmSwap 0`, NVMe reads <=1.5 MB per 3 s - no paging, no eviction, no asset I/O stall.
+  Shader compilation is not the steady-state cost either: over the 240 s the DXVK threads used 11.3 s
+  (`dxvk-frame`), 11.3 s (`dxvk-cs`), 5.4 s (`dxvk-submit`), 2.8 s (`dxvk-queue`), 1.6 s
+  (`dxvk-descriptor`) and **no compiler thread appeared at all**; the `Cache: 6 shaders` figure is a
+  first-run cost, not this symptom.
+* Swapchain churn is episodic, not a loop: 606 `VK_SUBOPTIMAL_KHR` recreates, 97 `ResetSwapChain` and 53
+  `Setting display mode: 1920x1080@0` over the session, clustered in login and resolution changes - but one
+  2 s window (00:37) took **13** `ResetSwapChain` calls (1920x1080 windowed, swap effect 1) in a row, and the
+  following 60 s took none. Each `Reset` destroys and rebuilds the back buffer, depth-stencil and swapchain.
+
+Standing explanation, ranked: (1) a frame submitted while the dGPU is parked in P8 renders at ~1/3 clock;
+(2) new content is extra work inside a thread that is already at 100 %, so its frame time grows before the
+GPU ever sees it; (3) presentation goes IMMEDIATE + DXVK's 144 limiter, through COSMIC compositing on the
+iGPU, with no `VK_EXT_full_screen_exclusive` on NVIDIA, so nothing smooths either of the first two.
+Levers, not applied: pin the dGPU out of P8, get the scanout onto the dGPU (or run the session on X11),
+and trade IMMEDIATE+limiter for FIFO vsync so the GPU never idles between frames.
+
+**Follow-up at 01:05 - the ceiling is single-core clock, and the thread is migrating.**
+
+* The client is **64-bit**, so the 32-bit/4 GB framing is not the constraint: `VmSize 18.1 GB`,
+  `VmPeak 18.17 GB`, `VmData 4.1 GB` - impossible in a 32-bit address space. No address-space pressure.
+* Frequency under load: cores at **2.80-2.90 GHz** (3.40 GHz earlier in the same session) against
+  `cpuinfo_max_freq` 4.50 GHz, `intel_pstate` `status=active`, `turbo_pct=50`, RAPL **PL1 65 W / PL2 100 W**,
+  package `x86_pkg_temp` 82 °C. The frame loop runs at ~62 % of the chip's single-core ceiling - so the
+  headroom for this workload is frequency, not core count.
+* Preemption is not the problem: 1-46 nonvoluntary switches/s with 10 of 12 logical CPUs mostly free.
+  But the main thread **migrates across physical cores** - observed at 2 s intervals: cpu1 (core1) → cpu5
+  (core5) → cpu9 (core3) → cpu10 (core4). Each hop drops a 256 KB private L2, and the load balancer keeps
+  moving it because other threads are runnable.
+* `BlackCipher64.aes` thread 1780185 alone has used **355 521 ticks = 3 555 s of CPU** in the 4h12m session
+  (~25 % of a core continuously), on cpu0, separate from the client.
+* `energy_uj` counters are root-only, so package watts were not readable without sudo.
+
+What that means for the "spread one thread over four cores" idea: no such layer exists for native x86
+(Box64/FEX-style multithreaded translation is cross-arch only; speculative single-thread parallelisation is
+research software), and anything that injected into `Client.exe` to attempt it would be visible to
+`nps64`/`bdcap64`. The real equivalents on this box are the two the measurements point at: **raise that core's
+frequency** (fewer busy cores, and the frequency policy directly — `min_perf_pct=17` today, RAPL PL1 65 W, both
+root-writable; `gigabyte-wmi` does not bind this board, `board_name=LAPQC71B`, so there is no Linux fan/EC lever),
+and **do less work per second** (`dxvk.maxFrameRate` 144 -> 60 divides the
+loop's per-second work by 2.4, which both creates headroom for the spikes and lowers the power draw that is
+capping the clock). Pinning or renicing the client from outside is the one change I would *not* make against a
+BlackCipher-protected process.
+
+## The kick with the D3DX9 pin in place — 2026-12-06: game+chat connections cut at **08:29:01** (21m16s in), client closed by the user at 08:30:04
+
+Config, measured as it ran: `wine-12.0rc1` (prefix fully relinked to it: 651 `system32` + 668 `syswow64`
+links), GPU build `GE-Proton11-16` (DXVK `v3.2-11`), `WINEDLLOVERRIDES=…;d3dx9_43=n`, native
+`system32/d3dx9_43.dll` (2 401 112 B, PE32+), `MABI_NO_IDENTITY=1` so no fingerprint was written,
+`/dev/ntsync` live, `dxvk.maxFrameRate = 144; dxvk.hud = fps`. The client's own module list at t+30 s:
+`appdata/D3DX9_43.dll` + `system32/d3d9.dll` + `system32/dxgi.dll`, and **zero** `wined3d`/`opengl32`/
+builtin `d3dx*`/`d3dcompiler_43` — i.e. the render fix was in force for the whole session, and the session
+rendered and played.
+
+Census (`logs/ngs-watch-20261206-080652.csv`, 15 s rows, `watch 10 7200` started with `MABI_NO_PIN=1`):
+
+```
+96 08:29:57 game_s=1330 procs=9 game=1 bc_mods=2 threads=67 tcp=4 socks=11 aes=1
+97 08:30:09 game_s=1342 procs=7 game=0 bc_mods=0 threads=0  tcp=0 socks=0  aes=0
+98 08:30:20 game_s=-1  …
+```
+
+2-second socket sampling (`-sockets.txt`, 2710 lines naming `client.exe`):
+
+- **The cut, named.** Two of the client's connections vanish in the same 2 s sample, `08:28:58 → 08:29:01`:
+  `35.160.179.201:11021` (chat) and `54.214.176.167:8002` (game). Both were `ESTAB` in the previous sample,
+  neither ever appears in a closing state (`FIN_WAIT*`/`CLOSE_WAIT` appear nowhere in 2710 lines for any
+  process), and the client kept every other connection — `35.165.11.5:8913` (fd 181) stayed `ESTAB` right
+  through to the last sample that saw the process. Census agrees: row 93 `08:29:13 tcp 4→3 socks 11→10`.
+  Two server endpoints going away at once, from the peer side, while the process lives on for another 63 s:
+  that is a **server-side revocation**, which is what `core/README.md` has said all along. My earlier reading
+  of a "local kill" was wrong — it was built on the client's exit at 08:30:04, which was the user closing it
+  after the kick dialog. Uptime *at the cut*: **21m16s**.
+- After the cut, while the dialog was up, the client opens two new TLS channels: `3.15.105.135:443` at
+  08:29:50 and `52.192.97.213:443` (AWS ap-northeast-1) at 08:29:58. With `bdcap64.dll` (screen capture) and
+  `NexonAnalytics64.dll` mapped in that process, a report/screenshot upload after a kick is plausible —
+  **inference, not proven**.
+- `appdata/BlackCipher/` writes: `BlackXchg.log` 29 896 B at **08:07:48** (handshake at client start), then
+  `BlackCall64.log` 301 164 B and `NGClient64.log` 76 744 B at **08:30:03**, `BlackCipher64.log` 301 836 B at
+  **08:30:06** — i.e. at the user's close, not at the cut: nothing was written to that folder *at* 08:29:01.
+  The four `.aes` files beside them are stale (mtime `03-17 00:51`, from the install; never written by any
+  session here), so those `.log` files are the only live anti-cheat artifacts.
+- No dump anywhere under the prefix, nothing new in `Documents/Mabinogi/Bug Report`, zero `err:` lines in
+  `session.log` after the launch-time EDID pair, DXVK's last lines are ordinary
+  `Present mode / Buffer size 1912x936 / Image count 3`. No game-side save file was touched in the last 4
+  minutes — unlike the 2026-12-05 kicks, where the client wrote its minimap/settings ~12 s before dying.
+- The launcher lived through it (`CrBrowserMain` 943022 at 1445 s), `bc_mods` 2→0 and the AES helper
+  (`aes`) 1→0 in the same row as the client.
+
+**What this says about the render fix.** Time from client start to the connection cut, one account, GPU dlls
+`GE-Proton11-16` throughout:
+
+| wine build | time to the cut |
+|---|---|
+| wine 11 (GE-Proton11-16) | 5m56s, 10m41s, 12m29s, 24m58s |
+| wine 10 (dwproton-10.0-26) | 27m58s, 43m21s, 95m30s |
+| wine 12.0rc1 + `d3dx9_43=n`, identity off | **21m16s** |
+
+The wine-12 session had exactly the clean client module list the wine-10 pair always had and was still cut, in
+the wine-11 band. The `wined3d`/builtin-D3DX9 deviation is not the kick signal (n=1, never alternated). The
+pin stays because it is what makes wine-12 render at all; it buys nothing on the anti-cheat side so far.
+Note that the earlier numbers are times to the *client disappearing* (those sessions ended at the cut), while
+this one is a measured cut — the two are only comparable because the 2026-12-05 kicks also had no teardown.
+
+**Still open on the anti-cheat side.** The `.log` bytes are encrypted but not uniformly: `strings` repeats the
+same short sequences (`e*"r?gNqc` four times inside twelve lines), so identical plaintext blocks give identical
+ciphertext — fixed key, no chaining across those blocks. A kick-time dump and a clean-exit dump can therefore
+be compared **block-wise without decrypting either**: count repeated blocks, find the one that only the kick
+dump has. Next measurement: alternate wine-10 and wine-12 in a known order, one `watch 10` census per session,
+and copy the three `.log` files out at every exit, kick or clean. And see the audit below: the address-space
+surface that is actually different from a Windows client is enormous, and none of it is D3D-related.
+
+## Auditing `Client.exe` against a Windows client — the compliance surface, 2026-12-06
+
+Measured from the census detail (`logs/ngs-watch-20261206-080652-detail.txt`, 92 samples over the session):
+**179 mapped images outside `windows\system32` in `Client.exe` at t+8 s**, classified:
+
+| what is mapped | count | on a Windows client |
+|---|---|---|
+| ELF `.so` images — `ntdll.so`, `winex11.so`, `winevulkan.so`, `winealsa.so`, `winepulse.so`, `ws2_32.so`, `ld-linux-x86-64.so`, libc, libX11…, **`libVkLayer_MESA_device_select.so`**, `libGLX_nvidia.so` | **101** | 0 |
+| Wine builtin DLLs containing the literal string `Wine builtin DLL`: `ntdll`, `kernel32`, `kernelbase`, `gdi32`, `ole32`, `rpcrt4`, `advapi32`, `crypt32`, `iphlpapi`, `dinput8`, `dsound`, `imm32`, `dbghelp`, `bcrypt`, `ncrypt`, `psapi`, `comctl32`, `jsproxy`, … | **60 of the 75** mapped `.dll` | Microsoft images, no marker |
+| the game's own native files, including NGS's own pieces: `nps64.dll`, `nmcogame64.dll`, `nmconew64.dll`, `bdcap64.dll`, `NxOverlay_x64.dll`, `NexonAnalytics64.dll`, `CrashReporter.dll`, `BlackXchg.aes`, `NGClient64.aes` | 17 | the same files |
+| DXVK `d3d9`/`dxgi`/`d3d11` (live in `system32`, excluded from that count) | 3 | none |
+
+Three new facts from that audit, each verified on this box:
+
+1. **Our build path is inside the images the game loads.** `strings wine-12.0rc1/files/lib/wine/x86_64-windows/ntdll.dll`
+   prints `/home/<user>/Games/build/wine-12.0rc1` four times — a memory scan over any loaded builtin reads the
+   local build tree and the string `wine-12.0rc1`. Fix at build time: `-ffile-prefix-map`, no `-g`, strip the
+   shipped images. No runtime cost, removes a whole string class.
+2. `ntdll.dll` still carries its self-identifying exports: `wine_get_version`, `wine_get_build_id`,
+   `wine_get_host_version` (3 occurrences of each name in the PE image; `__wine_get_version` is absent from both
+   the image and the `.so`'s dynamic symbols in this build). `GetProcAddress("wine_get_version")` is the
+   cheapest check a scanner can make, and it belongs in the patch series beside identity.
+3. Mesa's **implicit** Vulkan layer is mapped into an NVIDIA-only game process
+   (`/usr/share/vulkan/implicit_layer.d/VkLayer_MESA_device_select.json`, alongside `VkLayer_MESA_anti_lag.json`
+   and `nvidia_layers.json`). `VK_LOADER_LAYERS_DISABLE=~implicit~` removes both a Linux tell and the
+   iGPU-selection hazard on this hybrid box.
+
+### The mirror list, by how much it costs to close
+
+| cost | item | state |
+|---|---|---|
+| one env var | `VK_LOADER_LAYERS_DISABLE=~implicit~` | **landed** in `wine_env` (verified: `vulkaninfo` instance layers drop `MESA_device_select`/`anti_lag`) |
+| script, no rebuild | land the `d3dx9_43` native pin + placement (`GAME_OWNED`, `dll_overrides`, out of the relink sweep, reported by `status`/`probe`) | **landed**, checks below |
+| registry, no rebuild | the EDID gap the client itself reports — `err: readMonitorEdidFromKey: Failed to get EDID reg key size` and `warn: DXGI: Failed to parse display metadata + colorimetry info, using blank`: it asks, gets nothing, falls back to blank; Windows has a real EDID block in the monitor/device class keys | measured, not acted on |
+| registry, no rebuild | `HKLM\Software\Wine` (5 keys in `pfx/system.reg`; 531 lines in that hive mention wine) | measured, not acted on |
+| patch + rebuild | ntdll's self-identifying exports: **landed in `wine-12.0rc1-h1`** (`wine_get_version` / `wine_get_build_id` / `wine_get_host_version` renamed to `nt_get_*`, count 0 in the shipped images). Still open: the `Wine builtin DLL` version-resource description in every builtin (one `GetFileVersionInfo`+`VerQueryValue` away — and `nmcogame64`/`nmconew64` call `GetFileVersionInfoA`), and the embedded build path (**not closed**, see the image-hardening section) | partial |
+| patch + apply | the identity series (`build/wine-12.0rc1-identity.patch`) — MachineGuid, ComputerName, volume serial, SMBIOS | **live since 2026-12-06 10:15**; first exercised by a `Client.exe` session at 20:02 (top of this file) |
+| not fixable from inside the process | the 101 ELF mappings, `/proc/self/maps`, X11 client libraries and the window list on the X server, and the NGS kernel driver — `ngs status`: `0 .sys in system32\drivers`, Wine cannot load one, so that check can never pass | accept, or keep the shield's own host alive |
+### Landed for the wine-12-only work — 2026-12-06 ~09:00, checks run after the last edit
+
+`d3dx9_43` moved from one-off env/prefix state into `core/start_mabi.sh`: `GAME_OWNED` at :183,
+`game_dll_src`/`game_dll_stale`/`link_game_dlls` at :631-659, `dll_overrides` at :685, both `link_runner_dlls`
+skip sites at :213 and :216, self-heal call at :882, `status` at :1344-1348, `probe` key `d3dx9=` at :1281,
+`VK_LOADER_LAYERS_DISABLE='~implicit~'` at :716.
+
+```
+bash -n core/start_mabi.sh              -> ok
+status  d3dx9_43 : 2401112 bytes, the client's own Windows copy, pinned native (…)
+status  whole set passed to wine: winemenubuilder.exe=d;d3d9,d3d11,d3d10core,dxgi,d3d8,d3dx9_43=n
+probe   d3dx9=client copy, native
+host environ of a wine child: VK_LOADER_LAYERS_DISABLE=~implicit~ + that same WINEDLLOVERRIDES line
+vulkaninfo layers  without: VK_LAYER_MESA_anti_lag device_select overlay screenshot
+                       with: VK_LAYER_MESA_overlay VK_LAYER_MESA_screenshot     (device_select 1 -> 0)
+scratch prefix mabi-wine12  -> "d3dx9_43 : NOT the client's own copy in system32…"
+                               (its entry is a symlink into wine-12.0rc1): the staleness test and the
+                               client-copy search both behave there, without writing anything
+```
+
+Two traps for the next person in here:
+
+- Wine keeps `VK_LOADER_*` out of the **Windows** environment block (the Vulkan loader that consumes them is
+  Unix-side, inside `winevulkan`), so `%VK_LOADER_LAYERS_DISABLE%` inside `cmd` prints nothing while the
+  variable is plainly present in the child's host `environ`. Check the host environ or `vulkaninfo`, not `set`
+  inside Wine.
+- A running `watch` census is a bash process reading this very script, and editing a script under a running
+  bash can make it execute garbage from a byte offset. The census was therefore stopped (pids 943171/943181);
+  start a fresh `watch 10` per session.
+### What the registry still gives away — audited 2026-12-06 ~09:20; the host-path half closed at ~09:50
+
+`pfx/system.reg` + `pfx/user.reg` grepped after un-doubling the `\\` key separators, then the same keys read
+back through Wine (`start_mabi.sh wine reg query`, `MABI_NO_PIN=1` so nothing relinked under me).
+
+| surface | value in this prefix today | why it reads as non-Windows | how it closes |
+|---|---|---|---|
+| `Control\ComputerName\ComputerName`, `ActiveComputerName`, `Tcpip\Parameters\Hostname` | **`DESKTOP-RMVTA4H`** in all three, and `%COMPUTERNAME%` agrees | was `POP-OS` — the distribution's hostname, served to the game and to `gethostname()`-equivalents | **closed 2026-12-06 ~10:15**: `identity` writes the hive value and the patched wineboot reads *that* instead of `gethostname()`, then mirrors it into the other two |
+| `HARDWARE\DESCRIPTION\System` | `Identifier = "AT compatible"`, `SystemBiosDate = 07/15/2019`, `SystemBiosVersion = "GIGABYTE - 20190715"` | `Identifier = "AT compatible"` is what real Windows writes here — the audit row that called it a 1980s identifier was **wrong**; the tell was only the epoch BIOS date next to a 2021 BIOS | **closed**: the SMBIOS override now feeds these two values as well as the `...\BIOS` ones |
+| `HARDWARE\DESCRIPTION\System\BIOS` | `SystemManufacturer = GIGABYTE`, `SystemProductName = AERO 15 X9`, `BaseBoardProduct = AERO 15 X9`, `BIOSVersion = FB11C`, `BIOSReleaseDate = 07/15/2019` | before the override this read `Intel(R) Client Systems` / LAPQC71B / QCCFL357.0140... — which this file called Wine's canned table. It is not canned: on Linux Wine reads **this host's** `/sys/class/dmi/id/*` (measured 2026-12-06 20:40, see below), so it was the box, not a marker | **closed** for the registry half: `identity` draws a retail Coffee Lake-H laptop into `Software\Wine\Identity\SMBIOS` (agreeing with the CPU this prefix reports: `Intel64 Family 6 Model 158 Stepping 10`, i7-9750H) and the patched wineboot takes it at every boot. The `GetSystemFirmwareTable` half is still open |
+| `SYSTEM\MountedDevices` | `\??\Volume{0000-…-0043}` → `REG_BINARY 8033DF3A` = little-endian 0x3ADF3380, the drawn `VOLUME_SERIAL`; `vol c:` answers `3adf-3380` | was `2E2E2F64726976655F63` = the ASCII `../drive_c`: the Unix mount path stored as a volume signature | **closed**: mountmgr now uses the volume's 4-byte serial as the mount id, which is what Windows stores |
+| `Software\Wine` | 5 keys in `system.reg` (`Drives`, `HostImportedCertificates`, `LicenseInformation`, `Ports`, `Time Zones`), 47 in `user.reg` | a key literally named Wine, read by Wine itself | not removable from the registry: Wine writes it at boot; would have to be a Wine patch |
+| `Software\Microsoft\Windows NT\CurrentVersion` | `ProductName = "Windows 10 Pro"`, `CurrentBuild = 19045`, `DisplayVersion = 21H1`, `UBR = 0x16a4` (5796), `EditionId = Professional`, `InstallationType = Client` — but `InstallDate = 0x4be5019a` (**2009-11-07**), `ProductId = "12345-oem-0000001-54321"`, `DigitalProductId` all zero, **no `BuildLab`/`BuildLabEx`** | a 21H1 install dated 2009, an obviously fake product id, and no build label — three self-contradictions, not three missing keys | plain registry writes; identity-neutral, low risk |
+| `Enum\PCI` 25 entries but `Enum\USB` and `Enum\IDE` absent | partial device tree | Windows enumerates all three | optional; only matters if a check walks them |
+| `Software\Microsoft\Cryptography` | `MachineGuid = <prefix MachineGuid>` **present** ✓ | — | already fine; keep it stable, changing it is the risky part |
+| `CurrentControlSet\Services` | `NGS` present (the earlier "`NGService` absent" was my wrong key name), plus `MountMgr`, `PlugPlay`, `TermService`, `Schedule`, `Spooler`, `StiSvc`, `SharedGpuResources` | — | already fine |
+
+So the registry half of the mirror was **three named leaks** (host name, `../drive_c`, `Software\Wine`), **three
+inconsistencies** (epoch BIOS date, 2009 install date, fake product id), and **one canned machine** (Intel SMBIOS
+that does not match the GPU) — plus a fourth this audit had not counted: 2041 values whose *data* is a path on
+this host's filesystem, closed the same morning (below). All of the first six are registry/wineboot-level: no Wine
+rebuild needed. The `Software\Wine` key and the 60 marker-bearing builtin images are the only registry/image
+tells that need a patch.
+
+#### Closed: this host's filesystem written into the prefix (2026-12-06 ~09:50)
+
+`start_mabi.sh scrub` (new, also run by `install_mabi_debian.sh` at the end of setup, and reported by `status`
+and `probe` as `hostpaths=`). Two families, both found by grepping the hives for `"Z:\\`:
+
+- Wine mirrors every font the host has into four keys — `CurrentVersion\Fonts`, `Windows NT\CurrentVersion\Fonts`,
+  their Wow6432Node mirrors, `HKCU\Software\Wine\Fonts\External Fonts` — 680 values in each of the three the audit
+  read, 2038 in all, whose data is `Z:\usr\share\fonts\truetype\noto\NotoColorEmoji.ttf` and friends. dwrite reads
+  that table, so any process drawing text is handed this box's directory tree.
+- Windows Installer's records: `HKLM\SOFTWARE\Classes\Installer\Products\<guid>\SourceList\Net\1` held
+  `Z:\mnt\Storage\Projects\Development\proton\build\dist\...\wine-mono-11.3.0-x86.msi` (the folder the mono MSI came
+  out of, in a prefix seeded from somebody's Proton-GE build directory) and `...\Uninstall\<guid>\LastUsedSource`
+  held winetricks' host download cache. `PackageName` was left alone: the msi filename is Windows-plausible.
+
+The files land in `C:\windows\Fonts` (522 distinct faces, 467 MB) and every value is rewritten to the C: path it
+now lives at. A hard link is attempted first and fails for the host's system fonts: they are root-owned mode 644
+and `fs.protected_hardlinks=1` denies a link to a file the caller cannot write, so `ln` returns EPERM and the copy
+path runs — measured, not assumed. MSI records point at `C:\Windows\Installer\` (the cache that really holds the
+packages) with `LastUsedSource`'s `n;1;` prefix preserved.
+
+```
+scrub, first run  -> 2041 registry values moved onto C: (0 hard-linked / 519 copied, 0 dead ones dropped)
+Wine's own view   -> per key, Z: values 680 -> 0; C:\windows\Fonts values 522 distinct, 0 of them missing on disk
+SourceList\Net\1  -> C:\Windows\Installer\ ; LastUsedSource -> n;1;C:\Windows\Installer\ ; PackageName kept
+scrub again       -> 0 host-path values left in the hives, exit 0, nothing imported   (idempotent)
+probe / status    -> hostpaths=0
+```
+
+Three things that cost time and are easy to get wrong:
+
+- `reg import` **silently does nothing** if the generated file has no `Windows Registry Editor Version 5.00`
+  header: `reg` reports success, the count afterwards is unchanged. Always read the value back through
+  `wine reg query`, never trust the exit status.
+- The hives on disk lag the running wineserver. `scrub` starts with `wine wineserver -w` so it reads flushed
+  data; without it a fresh install's scrub can race the installer's last `wine` call and be overwritten when the
+  server exits.
+- The font table is **not** re-derived from the host at boot: a hand-written `reg add` under
+  `Windows NT\CurrentVersion\Fonts` survived a fresh wine process and a `wineboot -u`, so a scrub is not undone by
+  the next session.
+
+
+#### The identity series is live — landed 2026-12-06 ~10:15, checks run after the last edit
+
+The saved runner is the source build (`wine-12.0rc1-h1`), so `identity_patched` is true and `play` calls
+`identity_write` on its own (silent when `identity.env` is unchanged: the `.mabi-identity` md5 gate).
+`identity reset` drew a fresh set and wrote it. Two hunks added on top of yesterday's patch, then rebuilt
+incrementally (`make -j12 && make install`, 4 s) into the runner:
+
+- `dlls/mountmgr.sys/device.c` — a volume's mount id becomes its 4-byte serial instead of the Unix mount
+  path, so `MountedDevices` carries a signature and the mount-manager ioctls stop carrying `../drive_c`.
+- `programs/wineboot/wineboot.c` — one helper (`get_configured_smbios_value`) now feeds the
+  `Software\Wine\Identity\SMBIOS` override to `SystemBiosDate`/`SystemBiosVersion` under
+  `HARDWARE\DESCRIPTION\System` as well as to the `...\BIOS` values, so the two keys cannot disagree;
+  `set_value_from_smbios_string` calls the same helper.
+- `core/start_mabi.sh` `identity_gen` — draws the machine: GIGABYTE AERO 15 X9, board `AERO 15 X9` rev `1.0`,
+  BIOS `FB11C` dated 07/15/2019, `SystemBiosVersion = "GIGABYTE - 20190715"`, SKU/Version/Family left as the
+  vendor's `To be filled by O.E.M.`. It is a **Coffee Lake-H laptop** because that is what the CPU surface
+  this prefix already publishes (`Intel64 Family 6 Model 158 Stepping 10`, `Intel(R) Core(TM) i7-9750H`,
+  GenuineIntel, 2592 MHz) demands: an AM4 board next to that string is a contradiction, and the first draw
+  today was exactly that. Model names are deliberately not randomised — the hostname, disk serial, volume
+  serial and per-adapter MAC are what differ between prefixes. `gpu hide` (an AMD RX 7600 in a laptop) does
+  break the agreement, on purpose: it is the GPU-fingerprint A/B switch, not the pairing this is drawn for.
+
+Measured after `identity reset`, a clean remount (`stop`, `wineserver -k`) and `wineboot -u`:
+
+```
+identity        DESKTOP-RMVTA4H, disk "NVMe INTEL SSDPEKNU020TZ" serial JPR5IL9YSJ3N9CT7, C:\ 3ADF3380
+ipconfig /all   enp61s0 B0-25-AA-XX-XX-XX   wlp62s0 5C-80-B6-XX-XX-XX   (identity.env agrees exactly)
+host truth      enp61s0 b0:25:aa:xx:xx:xx   wlp62s0 5c:80:b6:xx:xx:xx   -> the answers are the drawn ones
+computer name   ComputerName / ActiveComputerName / Tcpip\Parameters\Hostname / %COMPUTERNAME% all
+                DESKTOP-RMVTA4H, where all four read POP-OS an hour earlier
+System\BIOS     GIGABYTE / AERO 15 X9 / AERO 15 X9 / FB11C / 07/15/2019 / SKU "To be filled by O.E.M."
+System          SystemBiosDate 07/15/2019; SystemBiosVersion "GIGABYTE - 20190715" (one-element multi-sz)
+MountedDevices  \??\Volume{…0043} = 8033DF3A  = LE bytes of 3ADF3380;  vol c: -> 3adf-3380
+play            up (pid 1631660 1631718) -- launcher window rendered on the patched build
+CPU (unchanged) CentralProcessor\0: Intel64 Family 6 Model 158 Stepping 10, i7-9750H, GenuineIntel, 0xa20 MHz
+```
+
+Not closed by any of this, as written then: `GetSystemFirmwareTable` does not consult the override key. That
+has since been measured and a fix is in the source tree — see "What `GetSystemFirmwareTable` answers" below.
+Nothing here has run inside a `Client.exe` session yet — the launcher is the deepest thing exercised, until
+the 20:02 session above.
+
+## What `GetSystemFirmwareTable("RSMB")` answers — measured 2026-12-06 20:40, plus the ntdll hunk for it
+
+`build/probe/smbscan.c` (+ `smbscan64.exe`, `smbscan32.exe`) asks for the table and decodes it; run in a
+throwaway prefix (`~/Games/scratch/smbpfx` — the live prefix was not touched, a wine process started there
+while NGS runs is not a cleared-safe action). Wine builds the answer itself: an 8-byte prologue
+(`calling_method, major, minor, revision, DWORD length`) then the structures, no `_SM_` entry area, 489 bytes,
+`EnumSystemFirmwareTables` reports 4; identical bytes from i386 and x64.
+
+| structure | what it answers today |
+|---|---|
+| 0 BIOS | `Intel Corp.` / `QCCFL357.0140.2021.0812.1143` / 08/12/2021 |
+| 1 SYSTEM | `Intel(R) Client Systems` / `LAPQC71B` / `K63036-304` / "System Serial Number" / SKU `BQC71BUBU6000` / family `QC`; UUID `d7:79:65:…:2e (machine-id, masked)` |
+| 2 BOARD | `Intel Corporation` / `LAPQC71B` / `K54900-303` / serial `<this install machine-id, masked>` |
+| 3 CHASSIS | `Intel Corporation` / `1.0` / "Chassis Serial Number" |
+| 4 CPU | `Socket #0` / `GenuineIntel` / `Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz` |
+
+Every earlier note in this file calling that "Wine's built-in table, byte-identical on every Wine install in
+the world" is **wrong**. In `dlls/ntdll/unix/system.c` the Linux branch of `create_smbios_data()` (:2313) reads
+this host's `/sys/class/dmi/id/*` through `get_smbios_string()`; the static-constant `#else` branch an earlier
+hunk edited (:2503) is dead code on Linux, so that hunk bought nothing. `get_system_uuid()` (:2247) reads
+`/var/lib/dbus/machine-id` — here `<this install machine-id, masked>`, this install's machine id, stable across
+reboots — and `get_board_serial()` renders those same bytes uppercase as the board serial because
+`/sys/class/dmi/id/board_serial` is root-only. So the firmware table leaks the box model, the BIOS revision
+and the machine id twice, next to a registry that says GIGABYTE AERO 15 X9.
+
+Hunk landed in the source tree (`dlls/ntdll/unix/system.c`, ~90 lines): `get_identity_smbios_string()` opens
+`\REGISTRY\MACHINE\Software\Wine\Identity\SMBIOS` with `NtOpenKey`/`NtQueryValueKey` (the unixlib links no
+`RtlInitAnsiString`/`RtlAnsiStringToUnicodeString`/`RtlUnicodeToUTF8N`, so names are widened with a local
+`asciiW()` and the `REG_SZ` data re-encoded by `utf16_to_utf8()`); `get_machine_string()` prefers the key over
+the sysfs read for the 11 BIOS / system / board / chassis strings; `get_system_uuid()` takes a drawn `UUID`
+value before it will fall back to machine-id, and `get_board_serial()` then follows it automatically.
+Not yet built: the last `make` failed on the ANSI helpers, the rewrite has not been compiled. Still to do:
+`identity_gen` has to draw `SMBIOS_UUID` (deferred — `core/start_mabi.sh` cannot be edited while a `watch`
+census has it open), then build, `cp -al` the runner to `wine-12.0rc1-h2` with only `x86_64-unix/ntdll.so`
+replaced, verify with `smbscan64` in the scratch prefix, and switch the saved runner when no session is live.
+
+## The shipped PE images are not as hardened as recorded — measured 2026-12-06 20:45
+
+`strings` on the images `Client.exe` maps (prefix `system32/*.dll` are symlinks into `wine-12.0rc1-h1`):
+
+| image | `/home/<user>…` paths | self-identifying text |
+|---|---|---|
+| `x86_64-windows/ntdll.dll` | **402** (11 inside the mapped `.rdata`) | version resource description `Wine builtin DLL`; `wine_get_version` 0 ✓ (renamed) |
+| `system32/kernel32.dll`, `kernelbase.dll` | 167 / 139 | `Wine builtin DLL` |
+| `system32/dxgi.dll`, `d3d9.dll`, `d3d11.dll` | — | 453 / 717 / 1010 `dxvk` strings, `DxvkContext`, `DxvkInstance`, tag `v3.2-11-…` |
+
+`objdump -h` still lists **8 `.debug_*` sections in the shipped PE** despite `-g0`: `strip`ing a copy takes
+`ntdll.dll` from 4 755 096 B to 745 486 B and the paths from 402 to 19. The 19 that survive are runtime
+strings, not debug info: Wine names its shared-memory sections from `__FILE__` (`dlls/ntdll/heap.c: heap.cs`,
+`exception.c: vectored_handlers_section`), so `-ffile-prefix-map` is not reaching the Windows-side
+(`x86_64-windows`) compile. Two build-recipe steps close most of it, no source change: strip the shipped
+`*-windows` images, and pass the prefix map to that compile too.
+
+## What NGS's own visible modules name — read off the files, 2026-12-06 20:45
+
+`Client.exe` is packed (`.Mycode` section; 38 import entries, none resolvable) and the BlackCipher engine
+lives in encrypted blobs (`appdata/BlackCipher/BlackCall64.aes`, `BlackCipher64.aes`, `BlackXchg.aes`,
+`NGClient64.aes`, `config.bc`; the `.log` files are ciphertext with repeated blocks). The unencrypted pieces
+that map into `Client.exe` name these:
+
+| module | APIs it names |
+|---|---|
+| `nps64.dll` — the shield image the census sizes (739 044 B this session) | `GetLocaleInfoEx/W`, `GetTickCount64`, `QueryPerformanceCounter` |
+| `nmcogame64.dll` | `GetFileVersionInfoA`/`SizeA`, `GetLocalTime`, `GetLocaleInfoEx`, `GetTickCount*`, `QueryPerformanceCounter`, `VirtualQuery` |
+| `nmconew64.dll` | `GetAdaptersInfo` (adapters/MAC), `GetVolumeInformationW` (volume serial), `GlobalMemoryStatus`/`Ex` (RAM), `CreateToolhelp32Snapshot` + `Process32FirstW/NextW` (process list), `GetFileVersionInfoA`, `VirtualQuery`, locale/time |
+| `bdcap64.dll` (screen capture, 15.8 MB, Intel IPP sections) | `GetVolumeInformationA`, `DwmIsCompositionEnabled`, `VirtualQuery`, `QueryPerformance*`, and CUDA: `cuDeviceGetCount/GetName/GetAttribute/ComputeCapability` |
+
+None of those four contains `GetSystemFirmwareTable`, `SetupDi*`, WMI or any Linux path string — so the
+firmware-table read, if it happens, is inside the encrypted engine. It is still worth closing: the answer is
+currently this box.
+
+## The last client session — 2026-12-06 01:09→01:20 (findings recorded, nothing landed)
+
+Recorded only: no script, config or prefix change was made after this session, and the `watch` census
+started for it is still running (pids 814925 / 814935, ends at 7200 s or when the last process exits).
+
+**The stack that was actually running**, read off the live processes and `session.log`, not off the command
+line I typed:
+
+| piece | value |
+|---|---|
+| wine build | `~/Games/runners/wine-12.0rc1` — `wine-12.0-rc1`; proof: `client.exe`'s loader was `wine-12.0rc1/files/lib/wine/x86_64-unix/wine-preloader`, `wineserver` from the same build, `MABI_RUNNER=` in the client's own environment |
+| GPU build | `~/Games/runners/GE-Proton11-16-x86_64` (saved `GPUBUILD`). `wine-12.0rc1` ships no `files/lib/wine/dxvk` at all, so every D3D/Vulkan dll in the prefix comes from the GPU build |
+| prefix | `~/Games/mabinogi/pfx` (`#arch=win64`), the verified 16 GB install |
+| DXVK for `Client.exe` | `v3.2-11-ga541938e36e0587-GE-Proton(dirty)`; prefix `d3d9.dll` 6 615 040 B md5 `e1ecbe817e1e…` — md5-identical to GE-Proton11-16's copy (`dwproton-11`'s is `d23faaf77df7…`, `dwproton-10`'s `e7ea51d93ec7…`) |
+| swapchain | `1912x936`, 3 images (`session.log` lines 1183+; final `Game: Client.exe` block) |
+| pins | `WINEDLLOVERRIDES=winemenubuilder.exe=d;d3d9,d3d11,d3d10core,dxgi,d3d8=n;d3dx9_43=n` — the last entry is new, carried by `MABI_DLLOVERRIDES` |
+| `system32/d3dx9_43.dll` | the client's own `appdata/D3DX9_43.dll`: 2 401 112 B, PE32+ (DLL) x86-64, no `Wine builtin DLL` marker, so `link_runner_dlls` skips it and it survives a runner switch |
+| rest of the library set | `DXVK_DLLS` (5, pinned) + `VKD3D_DLLS` (2, copied unpinned) + `libvkd3d-*` + `nvapi64 nvofapi64 openvr_api_dxvk` + ICU 68, the 15 `RUNTIME_DLLS` re-pinned to the runner's copies, xalia (`PROTON_USE_XALIA=1 XALIA_SUPPORTED_ONLY=1`), `/dev/ntsync` live, `DXVK_CONFIG=dxvk.maxFrameRate = 144; dxvk.hud = fps` |
+| GPU reporting | **not** hidden: no `DXGI: Hiding actual GPU` line in this run's block (`mabi.env` has no `dxgi.hideNvidiaGpuInfo`), unlike the known-good Lutris config — still an open variable |
+| machine identity | never applied: no `pfx/.mabi-identity`, no `identity.env`. The identity patch series is inactive, so this result is independent of it |
+
+**The cause of the untextured world.** `d3dx9_43` is a Wine builtin, and which copy answers for it differs by
+wine build: dwproton's wine-10 resolves the client's import to the app-directory copy, wine-12.0rc1 resolves
+it to the builtin — and the builtin drags Wine's whole second D3D stack into the same process.
+
+| the client's mapped images | wine-12, builtin reachable (broken) | wine-12 with `d3dx9_43=n` (this session) |
+|---|---|---|
+| D3DX9 | `system32/d3dx9_43.dll` → the runner's builtin | `…/Nexon/Library/mabinogi/appdata/D3DX9_43.dll` (native) |
+| brought in with it | `d3dcompiler_43`, `d3dxof`, **`wined3d`**, **`opengl32`** | none — count 0 for that whole family |
+| D3D9 device | `system32/d3d9.dll` + `dxgi.dll` (DXVK) | identical |
+
+That is two D3D9 stacks in one process: the device, the scene and the presented image are DXVK's, while every
+texture, font atlas and sprite the client builds through D3DX9 lives in a wined3d device DXVK never shows —
+flat grey ground, black band for the sky, a `Message` dialog with a title and no body text, a double-drawn
+membership line, then frozen on `Logging in…`. With the name pinned native and a real Windows copy in place:
+zero `wined3d`/`opengl32` images, no `pending losable resources` line in the log at all, in-world with
+textures and the DXVK fps HUD holding the 144 cap (user screenshot), ≥167 s of uptime at 3.85 GiB RSS.
+`bash -n` clean; no rebuild of Wine was involved — the same `wine-12.0rc1` binary, prefix and DXVK.
+
+**What the section below got wrong.** The two stray `export`s explain *why wine-12 was in use*, not why the
+world had no textures. `dxvk.numCompilerThreads = 1` is not the cause: the identical symptom reproduced on
+this prefix, whose `mabi.env` holds only the frame cap and the HUD. The scratch-prefix and mixed-builtin
+observations there stand; the render diagnosis does not.
+
+**The session as the census recorded it.** Files: `logs/ngs-watch-20261206-011340.{csv,detail.txt}`,
+`logs/ngs-watch-20261206-011619.{csv,detail.txt,-sockets.txt}` (362 KB of 2 s TCP samples).
+
+```
+01:15:43  launcher_s=3   game_s=3   procs=10 game=1 shield=638524 bc_mods=2 threads=69 tcp=5 socks=12 aes=1 surfaces=6
+01:18:22  launcher_s=3   game_s=2   procs=10 game=1 shield=638604 bc_mods=2 threads=68 tcp=5 socks=12 aes=1 surfaces=6
+01:20:24  launcher_s=125 game_s=124 procs=8  game=0 shield=659060 bc_mods=0 threads=0  tcp=0 socks=0  aes=0 surfaces=0
+01:22:25  launcher_s=246 game_s=-1  procs=8  game=0 …
+```
+
+- An in-world client is 10 prefix processes (1 launcher UI, 1 game, 8 launcher-family), with NGS's shield
+  image at 638 KB, **2 BlackCipher mods**, 68–69 game threads, 5 TCP / 12 sockets, and peers
+  `3.15.105.135:443`, `3.17.54.216:443`, `35.165.11.5:8913`, `35.160.179.201:11021`, `54.214.176.167:8002`.
+- The client seen at 01:18:22 was gone by 01:20:24, with the launcher alive and the shield image *grown* to
+  659 060 B while its mods went to 0 — the shape the census was written to catch. The user was closing the
+  session at that moment, so **kick vs. clean exit is not established**: no crash-dump or `session.log`
+  exit-status check was run, and the two rows sample the client only at 2 s and (absent) 124 s.
+- Only one row per 120 s: a client that lives under two minutes can be missed entirely. For the next
+  measurement use `watch 10` (the script's own default), not 120.
+
+**Drift I introduced during that session, and the rule it teaches.** At 01:13:40 I started a census with the
+plain saved config; `link_runner_dlls` runs for *every* subcommand, so it relinked 619 `system32` builtins to
+`dwproton-10.0-26` while the wine-12 session was live. Ownership in the prefix now reads
+
+```
+system32: 673 dwproton-10.0-26 · 35 GE-Proton11-16 · 32 wine-12.0rc1
+syswow64: 667 dwproton-10.0-26 · 45 GE-Proton11-16 · 30 wine-12.0rc1
+```
+
+Already-mapped modules are unaffected, but Wine resolves a builtin by path *at load time*, so the clients that
+started at 01:15:40 and 01:18:22 — spawned by a launcher still running wine-12's preloader — were loading
+dwproton-10's builtins. Their rows are not clean comparisons; the maps dump quoted above (client pid 805122,
+01:11) **is**, taken inside the clean window 01:09:30→01:13:40. Rule: while a session is live, drive the
+script with `MABI_NO_PIN=1` (plus the matching `MABI_RUNNER=`) so nothing repoints the prefix under it.
+
+**Open at the time; item 1 landed later the same day (see "Landed for the wine-12-only work").**
+
+1. ~~Put `d3dx9_43` in the pinned-native set and place the client's own copy, keeping the name out of
+   `link_runner_dlls`' relink sweep.~~ Done: `GAME_OWNED` + `game_dll_src`/`game_dll_stale`/`link_game_dlls`,
+   both relink sites, `dll_overrides`, `status`, `probe`.
+2. Decide whether wine-12.0rc1 replaces the saved pair, and re-run the identity question separately — this
+   render fix says nothing about NGS tolerance.
+3. Re-measure the in-world session at `watch 10`, and establish whether the ≤124 s exit was the user or NGS.
+4. `identity_write`'s silent no-op was fixed earlier in this session (`:305-313,322`, `bash -n` only): its
+   behavioural proof is still the missing `identity : drew a fresh identity into …` line, i.e. no launch has
+   exercised it since.
+
+## The rendering failure of 2026-12-05 — resolved 2026-12-06
+**The render question below is superseded** by the section above: the same untextured client reproduces on
+this prefix with this wine-12.0rc1 and this DXVK, and the cause is Wine's builtin `d3dx9_43` bringing
+`wined3d` + `opengl32` into the process. The prefix/target drift recorded below is real and still worth
+reading; `dxvk.numCompilerThreads = 1` is not the cause.
+
+**Cause: two `export`s left in an interactive shell, not a missing runtime.** The client came up and painted
+only *untextured* geometry — flat grey ground plane, a black band where the sky goes, a `Message` dialog with
+its title but no body text — then sat frozen on `Logging in…`. Measured against the working prefix on the same
+box, nothing was absent: the eight pinned D3D/Vulkan dlls are md5-identical in both prefixes, the VC++/UCRT set
+is the same 15 files, the client is 16 GB / 2891 files / `10200.manifest.hash` in both, and `Client.exe`'s own
+DXVK logged only `Found device: NVIDIA GeForce RTX 2070`. What differed was the *target*: those runs drove the
+scratch prefix `~/Games/mabi-wine12` (created by `wine-12.0rc1`, still holding 19 of its 740 `system32` links
+inside that build) with `wine-12.0rc1`, and the A/B with GE-Proton's wine-11 — never the saved pair — against
+that folder's `mabi.env`, which carries `dxvk.numCompilerThreads = 1`, one shader-compile thread.
+`MABI_GAMEDIR` and `MABI_RUNNER`, exported for the wine-12 experiment, outrank
+`~/.config/mabinogi-launcher/config` for every later command in that shell, so the drift was invisible: the
+config went on naming `dwproton-10.0-26` + `GE-Proton11-16`. Unset and re-run and it renders: `wine-10.0
+(CachyOS)` with DXVK 3.2-11 pinned on `~/Games/mabinogi/pfx`, textured world, no stall, HUD and 144 cap as
+configured (user-confirmed).
+
+Measured on the way, worth keeping:
+
+- `WINEDLLOVERRIDES` carrying `NxOverlay_x64=;NxOverlay=` is a dead end. The launcher comes up, login works,
+  and clicking Play spawns *no client*: census row `game_s=-1 procs=7 launcher=7 game=0 bc_mods=0`, nothing in
+  `AppData/Local/CrashDumps`, `session.log` never logs `Game: Client.exe`. Put those two entries back and the
+  next click launched it. Nexon's overlay is not removable that way, so it is not a way to shrink the
+  anti-cheat surface either.
+- The scratch prefix's log carries `D3D9DeviceEx::Reset: Device reset failed due to pending losable resources.
+  Remaining resources: 1` ×4 plus endless `Presenter: Got VK_SUBOPTIMAL_KHR, recreating swapchain` at 1912x936
+  while the mapped window is 1568x799. Not reproduced on the verified pair; still open (see Known below).
+- There is no objective black-screen detector through X11 here: `XGetImage` on the root window fails under
+  Xwayland, so a pixel-sampling watchdog dies at once. The presenter lines in `session.log` are the signal.
+
+**Fixed:** `env_oneoff` (`core/start_mabi.sh:139-145`) names every inherited `MABI_*`; `play` prints it in the
+launch banner (:873), `status` prints it under the prefix line (:1252), and `probe` answers `oneoff=` (:1243)
+for the web interface. Verified with `bash -n`, and with `status` twice under `env -i`: a clean environment
+resolves `dwproton-10.0-26` + `~/Games/mabinogi/pfx` and prints no such line; re-exporting
+`MABI_GAMEDIR`/`MABI_RUNNER` prints `one-off     : MABI_GAMEDIR=… MABI_RUNNER=… (from the environment, nothing
+saved)`.
 
 ## The problem that was open on 2026-12-03 — resolved 2026-12-04
 
@@ -182,3 +802,144 @@ Launcher side (inside the prefix, under `drive_c/Program Files (x86)/Nexon/Nexon
   check reports the same fact as an explicit FAIL.
 - `busybox` exists as `/usr/bin/busybox` but is not dpkg-owned (`dpkg-query` says not-installed); the
   interface needs it and works.
+- The window-geometry `Reset` failure (`pending losable resources` ×4, `VK_SUBOPTIMAL_KHR` swapchain churn at
+  1912x936 against a 1568x799 window) was measured on the wine-12 runs whose client had `d3dx9_43` going to the
+  builtin; the fixed session logged **no** such line at all (`session.log`, count 0) at the same 1912x936. It
+  tracks the broken-D3DX9 state, not the wine build.
+- **Both prefixes are mixed-builtin.** `~/Games/mabinogi/pfx` after the last wine-12 launch: 651 `system32` and
+  668 `syswow64` links into `wine-12.0rc1`, 35/45 still into `GE-Proton11-16`, 54/29 into `dwproton-10.0-26`
+  (leftovers are names that build does not ship). `~/Games/mabi-wine12/pfx`: 721 into `GE-Proton11-16`, 19 into
+  `wine-12.0rc1`. Every subcommand relinks unless `MABI_NO_PIN=1` (`core/start_mabi.sh:389`); a run in the
+  scratch prefix can never be compared against the main one.
+- The web interface has no display for the new `oneoff=` probe key, so the drift it now reports is invisible in
+  `ui/` while visible in the terminal.
+- The `d3dx9_43` native pin is now **script state** (landed 2026-12-06, `GAME_OWNED`/`dll_overrides`), so every
+  route that goes through `core/start_mabi.sh` — terminal, web UI, AppImage — gets it. `install_mabi_debian.sh`
+  has no equivalent step (the client's own copy does not exist at install time; the `play` self-heal places it
+  on the first launch after the client is downloaded) and its `--check` does not look at that name yet.
+- `watch` defaults to 10 s but I ran 120 s, so a client that lives ~2 minutes is sampled once. The last
+  session's exit (client gone between the 2 s and 124 s rows, launcher alive, shield image 638 604→659 060 B,
+  BlackCipher mods 2→0) is **unattributed**: kick vs. user closing it, no crash-dump or exit-status check ran.
+- `watch` is still running for this prefix (pids 814925 / 814935, `watch 120 7200`, started 01:16): it ends on
+  its own at 7200 s or when the prefix owns no processes.
+- The identity patch series (`build/wine-12.0rc1-identity.patch`, regenerated 2026-12-06: 18 files / 971 lines —
+  the saved copy listed only 3 and was stale) is exercised at the launcher level and every answer was verified
+  (section above), but **never against a live `Client.exe` session**, and `GetSystemFirmwareTable` still serves
+  ntdll's own SMBIOS blob rather than the override, so a client that parses the table sees the Intel NUC.
+- `README.md:229` and `core/README.md:80` quote uptimes as "at the kick"; they are times to the *client
+  disappearing*. The 2026-12-06 session measured the cut itself (08:29:01, `11021` and `8002` in the same
+  sample, 21m16s in) and the client outlived it by 63 s because the user closed it. Docs not updated.
+
+## **4h49m with no revocation** — the run that ended at 00:52, 2026-12-07: the longest yet, and it closed on the client's own terms
+
+`Client.exe` pid 1780115 ran **20:02:26 → 00:52:0x**, 4h49m; census `logs/ngs-watch-20261206-234009.csv`
+(15 s rows, cap 4 h) with a 2 s socket sampler and a `GAME_GONE`/`CLIENT_EXIT` watcher. That is 3× the longest
+cut ever measured here (95m30s, wine-10) and ~11× the median. **Nothing cut it**: the client left the world on its
+own terms. **Confirmed 2026-12-07: the user logged out with the in-game exit**, so R00-baseline is a clean
+4h49m28s in world with no revocation, no cut and no crash — three times the longest survival measured on this box.
+The second-precise ordering from the 2 s sampler:
+
+| time | event |
+|---|---|
+| 00:51:52 | chat `52.41.162.90:11023` still ESTAB (fd 489); game `54.214.176.167:8002` still ESTAB |
+| 00:51:52→54 | chat connection closes (fd 489 gone from the 00:51:54 sample) |
+| **00:51:54.341** | the client writes its **character-select portrait** (`Temp\381E.tmp`, 98 304 B) — the screen it shows when it is out of the world |
+| 00:51:54→56 | game `:8002` closes (last ESTAB row 00:51:54) |
+| 00:51:56 | the client is still working: **new** connection fd 424 → `34.208.111.89:80`, and `52.192.97.213:443` re-established on a fresh fd (496, replacing 504) |
+| 00:51:58→00:52:00 | its remaining HTTPS connections (`3.17.54.216:443` ×2) close one by one; 3 sockets left, then fewer |
+| 00:52:02.636 | last write to `BlackCipher64.log` (+12 580 B for the run, `BlackCall64` +10 672, `NGClient64` +2 536) — the anti-cheat flushing its own records |
+| 00:52:10 | census sample: no game process. Watcher: `CLIENT_EXIT 00:52:19`. Launcher still up (7 processes) |
+
+Contrast with the measured revocation of 08:29:01 the same day (`logs/ngs-watch-20261206-080652-sockets.txt`):
+`35.160.179.201:11021` and `54.214.176.167:8002` were ESTAB at 08:28:59 and **every** `client.exe`-owned socket
+was gone in the very next 2 s sample — **0 owned lines for the 63 s the client then lived**, sitting at character
+select (portrait `CF8F.tmp` 08:29:01.669). A revocation takes the whole socket set at once and leaves a
+socket-less client; this run closed sockets progressively over 8 s while still making new connections, which is a
+client-side shutdown, not a kick. `BlackXchg.log` (the NGS exchange log) stayed at 31 756 B across all three
+dumps of the run — no re-handshake, no renegotiated session.
+
+Zero `FIN_WAIT`/`CLOSE_WAIT`/`LAST_ACK` in the 47 777 socket lines is **not** evidence of an RST: the sampler runs
+every 2 s and those states last 1-2 s, so it can step straight over them. The ordering above is the signal.
+
+### The character-select portrait: a second-precise "left the world" marker (new instrument)
+
+`pfx/drive_c/users/steamuser/AppData/Local/Temp/####.tmp` — always exactly **98 304 bytes**, a 128×256 JPEG of the
+selected character, one per session end, all 12 hashes distinct (so real renders, not cached art). Written whenever
+the character-select screen renders: on leaving the world, and **again every 30 min while that screen stays up** —
+`2a77.tmp` 12-05 19:59:07.544 and `e0.tmp` 20:29:07.506 are 30 min apart to the 100 ms, which is what proves the
+client was still alive and at character select 30 min after that session's connection died.
+
+Two consequences for the record:
+
+1. **The 4h49m run never left the world.** One portrait in the whole of 2026-12-06-afternoon/12-07-early-morning,
+   at 00:51:54, i.e. at the end. A revocation throws the client back to character select (the 08:29 case), so the
+   absence of a portrait during the run covers the 22:17-23:40 gap where no census was running.
+2. **Process death is not the kick.** Census `ngs-watch-20261205-193232.csv` has `game=1` in 231 of 240 rows,
+   continuously 19:32:49 → 20:45:55, while its `g_tcp` fell 6 → 2 — the client lived 47 min past its
+   19:59:07 world-exit. So the *time to the cut* table earlier in this file (wine-11 / wine-10 / wine-12 rows) gives
+   upper bounds on the connection, not the cut. From now on `watch` reports `cs_age` (seconds since the newest
+   portrait, `-1` if none) in every row, and `ngs_snapshot` copies the newest three portraits next to the
+   anti-cheat dump.
+
+### The `.log` ciphertext, measured block-wise (checklist item now closed)
+
+16-byte block census of `logs/bc-20261206-2002-event/` vs the live dump at 00:10 (`-alive2`):
+
+| file | size | blocks | blocks inside a repeat | top repeat | blocks absent from the live dump |
+|---|---|---|---|---|---|
+| `BlackCall64.log` | 324 060 | 20 253 | 6 326 (31.2 %) | ×14 | 496 |
+| `BlackCipher64.log` | 353 260 | 22 078 | 4 396 (19.9 %) | ×8 | 700 |
+| `BlackXchg.log` | 31 756 | 1 984 | 264 (13.3 %) | ×3 | 0 |
+| `NGClient64.log` | 82 876 | 5 179 | 452 (8.7 %) | ×3 | 144 |
+
+Byte-level autocorrelation on the last 32 KiB of each file shows **fixed record sizes**: the strongest lags are
+40 (39.8 % of bytes equal to the byte 40 later) for `BlackCipher64`, 48/208 for `BlackXchg`, 112/116/224 for
+`BlackCall64`, 156/312/104 for `NGClient64`. So these are constant-length encrypted records, deterministic: the
+same plaintext record gives byte-identical ciphertext, which is why block-wise differencing works.
+
+The **repeating-XOR-key hypothesis is dead**: entropy is 7.94–7.95 bits/byte, the maximum per-column byte frequency
+at the best period is 0.027–0.089 (a repeating pad over ASCII would give ≫0.3), and `c[i]^c[i+L]` is printable only
+24.6–39.8 % of the time — the same as random. So it is not a repeating pad over text; crib-dragging has no handle.
+What is usable is the structure: record size, repeated-record count, and the set of blocks unique to one dump —
+plus `BlackXchg.log` as a free tripwire, since it only moves when NGS re-handshakes.
+
+## The display path, measured 2026-12-07 01:35 — and `build/probe/dxvkcfg64.exe`
+
+Session stack: `cosmic-session` (2015) → `cosmic-comp` (2096, 8.5 % CPU idle, 350 MB) → **`Xwayland :1 -rootless`**
+(2127). So this is a Wayland session and `DISPLAY=:1` is Xwayland: every game frame is drawn by the dGPU, then
+composited by `cosmic-comp`, then scanned out by the iGPU.
+
+DRM topology, read from `/sys/class/drm`:
+
+| card | driver / PCI id | connectors |
+|---|---|---|
+| `card0` | `nvidia`, `10DE:1F10` (RTX 2070 Max-Q) | `DP-1`, `DP-2`, `HDMI-A-1` — all **disconnected** |
+| `card1` | `i915`, `8086:3E9B` (UHD 630) | **`eDP-1` connected**, `intel_backlight` present |
+
+That is why the 4h49m run logged 61 `i915 … Atomic update failure on pipe A`: the panel hangs off the iGPU, so each
+frame crosses devices (2070 renders → copy → i915 scanout) and the i915 scanout deadline is what slips. The dGPU has
+three physical outputs sitting unused — an external monitor on `card0` removes the copy, the compositor hop and the
+i915 path in one move. Nothing was changed; the cable work is the user's.
+
+`build/probe/dxvkcfg64.exe` (source `dxvkcfg.c`, `x86_64-w64-mingw32-gcc -O2 -s -o dxvkcfg64.exe dxvkcfg.c -ld3d9`,
+run `MABI_NO_PIN=1 core/start_mabi.sh wine build/probe/dxvkcfg64.exe`) closes the loop between "I set a DXVK option"
+and "the renderer used it": it loads `d3d9.dll` and prints DXVK's own two blocks. Measured with the staged config,
+`Found config env` and `Effective configuration` both carry all three keys (`dxvk.maxFrameRate = 60`,
+`dxvk.hud = fps,frametimes`, `dxgi.maxFrameLatency = 2`) — live, not typos. It also reports what a Windows process
+is told about the GPU, the same surface `NxOverlay_x64` / `NexonAnalytics64` can read:
+
+* **adapter count 1** — the iGPU is not visible to D3D9 at all (a Windows hybrid client normally sees two).
+* adapter 0 = `NVIDIA GeForce RTX 2070 with Max-Q Design`, vendor `0x10de` device `0x1f10`: **not hidden**, unlike the
+  old `-pcos` build, which logged `DXGI: Hiding actual GPU, reporting 0x1002 / 0x73df`.
+* `GetAdapterIdentifier` driver version **32767.65535.65535.65535** — DXVK's placeholder. No Windows driver reports
+  that, and this is a field the game's own telemetry reads.
+* desktop mode 1920x1080 @ 144 Hz.
+
+Negative result, recorded so nobody re-tests it: `__NV_PRIME_RENDER_OFFLOAD=1` and `__GLX_VENDOR_LIBRARY_NAME=nvidia`
+are already in `wine_env`; repeating them on the command line changes nothing — the
+`libEGL warning: pci id for fd 33: 10de:1f10, driver (null)` / `egl: failed to create dri2 screen` lines are Mesa's
+EGL probing the NVIDIA PCI device, 5 occurrences in both runs, and no live Wine process maps `swrast`/`swl_dri`, so
+nothing is falling back to software GL.
+
+Preflight after all of it: `core/install_mabi_debian.sh --check` → **nothing is missing**; `wine-12.0rc1-h1`,
+`gpu dlls GE-Proton11-16 (v3.2-11)`, client 16 G, toggles line exactly as staged.

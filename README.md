@@ -171,6 +171,14 @@ nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi
 | `MABI_PORT` | `41777` | first port to try (+1…+3 after it) |
 | `MABI_VERSION` | `$PWD/version`, else `development` | header pill; `build/appimage.sh` writes that file |
 
+An `export MABI_GAMEDIR=… MABI_RUNNER=…` outranks the saved config for **every later command in that shell**,
+not only for the A/B it was typed for: measured 2026-12-06, two such exports pointed a whole session at a
+different prefix and wine build while the config went on naming the verified pair, and a working install
+looked broken (row in `core/README.md` → Troubleshooting). `play` now prints `one-off from the environment,
+nothing saved: …`, `status` prints `one-off     : …`, and `probe` answers `oneoff=` whenever any `MABI_*` is
+inherited. A variable prefix on one call — `MABI_RUNNER=name ./core/start_mabi.sh play` — remains the way to
+set an override that cannot outlive the command.
+
 ## When the window is not there
 
 | symptom | cause and fix |

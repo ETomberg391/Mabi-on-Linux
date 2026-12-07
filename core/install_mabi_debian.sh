@@ -267,7 +267,12 @@ wt_run() { # wt_run <verbs...> - winetricks, unattended
   # -q is not cosmetic: it sets W_OPT_UNATTENDED, which is what makes the vcrun verbs expand their
   # ${W_OPT_UNATTENDED:+/q} - without it msiexec and the redistributor bundles run interactively and
   # put eight "installing Visual C++ ..." windows on the desktop, where they sit until someone clicks.
-  WINEPREFIX="$PREFIX" WINE="$WINE" WINETRICKS_SUPER_QUIET=1 WINEDEBUG=-all "$WINETRICKS" -q "$@"
+  # W_CACHE puts winetricks' downloads inside the prefix. msiexec records the folder an MSI came out of
+  # as that package's InstallSource/LastUsedSource, so the host default leaves
+  # `Z:\home\<user>\.cache\winetricks\vcrun2015\` in the registry for anything reading the machine;
+  # inside the prefix the same record reads `C:\windows\temp\wt\vcrun2015\`.
+  WINEPREFIX="$PREFIX" WINE="$WINE" WINETRICKS_SUPER_QUIET=1 WINEDEBUG=-all \
+    W_CACHE="$PREFIX/drive_c/windows/temp/wt" "$WINETRICKS" -q "$@"
 }
 
 pfx_settle() { # pfx_settle - wineserver writes the registries when its clients let it go, so a
@@ -780,7 +785,10 @@ elif [ -t 0 ]; then
     done
     ok "client: $client"
   else
-    client=$(ask "Download the client into which folder" "$GAMEDIR/client")
+    # The launcher's own default (inside the prefix) is the Windows-plausible answer: the folder the
+    # client lives in is part of what the client reports about the machine, and
+    # `Z:\home\<user>\Games\mabinogi\client` is unmistakably not a Windows path.
+    client=$(ask "Download the client into which folder" "$INSTALL")
     client=${client/#\~/"$HOME"}
     mkdir -p "$client" || die "cannot create $client"
     ok "client folder ready: $client"
@@ -798,14 +806,15 @@ printf '  launcher  %s\n' "$LAUNCHER"
 printf '  game      %s (%s)\n' "$client" "$([ -d "$client" ] && du -sh "$client" 2>/dev/null | cut -f1 || echo 'not downloaded yet - the launcher does it after login')"
 printf '  toggles   %s\n' "$([ -f "$ENVF" ] && tr '\n' ' ' <"$ENVF" || echo '(no mabi.env: DXVK runs with its own defaults)')"
 printf '  logs      %s\n' "$LOGS"
-# The answers an anti-cheat client hashes into a machine fingerprint -- adapter MAC, disk serial, hostname --
-# come from the host kernel unless Wine is the patched build (build/wine-12.0rc1-identity.patch), which reads
-# them out of HKLM\Software\Wine\Identity instead. Say which case this runner is, rather than let it be a
-# surprise later: core/start_mabi.sh identity draws and writes a per-prefix set.
+# The answers an anti-cheat client hashes into a machine fingerprint -- hostname, adapter MAC and name, disk
+# model and serial, volume serial, board and BIOS strings -- come from this host unless Wine is the patched
+# build (build/wine-12.0rc1-identity.patch), which reads them out of HKLM\Software\Wine\Identity and
+# drive_c/.windows-serial instead. Say which case this runner is, rather than let it be a surprise later:
+# core/start_mabi.sh identity draws and writes a per-prefix set.
 if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x86_64-windows/iphlpapi.dll" 2>/dev/null; then
-  printf '  identity  %s answers MAC / disk serial / hostname from the prefix; core/start_mabi.sh identity draws one\n' "${RUNNER##*/}"
+  printf '  identity  %s answers hostname / MAC / disk, volume and BIOS strings from the prefix; core/start_mabi.sh identity draws one\n' "${RUNNER##*/}"
 else
-  printf '  identity  %s is unpatched: Wine answers MAC / disk serial / hostname from this host (see build/wine-12.0rc1-identity.patch)\n' "${RUNNER##*/}"
+  printf '  identity  %s is unpatched: Wine answers hostname / MAC / disk, volume and BIOS strings from this host (see build/wine-12.0rc1-identity.patch)\n' "${RUNNER##*/}"
 fi
 if [ "$CHECK_ONLY" = 1 ]; then
   if [ $PROBLEMS -gt 0 ]; then
@@ -821,6 +830,12 @@ fi
 runner_sh=$(dirname "$(realpath "$0")")/start_mabi.sh
 [ -x "$runner_sh" ] ||
   die "setup is done, but start_mabi.sh is not next to this script - it is the file that plays the game"
+# A prefix created on this box ends up with this host's filesystem written into its registry: Wine's
+# font table (2040 values whose data is `Z:\usr\share\fonts\...`) and the folder Windows Installer
+# recorded for every MSI it ran. Neither string is ever a Windows path, and both are readable by
+# anything that inspects the machine, so move the files onto C: before the launcher's first run.
+say "moving host paths onto C: in the prefix's registry"
+env MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" "$runner_sh" scrub
 if [ "$RUN_AT_END" = 1 ]; then
   say "setup complete - starting $runner_sh"
   exec env MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" "$runner_sh"
