@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# build/wine12-h1.sh -- rebuild the wine build this project is verified on.
+#
+#   ./build/wine12-h1.sh                 fetch, patch, compile, install (~30-60 min, 1.7 GB installed)
+#   ./build/wine12-h1.sh --check         everything except compiling: fetch, verify, patch, configure
+#   ./build/wine12-h1.sh --name NAME     install as ~/Games/runners/NAME (default wine-12.0rc1-h1)
+#   MABI_RUNNERS=/path ./build/wine12-h1.sh    a different runner folder (same one the scripts read)
+#
+# Why this has to be compiled rather than downloaded: the pairing that plays Mabinogi on this box is
+# wine-12.0-rc1 with build/wine-12.0rc1-identity.patch applied, plus GE-Proton11-16's DXVK v3.2-11
+# pinned into the prefix -- see "The configuration verified working on this box" in core/README.md.
+# No upstream release carries that patch. It changes what the Windows API says about the machine:
+# GetSystemFirmwareTable (SMBIOS), the storage-device identity behind IOCTL_STORAGE_QUERY_PROPERTY,
+# adapter names/MACs from iphlpapi, volume serials, the computer name and the version keys -- the
+# values an anti-cheat client folds into a machine fingerprint. STATUS.md carries the measurements.
+#
+# The compiler flags are part of the result, not cosmetics: -g0 -fno-ident
+# -ffile-prefix-map=<src>=. and -Wl,--build-id=none keep the local build path, the compiler banner and
+# an ELF build-id out of what gets shipped, so the runner's own files say nothing about the machine that
+# built them and match a rebuild. --enable-archs=i386,x86_64 is not optional either: the Mabinogi client
+# is 32-bit, so it needs the i386 tree (wow64 on wine 12).
+#
+# Needs (Debian-family): curl, tar, xz, patch, make, gcc, bison, flex, pkg-config and the -dev packages
+# wine links against; the script lists the apt command and checks the ones that break the build outright.
+set -uo pipefail
+
+HERE=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+ROOT=$(cd "$HERE/.." && pwd)
+HOME_DIR=${HOME:-/home/$(id -un)}
+
+WINE_VERSION=12.0-rc1
+UPSTREAM=https://dl.winehq.org/wine/source/12.0/wine-$WINE_VERSION.tar.xz
+# pinned from the download this box was built from; `sha512sum` of the tarball
+UPSTREAM_SHA512=11b392765c1baccc1cd904f9fa5857bb25557c781ee23e51ef38a6022c7ad843f0609418dbc03fc5fee0b15185bd9b5913ac3eb84e82e352f1a71df22e01fde8
+PATCH=$HERE/wine-12.0rc1-identity.patch
+
+RUNNERS=${MABI_RUNNERS:-$HOME_DIR/Games/runners}
+BUILDROOT=${MABI_BUILDDIR:-$HOME_DIR/Games/build}
+CACHE=$BUILDROOT/cache
+NAME=wine-12.0rc1-h1
+MODE=build
+
+die() { printf 'wine12-h1.sh: %s\n' "$*" >&2; exit 1; }
+note() { printf '  %-6s %s\n' "$1" "$2"; }
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --check)      MODE=check; shift ;;
+    --name)       [ $# -ge 2 ] || die "--name needs a folder name"; NAME=$2; RUNNER_GIVEN=1; shift 2 ;;
+    -h|--help)    sed -n '2,26p' "$0"; exit 0 ;;
+    *)            die "unknown argument: $1 (--check, --name NAME)" ;;
+  esac
+done
+
+[ -f "$PATCH" ] || die "missing $PATCH - the patch lives in the repository next to this script"
+command -v curl >/dev/null || die "curl missing"
+command -v tar   >/dev/null || die "tar missing"
+command -v patch >/dev/null || die "patch missing (sudo apt-get install -y patch)"
+
+# Which libraries to insist on is a measured question, not a guess: the list below is every pkg-config
+# module that was present on the box this runner was built on. The second list was absent there and the
+# build still succeeded (Wine's configure turns those features off), so they are reported and tolerated.
+hard="vulkan x11 xcb xcursor xi xrandr gl gnutls gstreamer-1.0 gstreamer-video-1.0"
+soft="xinerama cups libdbus-1 openssl asound wayland pcap"
+missing='' optional=''
+for pkg in $hard; do pkg-config --exists "$pkg" 2>/dev/null || missing="$missing $pkg"; done
+for pkg in $soft; do pkg-config --exists "$pkg" 2>/dev/null || optional="$optional $pkg"; done
+[ -n "$optional" ] && printf '  note   optional modules absent (their Wine features get disabled):%s\n' "$optional"
+if [ -n "$missing" ]; then
+  printf '  missing required modules:%s\n' "$missing"
+  die "install them and re-run:
+    sudo apt-get install -y build-essential bison flex pkg-config curl patch xz-utils \
+      libvulkan-dev libgl-dev libgnutls28-dev libgstreamer1.0-dev \
+      libgstreamer-plugins-base1.0-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+      libpulse-dev libudev-dev libfreetype-dev libfontconfig1-dev libxkbcommon-dev
+    and the optional ones if you want the extra features:
+      libxinerama-dev libcups2-dev libdbus-1-dev libssl-dev libasound2-dev libwayland-dev libpcap-dev"
+fi
+# No 32-bit host toolchain is needed, and this box has none: on wine 12 the 32-bit Windows side is built as
+# PE (dlls/wow64, dlls/wow64cpu, dlls/wow64win) and runs on the 64-bit ntdll, which is why the installed tree
+# has files/lib/wine/i386-windows and no i386 ELF library anywhere. The 32-bit proof is the post-install check
+# below, not a compile probe -- the Mabinogi client is a 32-bit PE.
+note ok "host has what wine 12 needs (32-bit is PE-only through wow64, no -m32 toolchain)"
+
+mkdir -p "$CACHE" "$BUILDROOT"
+# A wine build with both arch trees is ~7 GiB of objects plus a 1.7 GiB install, and finding the disk full
+# at the end of it is the worst time to learn.
+free=$(df -Pk "$BUILDROOT" 2>/dev/null | awk 'NR==2{print $4}')
+[ "${free:-0}" -ge 12582912 ] ||
+  die "not enough room to build: $(awk -v k="${free:-0}" 'BEGIN{printf "%.1f", k/1048576}') GiB free under $BUILDROOT, and a build needs about 12 GiB"
+TARBALL=$CACHE/$(basename "$UPSTREAM")
+if [ ! -f "$TARBALL" ]; then
+  printf '  ..     fetching %s (~45 MB)\n' "$(basename "$UPSTREAM")"
+  curl -fsSL --retry 3 -o "$TARBALL.part" "$UPSTREAM" || { rm -f "$TARBALL.part"; die "download failed: $UPSTREAM"; }
+  mv "$TARBALL.part" "$TARBALL"
+fi
+have=$(sha512sum "$TARBALL" | awk '{print $1}')
+[ "$have" = "$UPSTREAM_SHA512" ] ||
+  die "checksum mismatch for $TARBALL
+    expected $UPSTREAM_SHA512
+    got      $have
+  Replace UPSTREAM_SHA512 in this script only if you meant to build a different tarball."
+note ok "tarball sha512 matches the pinned value"
+
+SRC=$BUILDROOT/wine-$WINE_VERSION
+OBJ=$BUILDROOT/${NAME}
+DEST=$RUNNERS/$NAME
+if [ ! -d "$SRC" ]; then
+  printf '  ..     extracting to %s\n' "$SRC"
+  tmp=$(mktemp -d "$BUILDROOT/extract.XXXXXX") || die "cannot make a scratch folder in $BUILDROOT"
+  tar -xf "$TARBALL" -C "$tmp" || { rm -rf "$tmp"; die "extract failed"; }
+  mv "$tmp/wine-$WINE_VERSION" "$SRC" || { rm -rf "$tmp"; die "unexpected tarball layout"; }
+  rm -rf "$tmp"
+fi
+
+# The patch is what makes this build the one that was tested. Apply it to a clean tree, and refuse to
+# build a tree it does not apply to: a silently unpatched runner looks identical to a patched one from
+# outside, which is the failure mode worth the extra minute of checking.
+cd "$SRC" || die "cannot enter $SRC"
+if patch -p1 --dry-run --forward --silent < "$PATCH" >/dev/null 2>&1; then
+  patch -p1 --forward --silent < "$PATCH" >/dev/null || die "patch failed to apply"
+  note ok "identity patch applied (18 files)"
+elif patch -p1 --dry-run --reverse --silent < "$PATCH" >/dev/null 2>&1; then
+  note ok "identity patch already applied to $SRC"
+else
+  die "$SRC does not accept build/wine-12.0rc1-identity.patch - it is not a pristine wine-$WINE_VERSION tree.
+  Move it aside and re-run; do not build a runner you cannot prove is patched."
+fi
+
+FLAGS=(CC=gcc
+  "CFLAGS=-O2 -g0 -fno-ident -ffile-prefix-map=$SRC=."
+  "CXXFLAGS=-O2 -g0 -fno-ident -ffile-prefix-map=$SRC=."
+  LDFLAGS=-Wl,--build-id=none)
+CFG=(--prefix="$DEST/files" --enable-archs=i386,x86_64 "${FLAGS[@]}")
+
+if [ "$MODE" = check ]; then
+  TRY=$(mktemp -d "$BUILDROOT/wine12-check.XXXXXX")
+  printf '  ..     configuring a scratch build (--check does not compile)\n'
+  ( cd "$TRY" && "$SRC/configure" "${CFG[@]}" ) >"$TRY/configure.out" 2>&1
+  rc=$?
+  grep -iE '^configure: (error|.*not found)' "$TRY/configure.out" | head -8 | sed 's/^/    /'
+  rm -rf "$TRY"
+  [ $rc -eq 0 ] || die "configure failed (rc $rc) - the -dev packages above are incomplete"
+  note ok "configure succeeded with the verified flags; source tree is patched"
+  echo
+  echo "ready to compile: $0"
+  exit 0
+fi
+
+mkdir -p "$OBJ"
+printf '  ..     configuring in %s\n' "$OBJ"
+( cd "$OBJ" && "$SRC/configure" "${CFG[@]}" ) >"$OBJ/configure.out" 2>&1 ||
+  { grep -iE '^configure: (error|.*not found)' "$OBJ/configure.out" | head -8 | sed 's/^/    /'; die "configure failed, see $OBJ/configure.out"; }
+note ok "configured"
+
+NPROC=$(nproc 2>/dev/null || echo 4)
+printf '  ..     compiling with -j%s (this is the slow part; log: %s/make.log)\n' "$NPROC" "$OBJ"
+( cd "$OBJ" && make -j"$NPROC" ) >"$OBJ/make.log" 2>&1 ||
+  { tail -12 "$OBJ/make.log" | sed 's/^/    /'; die "make failed, full log: $OBJ/make.log"; }
+( cd "$OBJ" && make install ) >"$OBJ/install.log" 2>&1 ||
+  { tail -12 "$OBJ/install.log" | sed 's/^/    /'; die "make install failed"; }
+
+[ -x "$DEST/files/bin/wine" ] || die "installed but $DEST/files/bin/wine is missing"
+[ -d "$DEST/files/lib/wine/i386-windows" ] || die "installed without the i386 tree: the 32-bit client will not run"
+printf '%s\n' "built $(date -Is) from $(basename "$UPSTREAM") sha512 $UPSTREAM_SHA512" \
+              "patch $(basename "$PATCH") md5 $(md5sum "$PATCH" | cut -d' ' -f1)" \
+              "flags ${FLAGS[*]} --enable-archs=i386,x86_64" > "$DEST/.mabi-build"
+
+echo
+"$DEST/files/bin/wine" --version 2>/dev/null | sed 's/^/  wine    /'
+du -sh "$DEST" 2>/dev/null | sed 's/^/  size    /'
+echo "  record  $DEST/.mabi-build"
+echo
+echo "make it the runner for the existing prefix:"
+echo "  core/start_mabi.sh stop && core/start_mabi.sh runner $NAME && core/start_mabi.sh play"
+echo "or install a fresh prefix with it:"
+echo "  core/install_mabi_debian.sh --runner $NAME"

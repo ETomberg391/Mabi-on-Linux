@@ -3,8 +3,11 @@
 #
 #   ./install_mabi_debian.sh                 ask where to put it (default ~/Games/mabinogi), install, launch
 #   ./install_mabi_debian.sh --dir DIR       the folder, without asking
-#   ./install_mabi_debian.sh --runner NAME   wine build to use (default dwproton-10.0-26-x86_64;
-#                                            GE-Proton11-16-x86_64 stays selectable)
+#   ./install_mabi_debian.sh --runner NAME   wine build to use (default wine-12.0rc1-h1, the build this
+#                                            project is verified on, which build/wine12-h1.sh compiles
+#                                            from upstream; dwproton-10.0-26-x86_64 and
+#                                            GE-Proton11-16-x86_64 are the download-only fallbacks,
+#                                            without the identity patch)
 #   ./install_mabi_debian.sh --gpu-build NAME
 #                                            which build's DXVK/vkd3d/nvapi/ICU copies go into the prefix
 #                                            (default GE-Proton11-16-x86_64; "none" = the wine build's own)
@@ -22,13 +25,19 @@
 # re-applies on every launch. apt's winetricks is avoided -- it
 # Depends: wine, which drops a second Wine on the box -- and the runner ships a /bin/sh winetricks at
 # protonfixes/winetricks instead.
-# What fixes those defaults is measured, not assumed (all against the NA live server, BlackCipher loaded):
-#  - the pairing installed here is dwproton-10.0-26 (wine-10.0 CachyOS) for wine with GE-Proton11-16's
-#    DXVK v3.2-11 pinned into the prefix. Client uptime at the kick, GPU dlls pinned to that same build in
-#    every case: wine 11 (GE-Proton11-16) at 5m56s, 10m41s, 12m29s and 24m58s; wine 10 on this pairing at
-#    27m58s, 43m21s and 95m30s. The NGS dialog is identical in all of them, so the kick is not fixed. Wine 10
-#    is the default because those three observations sit past every wine-11 one -- a tie-breaker from one
-#    account's sessions, not yet an explanation (report §6, §8, §11-§14).
+# Which build is the default is measured, not assumed (one account against the NA live server with
+# BlackCipher loaded; each number is client uptime when NGS cut it; GE-Proton11-16's DXVK v3.2-11 pinned
+# into the prefix in every case):
+#  - wine 11 (GE-Proton11-16): 5m56s, 10m41s, 12m29s, 24m58s.
+#  - wine 10 (dwproton-10.0-26): 27m58s, 43m21s, 95m30s.
+#  - wine-12.0-rc1 unpatched: 21m16s.
+#  - wine-12.0rc1-h1 (upstream 12.0-rc1 + build/wine-12.0rc1-identity.patch + the hardening flags):
+#    a 4h49m28s session with no revocation at all -- it ended when the user logged out, which the census
+#    shows socket by socket -- and a 30-min session that ended at character select. Nothing has cut it.
+# h1 is the default because it is the only build here that has run past an hour, and the first whose
+# client reads a machine identity of its own (hostname, MACs, disk and volume serials, SMBIOS) instead of
+# this box's. Two sessions is a correlation, not an explanation: nothing here claims the kick is solved
+# (STATUS.md and ngs_status_report.md carry the measurements; report §6, §8, §11-§14 for the older ones).
 #  - the earlier claim that dwproton-11.0-17 "never got past the login page" was wrong: the window detector
 #    was looking for the old CEF window while the launcher was already running its Electron coreapp. Both wine
 #    builds reach the game and both get kicked; what separates them so far is only session length.
@@ -57,6 +66,8 @@
 set -uo pipefail
 
 HOME_DIR=${HOME:-/home}
+HERE=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)   # core/
+REPO=$(cd "$HERE/.." && pwd)                                    # the checkout: build/, ui/
 # The saved choice from the launcher's folder control, then the default; an explicit MABI_GAMEDIR (what
 # the launcher exports) still wins. Same precedence and same file as core/start_mabi.sh, so a terminal run
 # of either script drives the prefix the window is showing.
@@ -71,11 +82,14 @@ setting_set() { # setting_set KEY VALUE -- rewrite one key, keep the rest, never
 }
 GAMEDIR=${MABI_GAMEDIR:-$(setting_get GAMEDIR)}; GAMEDIR=${GAMEDIR:-$HOME_DIR/Games/mabinogi}
 RUNNERS="$HOME_DIR/Games/runners"
-RUNNER_NAME=dwproton-10.0-26-x86_64
+# The build this project is verified on; build/wine12-h1.sh compiles it. --runner dwproton-10.0-26-x86_64
+# gets a downloadable one instead, at the cost of the identity patch (see the measurement notes above).
+RUNNER_NAME=wine-12.0rc1-h1
 RUNNER_GIVEN=0
-# The build whose DXVK / vkd3d-proton / dxvk-nvapi / ICU copies are placed in the prefix. It is separate
-# from the wine build because dwproton-10.0-26 ships DXVK v2.7.1 while the copies this client has actually
-# run with here are GE-Proton11-16's v3.2-11; keeping them apart is what makes the wine A/B one variable.
+# The build whose DXVK / vkd3d-proton / dxvk-nvapi / ICU copies are placed in the prefix. It stays separate
+# from the wine build because the patched wine-12.0rc1-h1 carries no DXVK at all, and the copies this client
+# actually renders with here are GE-Proton11-16's v3.2-11; keeping them apart is what makes the wine A/B one
+# variable.
 GPU_NAME=GE-Proton11-16-x86_64
 GPU_GIVEN=0
 SETUP_FILE=''
@@ -437,10 +451,16 @@ fi
 
 # ------------------------------------------------------------------ 3 builds
 say "3/6  wine build"
-mkdir -p "$RUNNERS" "$GAMEDIR" "$LOGS"
+[ "$CHECK_ONLY" = 1 ] || mkdir -p "$RUNNERS" "$GAMEDIR" "$LOGS"
 fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum asset
   local name=$1 url target
   if [ -x "$RUNNERS/$name/files/bin/wine" ]; then ok "$name already installed"; return 0; fi
+  # --check reports what is present; it must never fetch 340 MB or start a compile.
+  if [ "$CHECK_ONLY" = 1 ]; then
+    if [ -x "$RUNNERS/$name/files/bin/wine" ]; then ok "$name installed"
+    else bad "$name not installed (looked in $RUNNERS/$name)"; PROBLEMS=$((PROBLEMS + 1)); fi
+    return 0
+  fi
   # Archive names differ per project: dwproton tags the tarball with the full build name, GE-Proton
   # names it after the release tag (GE-Proton11-16.tar.gz) and unpacks it to "<tag>-x86_64".
   case "$name" in
@@ -452,6 +472,21 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
       url=$(printf 'https://github.com/GloriousEggroll/proton-ge-custom/releases/download/%s/%s.tar.gz' \
             "${name%-x86_64}" "${name%-x86_64}")
       target=$RUNNERS/$name.tar.gz ;;
+    wine-12.0rc1-h*)
+      # Not a download: this is the build the project is verified on, and it only exists if somebody
+      # compiled it. build/wine12-h1.sh fetches upstream wine-12.0-rc1, checks the sha512 it pins, applies
+      # build/wine-12.0rc1-identity.patch and installs it into $RUNNERS. That is 30-60 minutes of compiling
+      # and ~12 GB of scratch, so it is offered here rather than done silently inside an install.
+      [ -f "$REPO/build/wine12-h1.sh" ] ||
+        die "$name is not on disk and $REPO/build/wine12-h1.sh is not in this checkout either -- pass --runner dwproton-10.0-26-x86_64 for a downloadable build"
+      if ask_yn "build $name from source now (30-60 min, ~12 GB free, 1.7 GB installed)?" y; then
+        MABI_RUNNERS="$RUNNERS" bash "$REPO/build/wine12-h1.sh" --name "$name" ||
+          { bad "the build failed; its log is ~/Games/build/$name/make.log"; return 1; }
+        ok "$name built"
+        return 0
+      fi
+      die "build declined: run build/wine12-h1.sh yourself, or pass --runner dwproton-10.0-26-x86_64 for a downloadable build"
+      ;;
     *) die "no download known for '$name' - put it in $RUNNERS yourself" ;;
   esac
   if [ -s "$target" ]; then
@@ -493,16 +528,36 @@ fi
 [ -x $WINE ] || die "no wine at $WINE -- installed builds: $(ls "$RUNNERS" 2>/dev/null | tr '\n' ' '); pick one with --runner NAME"
 WVER=$("$WINE" --version 2>/dev/null)
 ok "wine: $WVER"
+# Whether the runner can answer the identity keys at all is a property of the build: an unpatched one makes
+# `start_mabi.sh identity` inert, which is worth saying before someone plays a hour and gets cut.
+if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x86_64-windows/iphlpapi.dll" 2>/dev/null; then
+  ok "identity: $RUNNER_NAME reads the HKLM\\Software\\Wine\\Identity keys (patched build)"
+else
+  note "identity: $RUNNER_NAME has no identity patch, so the client sees this box's real hostname, MACs, disks and SMBIOS"
+  fix "build/wine12-h1.sh builds the patched wine-12.0rc1-h1; see STATUS.md for why it matters"
+fi
 ok "gpu dlls from ${GPU##*/} ($(cat "$GPU/files/lib/wine/dxvk/version" 2>/dev/null))"
-[ -x "$WINETRICKS" ] && ok "winetricks: $WINETRICKS ($("$WINETRICKS" --version 2>/dev/null | head -1))" ||
-  bad "no winetricks inside $RUNNER_NAME - VC++ redist step will be skipped"
+if [ -x "$WINETRICKS" ]; then
+  ok "winetricks: $WINETRICKS ($("$WINETRICKS" --version 2>/dev/null | head -1))"
+elif [ "$VC_VERBS" = 1 ]; then
+  bad "--vc-verbs needs winetricks and $RUNNER_NAME has none -- a vanilla build carries no protonfixes/; use --runner GE-Proton11-16-x86_64 for that"
+else
+  note "no winetricks inside $RUNNER_NAME (vanilla wine builds carry none): the VC++ dlls come from the build itself, which step 4 checks"
+fi
 
 # ------------------------------------------------------------------ 4 prefix
 say "4/6  prefix"
-mkdir -p "$PREFIX"
+[ "$CHECK_ONLY" = 1 ] || mkdir -p "$PREFIX"
 if [ -f "$PREFIX/system.reg" ]; then
   ok "prefix exists: $PREFIX"
 else
+  # The usage line promises --check changes nothing, and creating a prefix is the one thing here that
+  # cannot be undone by simply not looking at it: it writes two hives, a drive_c tree and a wineserver.
+  if [ "$CHECK_ONLY" = 1 ]; then
+    bad "no prefix at $PREFIX -- --check creates nothing; run it without --check to build one (~1 min)"
+    printf '\n%d problem(s) found; fix them and re-run without --check\n' "$((PROBLEMS + 1))" >&2
+    exit 1
+  fi
   # Seeded from the build's own prefix skeleton rather than by running its proton wrapper: that wrapper
   # is a python3 program, and nothing here needs an interpreter. The skeleton carries the hives, so wine
   # does not have to build a whole Windows tree from nothing. Every d3d dll inside it is Wine's builtin,
@@ -556,20 +611,27 @@ fi
 # files/share/{fonts,wine/fonts}. The launcher is an Electron UI, so an unregistered font set is a
 # difference on its text/measurement path, and reproducing Proton's layout is what parity asks for.
 fonts_linked=0
-for fdir in "$RUNNER/files/share/fonts" "$RUNNER/files/share/wine/fonts"; do
-  [ -d "$fdir" ] || continue
-  mkdir -p "$PREFIX/drive_c/windows/Fonts"
-  for f in "$fdir"/* "$fdir/alt"/*; do
-    case ${f##*.} in ttf|ttc|otf) ;; *) continue ;; esac
-    dst="$PREFIX/drive_c/windows/Fonts/${f##*/}"
-    if [ -e "$dst" ] || [ -L "$dst" ]; then continue; fi
-    ln -s "$f" "$dst" && fonts_linked=$((fonts_linked+1))
+if [ "$CHECK_ONLY" = 1 ]; then
+  n=$(ls -A "$PREFIX/drive_c/windows/Fonts" 2>/dev/null | wc -l)
+  if [ "$n" -gt 0 ]; then ok "drive_c/windows/Fonts already populated ($n entries)"
+  else bad "drive_c/windows/Fonts is empty -- --check does not link fonts, run without --check"
+       PROBLEMS=$((PROBLEMS + 1)); fi
+else
+  for fdir in "$RUNNER/files/share/fonts" "$RUNNER/files/share/wine/fonts"; do
+    [ -d "$fdir" ] || continue
+    mkdir -p "$PREFIX/drive_c/windows/Fonts"
+    for f in "$fdir"/* "$fdir/alt"/*; do
+      case ${f##*.} in ttf|ttc|otf) ;; *) continue ;; esac
+      dst="$PREFIX/drive_c/windows/Fonts/${f##*/}"
+      if [ -e "$dst" ] || [ -L "$dst" ]; then continue; fi
+      ln -s "$f" "$dst" && fonts_linked=$((fonts_linked + 1))
+    done
   done
-done
-if [ "$fonts_linked" -gt 0 ]; then ok "linked $fonts_linked fonts into drive_c/windows/Fonts"
-elif [ -n "$(ls -A "$PREFIX/drive_c/windows/Fonts" 2>/dev/null)" ]; then
-  ok "drive_c/windows/Fonts already populated ($(ls "$PREFIX/drive_c/windows/Fonts" | wc -l) entries)"
-else bad "no fonts linked into the prefix ($RUNNER ships none in files/share/fonts)"; PROBLEMS=$((PROBLEMS+1)); fi
+  if [ "$fonts_linked" -gt 0 ]; then ok "linked $fonts_linked fonts into drive_c/windows/Fonts"
+  elif [ -n "$(ls -A "$PREFIX/drive_c/windows/Fonts" 2>/dev/null)" ]; then
+    ok "drive_c/windows/Fonts already populated ($(ls "$PREFIX/drive_c/windows/Fonts" | wc -l) entries)"
+  else bad "no fonts linked into the prefix ($RUNNER ships none in files/share/fonts)"; PROBLEMS=$((PROBLEMS + 1)); fi
+fi
 # Wine's own prefix creation drops *builtin* stub files named d3d9/dxgi/d3d11/d3d12... into system32 and
 # syswow64 alike, so an existence check proves nothing - the fresh prefix on this box had seven of them
 # and none of them were DXVK's. The test is per-dll md5 against the GPU build's copy, per arch tree: a
