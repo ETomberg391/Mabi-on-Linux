@@ -10,10 +10,10 @@
  *
  * Loading d3d9 makes DXVK parse the config, but its shader state cache only opens with a *device*, so this also
  * creates a hidden window, a 64x64 windowed swap chain and one fixed-function triangle (the window is never
- * shown). What the device run proved: DXVK 3.2 names the cache it loads in its own log (`Found cache file:
- * C:\users\<user>\AppData\Local\dxvk\<hash>.dxvk.bin`, `Cache: N shaders (N kB)`) -- not the path
- * `DXVK_STATE_CACHE_PATH` was set to -- and a short-lived device that draws one FF triangle writes nothing back
- * on release, so the cache only ever lands on a clean process exit.
+ * shown), and lists `%LOCALAPPDATA%\dxvk` before and after the draw loop. Measured: the game and the launcher each
+ * hold their own `<hash>.dxvk.bin` open from the moment they start (client: 6 shaders / 22 931 B, launcher GPU
+ * process: 64 shaders / 78 157 B, sizes unchanged across days = complete, nothing new to write), while a probe
+ * device drawing 2000 frames over 60 s never creates a file of its own.
  *
  * The adapter block is the answer the game (and NexonAnalytics' hardware report) gets: description, vendor/device
  * id, VRAM-independent desktop mode.
@@ -22,11 +22,40 @@
  * Run  : MABI_NO_PIN=1 core/start_mabi.sh wine build/probe/dxvkcfg64.exe
  */
 #include <windows.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <d3d9.h>
 
-int main(void) {
+int main(int argc, char **argv) {
+    int frames = argc > 1 ? atoi(argv[1]) : 3;
+    int nap = argc > 2 ? atoi(argv[2]) : 0;
+    WIN32_FIND_DATAA fd;
+    HANDLE hfind;
+    char pattern[MAX_PATH];
+    FILETIME wt;
+    SYSTEMTIME st;
+    int i;
+
+    /* The cache dir DXVK itself names in its log, listed before the draw loop and again after it: this is the
+     * direct answer to "does the shader work of a session get written back, and when". */
+    snprintf(pattern, sizeof pattern, "%s\\dxvk\\*", getenv("LOCALAPPDATA") ? getenv("LOCALAPPDATA") : "C:\\none");
+    hfind = FindFirstFileA(pattern, &fd);
+    printf("cache dir         : %s\n", pattern);
+    if (hfind == INVALID_HANDLE_VALUE)
+        printf("   at start: (no such directory)\n");
+    else {
+        do
+            if (fd.cFileName[0] != '.') {
+                FileTimeToLocalFileTime(&fd.ftLastWriteTime, &wt);
+                FileTimeToSystemTime(&wt, &st);
+                printf("   at start: %10lu B  %04u-%02u-%02u %02u:%02u:%02u  %s\n", (unsigned long)fd.nFileSizeLow,
+                       st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, fd.cFileName);
+            }
+        while (FindNextFileA(hfind, &fd));
+        FindClose(hfind);
+    }
+    printf("draw frames       : %d at %d ms apart\n", frames, nap);
     HMODULE h;
     IDirect3D9 *d9 = NULL;
     HRESULT hr;
@@ -113,10 +142,27 @@ int main(void) {
                 dev->lpVtbl->SetPixelShader(dev, NULL);
                 dev->lpVtbl->SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
             }
-            for (int i = 0; i < 3; i++) {
+            for (i = 0; i < frames; i++) {
                 dev->lpVtbl->Clear(dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0x7f007f00u, 1.0f, 0);
                 dev->lpVtbl->DrawPrimitive(dev, D3DPT_TRIANGLELIST, 0, 1);
                 dev->lpVtbl->Present(dev, NULL, NULL, NULL, NULL);
+                if (nap)
+                    Sleep(nap);
+            }
+            hfind = FindFirstFileA(pattern, &fd);
+            if (hfind == INVALID_HANDLE_VALUE)
+                printf("   after draws: (no such directory)\n");
+            else {
+                do
+                    if (fd.cFileName[0] != '.') {
+                        FileTimeToLocalFileTime(&fd.ftLastWriteTime, &wt);
+                        FileTimeToSystemTime(&wt, &st);
+                        printf("   after draws: %10lu B  %04u-%02u-%02u %02u:%02u:%02u  %s\n",
+                               (unsigned long)fd.nFileSizeLow, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
+                               st.wSecond, fd.cFileName);
+                    }
+                while (FindNextFileA(hfind, &fd));
+                FindClose(hfind);
             }
             if (vb)
                 vb->lpVtbl->Release(vb);

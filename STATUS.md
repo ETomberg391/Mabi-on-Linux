@@ -962,11 +962,44 @@ What is left as the cause is inside the client's own frame — asset/animation w
 character does not move (other players, effects, weather). No host knob explains a 101 ms frame that happens with
 no preemption, at boost clocks, with an empty kernel error log.
 
-Shader cache, corrected finding: `DXVK_STATE_CACHE_PATH=$GAMEDIR/GLCache` in `wine_env` **does nothing**. The client
-logs `Found cache file: C:\users\<user>\AppData\Local\dxvk\345fce18d61ce295.dxvk.bin` / `Cache: 64 shaders (76 kB)`
-and `GLCache` holds **0 files**. Both cache files still carry mtime **2026-12-06 01:00 / 01:18** although a 4h49m
-session and tonight's session ran since — so DXVK 3.2 rewrites the cache at process exit only. `stop` ends the
-client with signals, so every session so far has thrown away the shaders it compiled; the cache the game starts from
-is 64 shaders old. Verified with `build/probe/dxvkcfg64.exe` now extended to create a hidden device and draw a
-fixed-function triangle: a device that exits quickly writes nothing back in either path form (POSIX or
-`Z:\…`), so the location is not a path-syntax problem — the *flush* is the issue.
+Shader cache, settled with the file descriptors rather than guesses: `DXVK_STATE_CACHE_PATH=$GAMEDIR/GLCache` in
+`wine_env` does nothing (removed), because DXVK opens its cache inside the prefix anyway and the client holds those
+fds for the whole session — `/proc/3341054/fd` shows `f4f89bd7bbc040d2.dxvk.bin` + `.lut` open since 07:55, and
+session.log prints `Cache: 6 shaders (22 kB)` for it. The launcher's Chromium GPU process (pid 3340686) holds the
+other file, `345fce18d61ce295.dxvk.bin`, 64 shaders / 78 157 B.
+
+**So the cache is kept.** The client's file has been 22 931 B since 2026-12-04 (an identical-size copy sits in the
+abandoned `steamuser` profile), which is why its mtime never moves: the game's D3D9 fixed-function pipeline compiles
+about six shader combinations, all of them within the first seconds of a session, and afterwards there is nothing
+dirty to flush. Neither `stop` nor a crash can lose anything that matters, and neither tonight's new
+`dxgi.maxFrameLatency = 2` nor the cap change produced a new hash file, so those keys are not part of the hash.
+
+Corollary, and it retires a hypothesis: shader compilation is **not** the source of the 101 ms idle spike — every
+shader the game uses is loaded at startup. `build/probe/dxvkcfg64.exe`, extended to hold a device open for 2000
+drawn frames over 60 s, also never wrote a cache of its own, which is what pointed here instead.
+
+## The spike generator found: the window extent does not match what the game asks for
+
+Read live at 08:35, with `session.log` time-stamped by a `tail` into `logs/session-ts.log`:
+
+```
+xwininfo:  0xe600004 "Mabinogi": ("client.exe" "client.exe")  1912x1058+0+0  +4+68
+DXVK:      Requested Presentation Parameters  - Width: 1920  - Height: 1080     (41 of these)
+DXVK:      Buffer size: 1912x1058                                              (95 of these, 14 requests matched)
+08:35:26 info:  Presenter: Got VK_SUBOPTIMAL_KHR, recreating swapchain
+08:35:35 info:  Presenter: Got VK_SUBOPTIMAL_KHR, recreating swapchain
+08:35:42 info:  Presenter: Got VK_SUBOPTIMAL_KHR, recreating swapchain
+```
+
+The compositor tiles the window to 1920−8 × 1080−22 and the game keeps asking for 1920×1080, so the presentation
+surface is reconfigured roughly **every 7-9 seconds**, and each `VK_SUBOPTIMAL_KHR` makes DXVK destroy and rebuild
+three 1920×1080 images plus its frame limiter (`Setting timer interval to 1000 us`, `Changing present mode:
+VK_PRESENT_MODE_FIFO_KHR`). That is a 100 ms-class stall on a schedule, and it is the same event the 4h49m log
+counted as `97 D3D9DeviceEx::ResetSwapChain`. The counts split: 90 `VK_SUBOPTIMAL_KHR` recreations against 55
+`ResetSwapChain` calls carrying the game's own parameters, so DXVK's suboptimal path and the game's own resets are
+both in play, with the mismatched extent as the trigger for both.
+
+The census now carries `sw_subopt`, `d3d_reset`, `gpu_mhz`, `gpu_util` per row, so every future session times the
+churn against everything else. Secondary measurement while capped at 60 fps: `clocks.sm` sits at **405-915 MHz of a
+2100 MHz ceiling** at 17-36 % utilisation with `clocks_throttle_reasons.active = 0x…01` (GPU idle) — a candidate
+second cause of the same spikes, and the reason `gpu_mhz` is in the row.

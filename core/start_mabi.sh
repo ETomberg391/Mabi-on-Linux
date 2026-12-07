@@ -816,12 +816,12 @@ dll_overrides() { # dll_overrides - the names that must be native, plus MABI_DLL
 }
 wine_env() { # wine_env - the environment every Wine process in this prefix gets
     export_toggles
-    # No DXVK_STATE_CACHE_PATH: measured with `DXVK_STATE_CACHE_PATH=$GAMEDIR/GLCache` exported, the client still
-    # read its shader cache out of the prefix -- session.log prints `Found cache file: C:\users\<user>\AppData\
-    # Local\dxvk\345fce18d61ce295.dxvk.bin` and `Cache: 64 shaders (76 kB)` -- and the GLCache dir stayed empty.
-    # Those two files' mtimes do not move during a session (still 2026-12-06 across a 4h49m run and tonight's), so
-    # DXVK rewrites the cache at process exit only: a warm shader cache survives a clean quit, not a `stop`.
-    # Whether `stop` can be made to flush it is an open question, recorded in the checklist.
+    # No DXVK_STATE_CACHE_PATH: it does nothing in this build. Measured with `DXVK_STATE_CACHE_PATH=$GAMEDIR/GLCache`
+    # exported, the client still opened its cache from the prefix (fds 364/365 on
+    # C:\users\<user>\AppData\Local\dxvk\f4f89bd7bbc040d2.dxvk.bin, `Cache: 6 shaders (22 kB)`) and GLCache stayed
+    # empty, so there is nothing to redirect: the cache is per-process (one hash file for the client, one for the
+    # launcher's GPU process) and it persists across sessions untouched -- that file is 22 931 B with the same size
+    # as the copy left under the old steamuser profile on 2026-12-04. Only deleting the prefix loses it.
     # Mesa's implicit Vulkan layers (device_select, anti_lag) otherwise map into the game process -- measured
     # in the census detail as libVkLayer_MESA_device_select.so inside Client.exe. On this hybrid box that is
     # both an iGPU-selection hazard and a Linux tell in an address space the anti-cheat walks.
@@ -1317,7 +1317,7 @@ case $cmd in
         limit=${3:-21600}                       # 6 h; watch 10 3600 for a one-hour probe
         cd "$GAMEDIR/logs" || die "no $GAMEDIR/logs"
         out=ngs-watch-$(date +%Y%m%d-%H%M%S)
-        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,shield,anticheat_bytes,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age\n' >"$out.csv"
+        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,shield,anticheat_bytes,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age,sw_subopt,d3d_reset,gpu_mhz,gpu_util\n' >"$out.csv"
         echo "watching $(basename "$PREFIX") every ${interval}s -> logs/$out.csv (+ $out-sockets.txt at 2s) (${limit}s, or until everything exits, or Ctrl-C)"
         w_start='' w_game='' w_game_end='' w_launcher_end='' w_lastps='' gprev=0 snaps=0 w_played=0
         mapfile -t cs_dirs < <(find "$PREFIX/drive_c/users" -maxdepth 5 -type d -name Temp 2>/dev/null)
@@ -1392,13 +1392,24 @@ case $cmd in
                 cs=$(find "${cs_dirs[@]}" -maxdepth 1 -type f -size 98304c -name '*.tmp' -printf '%T@\n' 2>/dev/null |
                      sort -rn | head -1 | cut -d. -f1)
             csage=-1; [[ -n $cs ]] && csage=$(( $(date +%s) - cs ))
-            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
+            # The spike counters. DXVK rebuilds the whole 1920x1080x3 swapchain every time the presentation
+            # surface turns VK_SUBOPTIMAL, and each rebuild is a visible hitch: the 2026-12-07 session logged 57
+            # of them in its first 30 min, one per ~30 s, each followed by a D3D9DeviceEx::ResetSwapChain. The
+            # session.log is append-per-game-folder, so both counts are cumulative for the file: read the delta
+            # between rows, not the value. gpu_mhz/gpu_util beside them separates a presentation stall from an
+            # idle-clock ramp (measured 405-915 MHz of a 2100 MHz ceiling while capped at 60 fps).
+            subopt=$(grep -c 'VK_SUBOPTIMAL_KHR, recreating swapchain' "$LOG" 2>/dev/null)
+            dreset=$(grep -c 'D3D9DeviceEx::ResetSwapChain' "$LOG" 2>/dev/null)
+            read -r gmhz gutil < <(nvidia-smi --query-gpu=clocks.sm,utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -1 | tr ',' ' ')
+            subopt=${subopt:-0} dreset=${dreset:-0} gmhz=${gmhz:-0} gutil=${gutil:-0}
+            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
                 "$([[ -n $w_game ]] && echo "$(( $(date +%s) - w_game ))" || echo -1)" \
                 "$(printf '%s\n' $pids | wc -l)" "$(launcher_window && echo 1 || echo 0)" \
                 "$g" "$(game_pids "$LAUNCHER_ROLE" | grep -c .)" \
                 "$acbytes" "$(ngs_running && echo 1 || echo 0)" \
                 "$([[ -n $(other_sessions) ]] && echo 1 || echo 0)" \
-                "$bcmods" "$gthreads" "$gtcp" "$gsocks" "$aes" "$gpeers" "$gsurf" "$csage" >>"$out.csv"
+                "$bcmods" "$gthreads" "$gtcp" "$gsocks" "$aes" "$gpeers" "$gsurf" "$csage" \
+                "$subopt" "$dreset" "$gmhz" "$gutil" >>"$out.csv"
             if (( gprev > 0 && g == 0 )); then          # the game client just died: that is the kick
                 w_game_end=$(date +%s); snaps=$((snaps + 1))
                 ngs_snapshot "$out-$snaps"

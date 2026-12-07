@@ -338,11 +338,11 @@ Try in this order, one per session, judged by the frametime graph:
 7. Before blaming the game for a toggle that did nothing, confirm DXVK took it:
    `MABI_NO_PIN=1 core/start_mabi.sh wine build/probe/dxvkcfg64.exe` — DXVK prints `Found config env` and then
    `Effective configuration`; a key that appears only in the first block is being ignored.
-8. Cache warmth, one session: quit from the launcher (or let the client exit itself) instead of
-   `start_mabi.sh stop`, then check `pfx/drive_c/users/<user>/AppData/Local/dxvk/*.dxvk.bin` — if the mtime moves
-   to now, the session's shaders survived and the next session starts warm; if it does not move even on a clean
-   exit, the cache theory is dead and hitches are not shader compiles. Today's files are 78 157 B / 22 931 B with
-   mtime 2026-12-06, i.e. nothing has been written for three sessions.
+8. Closed, do not re-open: the DXVK shader cache **is** kept. `/proc/<client>/fd` holds
+   `pfx/drive_c/users/<user>/AppData/Local/dxvk/f4f89bd7bbc040d2.dxvk.bin` for the whole session and the game loads
+   `Cache: 6 shaders (22 kB)` from it; the launcher's GPU process holds `345fce18d61ce295.dxvk.bin` (64 shaders).
+   The client's file has been 22 931 B since 2026-12-04, so nothing new is ever written and `stop`/crashes lose
+   nothing. Consequence: shader compiles are not a hitch source here — they all happen at startup.
 9. `cap 72` instead of 60: the panel is 144 Hz (`GetAdapterDisplayMode` reports refresh 144), so a 60 fps cadence
    lands on 2 or 3 vsyncs alternately (13.9 / 20.8 ms). 144/2 = 72 is an exact two-vsync cadence. One session, HUD
    frametime graph compared; revert to 60 if the GPU load matters more than the smoothness.
@@ -350,3 +350,22 @@ Try in this order, one per session, judged by the frametime graph:
     standstill, cores were at 3.50–3.87 GHz and the client took **0 involuntary context switches in 10 s**. It stays
     on the list only as a general load-response measure, and tonight's log already shows the pacing change removed
     the `**skew:**` (381 → 0) and i915 scanout failures (61 → 0).
+11. **Now the first thing to try, ahead of every DXVK key: the window extent mismatch.** Live at 08:35, the X
+    server reports `"Mabinogi" ("client.exe") 1912x1058+0+0` (the compositor's tile minus 8 px width and 22 px of
+    decoration) while the game asks for `Width: 1920 / Height: 1080` — 41 requests for 1920x1080 against 14 that
+    ended up 1912x1058, and the swap chain is rebuilt at 1912x1058 **95 times**, one `VK_SUBOPTIMAL_KHR, recreating
+    swapchain` every 7-9 s (08:35:26, :35, :42). Every rebuild frees and reallocates three 1080p images, which is
+    the 101 ms class of spike, and it is the same thing the old log counted as `97 ResetSwapChain`. Fix it outside
+    the game: give that window the whole screen — the game's own **fullscreen / borderless** option, or a COSMIC
+    window rule for class `client.exe` (title `Mabinogi`) set floating with decorations off, so the geometry becomes
+    1920x1080+0+0. Verify with `grep -c VK_SUBOPTIMAL logs/session-ts.log` — the number must stop climbing while you
+    are still playing; it is timestamped by a `tail` alongside the census.
+12. Second suspect, host-side and root-only: the dGPU **idles between frames**. Measured during capped 60 fps play:
+    `clocks.sm` 405-915 MHz against a 2100 MHz ceiling, 17-36 % utilisation, 26-41 W,
+    `clocks_throttle_reasons.active = 0x…01` (GPU idle). `sudo nvidia-smi -lgc 1200,2100` keeps it out of the idle
+    p-state (revert: `sudo nvidia-smi -rgc`), and the census now records `gpu_mhz`/`gpu_util` every row so the A/B is
+    readable afterwards. Do this only after item 11, because swapchain churn also idles the GPU.
+
+New census columns (2026-12-07): `sw_subopt` (cumulative `VK_SUBOPTIMAL_KHR, recreating swapchain` in
+`session.log`), `d3d_reset` (cumulative `D3D9DeviceEx::ResetSwapChain`), `gpu_mhz`, `gpu_util`. Read the delta
+between rows; the counts are per-file, not per-session.
