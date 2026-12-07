@@ -360,12 +360,29 @@ Try in this order, one per session, judged by the frametime graph:
     window rule for class `client.exe` (title `Mabinogi`) set floating with decorations off, so the geometry becomes
     1920x1080+0+0. Verify with `grep -c VK_SUBOPTIMAL logs/session-ts.log` — the number must stop climbing while you
     are still playing; it is timestamped by a `tail` alongside the census.
+    **Applied at 08:40 and it works.** The window is now `1920x1080+0+0`; `VK_SUBOPTIMAL` went to **+0 per 20 s**
+    (frozen at 132 in the census), `ResetSwapChain` stopped at 95 and `Setting display mode` at 32, all three at
+    08:41 with nothing logged after. The `max: 438.8 ms` HUD frame belongs to the transition itself — 24 + 16
+    `ResetSwapChain` and 32 display-mode sets inside 08:40-08:41 — not to steady state.
 12. Second suspect, host-side and root-only: the dGPU **idles between frames**. Measured during capped 60 fps play:
     `clocks.sm` 405-915 MHz against a 2100 MHz ceiling, 17-36 % utilisation, 26-41 W,
     `clocks_throttle_reasons.active = 0x…01` (GPU idle). `sudo nvidia-smi -lgc 1200,2100` keeps it out of the idle
     p-state (revert: `sudo nvidia-smi -rgc`), and the census now records `gpu_mhz`/`gpu_util` every row so the A/B is
     readable afterwards. Do this only after item 11, because swapchain churn also idles the GPU.
 
+13. Swap policy, changeable live with no relaunch and nothing inside the prefix. Pop's
+    `pop-default-settings-zram.service` (enabled) puts a **16 G zstd zram at priority 1000 ahead of** the 4 G
+    encrypted disk swap, and Pop ships **`vm.swappiness=180`**, so cold program memory is compressed into RAM and
+    only comes back on demand — the kernel never promotes it back (`SwapCached 0.0 GB`, `pgsteal_proactive 0`).
+    Since boot `pgsteal_anon` = 6.86 M pages (**26 GB of program memory pushed to swap**); right now 4.2 GB of data
+    is parked in 1.2 GB of RAM. `client.exe` has **0 MB swapped**, but `omp` (1.6 GB), `cosmic-comp` (159 MB),
+    `cosmic-files` (150 MB), `python3` (114 MB) and `Xwayland` (77 MB) do — a demand fault on a zstd page inside the
+    compositor is a held game frame. The measurement that points here: PSI `io some` ~28 % of wall time while both
+    NVMe devices moved **0 MB/s** and zram0 took +1 request — the stall is zram, not disk. At an idle moment:
+    `sudo sysctl vm.swappiness=10`, then `sudo swapoff /dev/zram0` (18.3 GB available, safe; it takes a few seconds
+    and can itself stall the box), then optionally `sudo swapon /dev/zram0`. Persist with
+    `echo vm.swappiness=10 | sudo tee /etc/sysctl.d/99-mabi.conf`.
+
 New census columns (2026-12-07): `sw_subopt` (cumulative `VK_SUBOPTIMAL_KHR, recreating swapchain` in
-`session.log`), `d3d_reset` (cumulative `D3D9DeviceEx::ResetSwapChain`), `gpu_mhz`, `gpu_util`. Read the delta
-between rows; the counts are per-file, not per-session.
+`session.log`), `d3d_reset` (cumulative `D3D9DeviceEx::ResetSwapChain`), `gpu_mhz`, `gpu_util`, `majflt` (system
+`pgmajfault`), `swap_mb` (swap in use). All cumulative — read the delta between rows, not the value.

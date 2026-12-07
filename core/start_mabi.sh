@@ -1317,7 +1317,7 @@ case $cmd in
         limit=${3:-21600}                       # 6 h; watch 10 3600 for a one-hour probe
         cd "$GAMEDIR/logs" || die "no $GAMEDIR/logs"
         out=ngs-watch-$(date +%Y%m%d-%H%M%S)
-        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,shield,anticheat_bytes,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age,sw_subopt,d3d_reset,gpu_mhz,gpu_util\n' >"$out.csv"
+        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,shield,anticheat_bytes,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age,sw_subopt,d3d_reset,gpu_mhz,gpu_util,majflt,swap_mb\n' >"$out.csv"
         echo "watching $(basename "$PREFIX") every ${interval}s -> logs/$out.csv (+ $out-sockets.txt at 2s) (${limit}s, or until everything exits, or Ctrl-C)"
         w_start='' w_game='' w_game_end='' w_launcher_end='' w_lastps='' gprev=0 snaps=0 w_played=0
         mapfile -t cs_dirs < <(find "$PREFIX/drive_c/users" -maxdepth 5 -type d -name Temp 2>/dev/null)
@@ -1402,14 +1402,22 @@ case $cmd in
             dreset=$(grep -c 'D3D9DeviceEx::ResetSwapChain' "$LOG" 2>/dev/null)
             read -r gmhz gutil < <(nvidia-smi --query-gpu=clocks.sm,utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -1 | tr ',' ' ')
             subopt=${subopt:-0} dreset=${dreset:-0} gmhz=${gmhz:-0} gutil=${gutil:-0}
-            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
+            # Swap side of the same question: this box runs Pop's zram (16 G, priority 1000, zstd) as its primary
+            # swap with vm.swappiness=180, so cold program pages get compressed into RAM and only come back on
+            # demand -- pgmajflt is the count of those demand faults, swap_mb how much is parked there. Both are
+            # cumulative/system-wide, so read row deltas. The game itself held 0 MB swapped; cosmic-comp (159 MB)
+            # and Xwayland (77 MB) did, which is the path by which a desktop policy shows up as a held frame.
+            majflt=$(awk '/^pgmajfault/{print $2}' /proc/vmstat 2>/dev/null)
+            swap_mb=$(awk '/^SwapTotal/{t=$2}/^SwapFree/{f=$2}END{print int((t-f)/1024)}' /proc/meminfo 2>/dev/null)
+            majflt=${majflt:-0} swap_mb=${swap_mb:-0}
+            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
                 "$([[ -n $w_game ]] && echo "$(( $(date +%s) - w_game ))" || echo -1)" \
                 "$(printf '%s\n' $pids | wc -l)" "$(launcher_window && echo 1 || echo 0)" \
                 "$g" "$(game_pids "$LAUNCHER_ROLE" | grep -c .)" \
                 "$acbytes" "$(ngs_running && echo 1 || echo 0)" \
                 "$([[ -n $(other_sessions) ]] && echo 1 || echo 0)" \
                 "$bcmods" "$gthreads" "$gtcp" "$gsocks" "$aes" "$gpeers" "$gsurf" "$csage" \
-                "$subopt" "$dreset" "$gmhz" "$gutil" >>"$out.csv"
+                "$subopt" "$dreset" "$gmhz" "$gutil" "$majflt" "$swap_mb" >>"$out.csv"
             if (( gprev > 0 && g == 0 )); then          # the game client just died: that is the kick
                 w_game_end=$(date +%s); snaps=$((snaps + 1))
                 ngs_snapshot "$out-$snaps"

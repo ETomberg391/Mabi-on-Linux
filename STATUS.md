@@ -1003,3 +1003,25 @@ The census now carries `sw_subopt`, `d3d_reset`, `gpu_mhz`, `gpu_util` per row, 
 churn against everything else. Secondary measurement while capped at 60 fps: `clocks.sm` sits at **405-915 MHz of a
 2100 MHz ceiling** at 17-36 % utilisation with `clocks_throttle_reasons.active = 0x…01` (GPU idle) — a candidate
 second cause of the same spikes, and the reason `gpu_mhz` is in the row.
+
+## Fullscreen at 08:40: churn gone — and the 4.5 GB of swap explained
+
+After the game was put into fullscreen the window is `1920x1080+0+0` and the churn stopped dead:
+`VK_SUBOPTIMAL` +0 per 20 s (132 frozen), `ResetSwapChain` frozen at 95, `Setting display mode` frozen at 32, all of
+them at 08:41. The `max: 438.8 ms` frame in the HUD belongs to the mode transition (40 device resets and 32
+display-mode sets inside 08:40-08:41), not to steady state — checklist item 11 is confirmed as the fix for the
+every-8-seconds spike.
+
+What the remaining stalls most likely are: **Pop's swap policy**. `pop-default-settings-zram.service` creates a
+16 G **zstd zram at priority 1000**, ahead of the 4 G encrypted disk swap, and Pop sets **`vm.swappiness=180`**. So
+on a 31 GB box with 18.3 GB available, 4.2 GB of program memory is still compressed into 1.2 GB of RAM —
+`pgsteal_anon` says 26 GB was pushed there since boot, and nothing brings it back on its own (`SwapCached 0.0 GB`,
+`pgsteal_proactive 0`). The game holds **0 MB** of swap; `omp` (1.6 GB), `cosmic-comp` (159 MB), `cosmic-files`
+(150 MB), `python3` (114 MB) and `Xwayland` (77 MB) hold the rest, and the compositor faulting a zstd page back in
+is a stall inside the frame path. Evidence it is real: PSI `io some avg10=29.49 full avg10=23.42` — 4.2 s of every
+15 s spent stalled on IO — while `nvme0n1`/`nvme1n1` moved 0 MB/s and `zram0` took one request in that window. The
+census now carries `majflt` and `swap_mb` per row to time it against the HUD.
+
+GPU side, same pass: `clocks.sm` 660-915 MHz at 15-42 % utilisation, **P5**, and `nvidia-smi -q -d PERFORMANCE`
+reports `Idle: Active` — the dGPU is parked between capped frames, which is why `sudo nvidia-smi -lgc 1200,2100`
+stays on the list as the next live A/B.
