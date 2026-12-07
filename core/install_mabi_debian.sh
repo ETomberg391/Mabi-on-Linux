@@ -4,10 +4,11 @@
 #   ./install_mabi_debian.sh                 ask where to put it (default ~/Games/mabinogi), install, launch
 #   ./install_mabi_debian.sh --dir DIR       the folder, without asking
 #   ./install_mabi_debian.sh --runner NAME   wine build to use (default wine-12.0rc1-h1, the build this
-#                                            project is verified on, which build/wine12-h1.sh compiles
-#                                            from upstream; dwproton-10.0-26-x86_64 and
-#                                            GE-Proton11-16-x86_64 are the download-only fallbacks,
-#                                            without the identity patch)
+#                                            project is verified on: downloaded as a release asset when the
+#                                            project has published one, otherwise compiled from upstream by
+#                                            build/wine12-h1.sh. dwproton-10.0-26-x86_64 and
+#                                            GE-Proton11-16-x86_64 are the vendor fallbacks, which carry no
+#                                            identity patch -- see the measurements above)
 #   ./install_mabi_debian.sh --gpu-build NAME
 #                                            which build's DXVK/vkd3d/nvapi/ICU copies go into the prefix
 #                                            (default GE-Proton11-16-x86_64; "none" = the wine build's own)
@@ -86,10 +87,11 @@ RUNNERS="$HOME_DIR/Games/runners"
 # gets a downloadable one instead, at the cost of the identity patch (see the measurement notes above).
 RUNNER_NAME=wine-12.0rc1-h1
 RUNNER_GIVEN=0
-# The build whose DXVK / vkd3d-proton / dxvk-nvapi / ICU copies are placed in the prefix. It stays separate
-# from the wine build because the patched wine-12.0rc1-h1 carries no DXVK at all, and the copies this client
-# actually renders with here are GE-Proton11-16's v3.2-11; keeping them apart is what makes the wine A/B one
-# variable.
+# The build whose DXVK / vkd3d-proton / dxvk-nvapi / ICU copies are placed in the prefix. It is a separate
+# name because the *source* build of wine-12.0rc1-h1 carries no DXVK at all, and the copies this client
+# renders with here are GE-Proton11-16's v3.2-11; keeping them apart is what makes the wine A/B one variable.
+# The published asset of the same build folds those copies inside itself, and then this resolves to the wine
+# build (see the "ships its own DXVK" step after fetch_runner), which makes the install one download.
 GPU_NAME=GE-Proton11-16-x86_64
 GPU_GIVEN=0
 SETUP_FILE=''
@@ -473,19 +475,29 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
             "${name%-x86_64}" "${name%-x86_64}")
       target=$RUNNERS/$name.tar.gz ;;
     wine-12.0rc1-h*)
-      # Not a download: this is the build the project is verified on, and it only exists if somebody
-      # compiled it. build/wine12-h1.sh fetches upstream wine-12.0-rc1, checks the sha512 it pins, applies
-      # build/wine-12.0rc1-identity.patch and installs it into $RUNNERS. That is 30-60 minutes of compiling
-      # and ~12 GB of scratch, so it is offered here rather than done silently inside an install.
-      [ -f "$REPO/build/wine12-h1.sh" ] ||
-        die "$name is not on disk and $REPO/build/wine12-h1.sh is not in this checkout either -- pass --runner dwproton-10.0-26-x86_64 for a downloadable build"
-      if ask_yn "build $name from source now (30-60 min, ~12 GB free, 1.7 GB installed)?" y; then
-        MABI_RUNNERS="$RUNNERS" bash "$REPO/build/wine12-h1.sh" --name "$name" ||
-          { bad "the build failed; its log is ~/Games/build/$name/make.log"; return 1; }
-        ok "$name built"
-        return 0
+      # The project's own build. build/runner-tarball.sh publishes it as a release asset: the same recipe
+      # build/wine12-h1.sh runs, debug sections stripped (they are 1.3 GB of the 1.7 GB install), and
+      # GE-Proton11-16's dxvk / vkd3d-proton / libvkd3d / nvapi / icu copies folded in, so this single
+      # download covers wine and graphics. If the asset is not published, fall back to compiling here:
+      # build/wine12-h1.sh fetches upstream wine-12.0-rc1, checks the sha512 it pins and applies
+      # build/wine-12.0rc1-identity.patch. That is 30-60 minutes and ~12 GB of scratch, so it is offered
+      # rather than run silently inside an install.
+      url=${MABI_RUNNER_URL:-https://github.com/ETomberg391/Mabi-on-Linux/releases/download/runner-$name/$name.tar.xz}
+      target=$RUNNERS/$name.tar.xz
+      if curl -fsIL -m 30 -o /dev/null "$url"; then
+        ok "published asset: $url"
+      else
+        note "no published $name asset at $url -- it has to be compiled instead"
+        [ -f "$REPO/build/wine12-h1.sh" ] ||
+          die "$name is not on disk and $REPO/build/wine12-h1.sh is not in this checkout either -- pass --runner dwproton-10.0-26-x86_64 for a downloadable build"
+        if ask_yn "build $name from source now (30-60 min, ~12 GB free, 1.7 GB installed)?" y; then
+          MABI_RUNNERS="$RUNNERS" bash "$REPO/build/wine12-h1.sh" --name "$name" --build-prefix /opt/mabinogi-runner ||
+            { bad "the build failed; its log is ~/Games/build/$name/make.log"; return 1; }
+          ok "$name built"
+          return 0
+        fi
+        die "build declined: run build/wine12-h1.sh yourself, or pass --runner dwproton-10.0-26-x86_64 for a downloadable build"
       fi
-      die "build declined: run build/wine12-h1.sh yourself, or pass --runner dwproton-10.0-26-x86_64 for a downloadable build"
       ;;
     *) die "no download known for '$name' - put it in $RUNNERS yourself" ;;
   esac
@@ -518,6 +530,13 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
   ok "$name installed"
 }
 fetch_runner "$RUNNER_NAME" || die "could not install $RUNNER_NAME"
+# A published runner carries its own DXVK copies, which is what makes it one download instead of two. Resolve
+# the GPU build to the wine build itself when it ships them -- unless --gpu-build named something else, which
+# is how the wine A/B stays one variable.
+if [ $GPU_GIVEN = 0 ] && [ "$GPU_NAME" != none ] && [ -f "$RUNNERS/$RUNNER_NAME/files/lib/wine/dxvk/version" ]; then
+  GPU_NAME=$RUNNER_NAME; GPU=$RUNNERS/$RUNNER_NAME
+  ok "the wine build ships its own DXVK ($(sed -n 's/.*dxvk (\(v[^)]*\)).*/\1/p' "$GPU/files/lib/wine/dxvk/version" | head -1)): no second download"
+fi
 # The GPU build is a second download (~340 MB) only when it is not the wine build; a build someone named
 # that is not on disk is a mistake worth naming rather than a step-4 failure on a missing dll source.
 if [ "${GPU##*/}" != "${RUNNER##*/}" ]; then

@@ -1325,3 +1325,61 @@ under a live census is how a watcher starts executing garbage from a shifted byt
 stopped (SIGTERM, exit 143; its CSV had 10 clean 24-field rows, no corruption), then restarted: pid 1363453,
 `watch 10 4h` → `logs/ngs-watch-20261207-180801.csv`, first row `bc_bytes=1088752 ngs_service=0 other_prefix=0
 bc_mods=2` with `bash -n` clean.
+
+## 18:47 - 2h36m with no marker: the longest session on record, and it exited through character select
+
+The user ended the session at 18:47. Numbers from `logs/ngs-watch-20261207-180801.csv` (182 rows, restarted census
+pid 1363453) and its death snapshot `logs/ngs-watch-20261207-180801-1.txt`:
+
+| | |
+|---|---|
+| client | pid 374723, started **16:10:38**, last BlackCipher log write **18:47:13**, so **2 h 36 m** of one continuous session - past the 4h49m outlier's *first* hour and the longest *confirmed-clean* run here |
+| census view | that census began at 18:08, so its rows measure a 2347 s window (`game_s` 2346 at the last live row, `procs` 10 -> 8, `bc_mods` 2 -> 0 within one row) - the census's own numbers are window-relative, the 2h36m comes from the client's start time |
+| how it ended | a character-select portrait buffer (`AppData/Local/Temp/3FEC.tmp`, 98304 bytes) was written at **18:47:04** - that screen rendered just before the client went away, and the launcher processes went away too (nothing from this prefix is running now). A kick leaves the launcher up and kills only the client; this looks like a logout through character select and a closed launcher |
+| marker | none: no `Revocation` string in any of today's BlackCipher logs (`BlackCipher64.log` 498,640 B, `BlackCall64.log` 451,736 B, `NGClient64.log` 118,936 B, all flushed at 18:47:10-13, `BlackXchg.log` untouched since 16:10:46) |
+
+Fourth h1 session past the hour (4h49m28s, ~30m ending at character select, 1h55m, 2h36m), and still nothing in
+the anti-cheat logs to correlate. `ngs_service=0` through the whole thing again.
+
+## 19:0x - publishing the runner instead of making every user compile it
+
+The setup gap: the AppImage ships scripts and UI (1.06 MB), and the verified runner `wine-12.0rc1-h1` was a
+download nothing - `install_mabi_debian.sh` could only *offer to compile it* (30-60 min) or fall back to a vendor
+runner, and the vendor runners are the ones measured getting cut at 5m56s-95m. Three changes, all still local:
+
+- **`build/wine12-h1.sh` gains `--build-prefix PATH` plus `MABI_BUILD_JOBS` / `MABI_BUILD_NICE`.** Why: `--prefix`
+  is baked into `bin/wine`, `bin/wineserver` and the unix-side libraries, so the current runner's bytes contain
+  `/home/dundell/Games/runners/wine-12.0rc1-h1/files/{bin,lib}` - a published asset would ship our username. It is
+  only a fallback: `strace` on a copy at `~/Games/reloc-test/w` opened `.../w/files/bin/../lib/wine/x86_64-unix/ntdll.so`
+  and **zero** paths under the baked prefix, then `wineboot -i -u` built a prefix and `syswow64\cmd.exe` answered
+  `%PROCESSOR_ARCHITEW6432%` = AMD64. So baking `/opt/mabinogi-runner` changes no behaviour and removes the leak.
+  A neutral-prefix build of the same recipe (upstream sha512, same patch, `-O2 -g0 -fno-ident
+  -ffile-prefix-map`, `-Wl,--build-id=none`, `--enable-archs=i386,x86_64`) is compiling now into
+  `~/Games/runners-pub/wine-12.0rc1-h1` at `-j10 nice -n5`.
+- **New `build/runner-tarball.sh`** packages an installed runner into the release asset. It proves the identity
+  marker is in *both* arch trees' `iphlpapi.dll` before and after packaging (the installer's own grep), folds
+  GE-Proton11-16's `files/lib/wine/{dxvk,vkd3d-proton,nvapi,icu}` + `files/lib/vkd3d` (~130 MB) inside so one
+  download covers wine *and* graphics - `start_mabi.sh:link_src` looks under `$RUNNER/files/lib/wine/dxvk` for
+  exactly that - strips debug sections from every dll/exe/sys/so, drops `files/include` (70 MB), `*.a`,
+  pkgconfig/cmake, the `widl/wrc/wmc/winegcc/winemaker/winebuild/mc` toolchain and the Mono/Gecko cabinets,
+  embeds `BUILD/` (the build script, the patch, this script, `.mabi-build`) and `RUNNERMETA`, refuses to publish
+  if any machine path or game string survives, and finishes by extracting the asset into a fresh path and running
+  the prefix/32-bit/identity/strace checks on the *stripped* tree. Measured savings driving it: `icu.dll`
+  (i386) 55,011,213 -> 8,051,074 bytes, and the two `*-windows` trees hold 1.58 GB of the 1.7 GB install.
+  The game-string scan is deliberately **case-sensitive**: a case-insensitive pass matches stock Wine text -
+  `mshtml.h` holds 12 `ngClient` and `bdaiface.h` 35 `ngService` substrings - and would block an honest build.
+- **`core/install_mabi_debian.sh` now downloads that asset first.** The `wine-12.0rc1-h*)` branch probes
+  `https://github.com/ETomberg391/Mabi-on-Linux/releases/download/runner-<name>/<name>.tar.xz` (`MABI_RUNNER_URL`
+  overrides it) and only offers the source build when that 404s; the source build now passes
+  `--build-prefix /opt/mabinogi-runner` too. After fetching, if the runner ships its own `files/lib/wine/dxvk/version`
+  and `--gpu-build` was not given, the GPU build resolves to the runner itself, so the install stops being two
+  downloads (~340 MB GE-Proton + the runner) and becomes one. The existing `fetch_runner` verification path
+  (`$url.sha512sum` sidecar, then `$RUNNERS/*.sha512`) is reused unchanged, so the packaging script writes
+  `<asset>.sha512sum` in the dwproton format.
+
+Nothing is published yet: the asset does not exist upstream, `bash -n` is clean on all three scripts, and the
+end-to-end fetch test has to run against the finished asset (serve `dist/` over http and point `MABI_RUNNER_URL`
+at it) before the release exists. Not verified by any of this: that stripping debug sections is invisible to
+BlackCipher - the PE `.debug_*` sections are not loaded, and the smoke test proves the prefix and the 32-bit path
+still work, but the anti-cheat's own view of module bytes is unmeasured, so the published runner has to earn its
+session length in play like every other build did.

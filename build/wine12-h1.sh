@@ -5,6 +5,11 @@
 #   ./build/wine12-h1.sh --check         everything except compiling: fetch, verify, patch, configure
 #   ./build/wine12-h1.sh --name NAME     install as ~/Games/runners/NAME (default wine-12.0rc1-h1)
 #   MABI_RUNNERS=/path ./build/wine12-h1.sh    a different runner folder (same one the scripts read)
+#   ./build/wine12-h1.sh --build-prefix PATH  the prefix to bake into the binaries (default: where it is
+#                                            installed). Before publishing a tarball, use a neutral PATH
+#                                            like /opt/mabinogi-runner: the baked string otherwise carries
+#                                            the building machine's home folder, username and all.
+#   MABI_BUILD_JOBS=N MABI_BUILD_NICE=N       compile load; build while the game is running with 6/19
 #
 # Why this has to be compiled rather than downloaded: the pairing that plays Mabinogi on this box is
 # wine-12.0-rc1 with build/wine-12.0rc1-identity.patch applied, plus GE-Proton11-16's DXVK v3.2-11
@@ -19,6 +24,11 @@
 # an ELF build-id out of what gets shipped, so the runner's own files say nothing about the machine that
 # built them and match a rebuild. --enable-archs=i386,x86_64 is not optional either: the Mabinogi client
 # is 32-bit, so it needs the i386 tree (wow64 on wine 12).
+# --prefix is baked as an absolute path into bin/wine, bin/wineserver and the unix-side libraries, so a build
+# installed under a home folder publishes that username in the shipped bytes. It is a fallback, not a lookup:
+# measured with strace, a copy at ~/Games/reloc-test/w opened only its own .../w/files/bin/../lib/wine/... and
+# zero files under the baked path, then built a prefix and ran 32-bit cmd.exe there. So --build-prefix changes
+# nothing about how the runner runs; it only decides what the binary says about where it was built.
 #
 # Needs (Debian-family): curl, tar, xz, patch, make, gcc, bison, flex, pkg-config and the -dev packages
 # wine links against; the script lists the apt command and checks the ones that break the build outright.
@@ -47,8 +57,9 @@ while [ $# -gt 0 ]; do
   case $1 in
     --check)      MODE=check; shift ;;
     --name)       [ $# -ge 2 ] || die "--name needs a folder name"; NAME=$2; RUNNER_GIVEN=1; shift 2 ;;
-    -h|--help)    sed -n '2,26p' "$0"; exit 0 ;;
-    *)            die "unknown argument: $1 (--check, --name NAME)" ;;
+    -h|--help)    sed -n '2,36p' "$0"; exit 0 ;;
+    --build-prefix) [ $# -ge 2 ] || die "--build-prefix needs a path"; MABI_BUILD_PREFIX=$2; shift 2 ;;
+    *)            die "unknown argument: $1 (--check, --name NAME, --build-prefix PATH)" ;;
   esac
 done
 
@@ -105,6 +116,8 @@ note ok "tarball sha512 matches the pinned value"
 SRC=$BUILDROOT/wine-$WINE_VERSION
 OBJ=$BUILDROOT/${NAME}
 DEST=$RUNNERS/$NAME
+# What configure bakes, which is not necessarily where the tree lands (see the --build-prefix note above).
+BAKE=${MABI_BUILD_PREFIX:-$DEST}
 if [ ! -d "$SRC" ]; then
   printf '  ..     extracting to %s\n' "$SRC"
   tmp=$(mktemp -d "$BUILDROOT/extract.XXXXXX") || die "cannot make a scratch folder in $BUILDROOT"
@@ -131,7 +144,7 @@ FLAGS=(CC=gcc
   "CFLAGS=-O2 -g0 -fno-ident -ffile-prefix-map=$SRC=."
   "CXXFLAGS=-O2 -g0 -fno-ident -ffile-prefix-map=$SRC=."
   LDFLAGS=-Wl,--build-id=none)
-CFG=(--prefix="$DEST/files" --enable-archs=i386,x86_64 "${FLAGS[@]}")
+CFG=(--prefix="$BAKE/files" --enable-archs=i386,x86_64 "${FLAGS[@]}")
 
 if [ "$MODE" = check ]; then
   TRY=$(mktemp -d "$BUILDROOT/wine12-check.XXXXXX")
@@ -153,9 +166,10 @@ printf '  ..     configuring in %s\n' "$OBJ"
   { grep -iE '^configure: (error|.*not found)' "$OBJ/configure.out" | head -8 | sed 's/^/    /'; die "configure failed, see $OBJ/configure.out"; }
 note ok "configured"
 
-NPROC=$(nproc 2>/dev/null || echo 4)
-printf '  ..     compiling with -j%s (this is the slow part; log: %s/make.log)\n' "$NPROC" "$OBJ"
-( cd "$OBJ" && make -j"$NPROC" ) >"$OBJ/make.log" 2>&1 ||
+NPROC=${MABI_BUILD_JOBS:-$(nproc 2>/dev/null || echo 4)}
+NICE=${MABI_BUILD_NICE:-0}
+printf '  ..     compiling with -j%s nice -n%s (this is the slow part; log: %s/make.log)\n' "$NPROC" "$NICE" "$OBJ"
+( cd "$OBJ" && nice -n"$NICE" make -j"$NPROC" ) >"$OBJ/make.log" 2>&1 ||
   { tail -12 "$OBJ/make.log" | sed 's/^/    /'; die "make failed, full log: $OBJ/make.log"; }
 ( cd "$OBJ" && make install ) >"$OBJ/install.log" 2>&1 ||
   { tail -12 "$OBJ/install.log" | sed 's/^/    /'; die "make install failed"; }
@@ -164,7 +178,9 @@ printf '  ..     compiling with -j%s (this is the slow part; log: %s/make.log)\n
 [ -d "$DEST/files/lib/wine/i386-windows" ] || die "installed without the i386 tree: the 32-bit client will not run"
 printf '%s\n' "built $(date -Is) from $(basename "$UPSTREAM") sha512 $UPSTREAM_SHA512" \
               "patch $(basename "$PATCH") md5 $(md5sum "$PATCH" | cut -d' ' -f1)" \
-              "flags ${FLAGS[*]} --enable-archs=i386,x86_64" > "$DEST/.mabi-build"
+              "flags ${FLAGS[*]} --enable-archs=i386,x86_64" \
+              "baked_prefix $BAKE/files (a fallback only: wine loads from its own location, verified by strace)" \
+              "toolchain $(gcc -dumpversion) $(uname -srm)" > "$DEST/.mabi-build"
 
 echo
 "$DEST/files/bin/wine" --version 2>/dev/null | sed 's/^/  wine    /'
