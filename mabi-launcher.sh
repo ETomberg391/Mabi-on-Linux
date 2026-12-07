@@ -7,8 +7,8 @@
 #   ./mabi-launcher.sh                  the interface, in a window of its own (mabi-webview)
 #   ./mabi-launcher.sh serve [PORT]     the same page without opening a window
 #   ./mabi-launcher.sh cli ACTION ...   the same actions in a terminal, no interface:
-#       deps | install | stats | run | stop | log | cap N | hud on|graph|full|off | dir [PATH] |
-#       runner [NAME|PATH] | gpupin [NAME|default|follow]
+#       deps | install | stats | run | stop | log | cap N | hud on|graph|full|off | options [show|cheap] |
+#       load [SECS] [FPS] | watch [EVERY [UNTIL]] | dir [PATH] | runner [NAME|PATH] | gpupin [NAME|default|follow]
 #
 # Every action is one function that calls core/install_mabi_debian.sh or core/start_mabi.sh, so the
 # page and the terminal cannot drift apart. The interface is busybox httpd serving ui/ with a
@@ -108,6 +108,19 @@ act_gpupin() { # act_gpupin [NAME|default|follow] -- which build's DXVK/vkd3d/nv
   # own copies. core/start_mabi.sh refuses to re-pin while a session is up.
   "$START_SH" gpupin "${1:-}"
 }
+act_options() { # act_options [show|cheap|KEY=VALUE..] -- the game's own graphics options (game side).
+  # core refuses to change them while client.exe is up, because Client.exe writes every option back when
+  # it exits; that refusal is this command's answer, and it is the same one the page shows.
+  "$START_SH" options "$@"
+}
+act_load() { # act_load [SECS] [HUDFPS] -- one sample of the client's single logic thread
+  "$START_SH" load "$@"
+}
+act_watch() { # act_watch [EVERY [UNTIL]] -- the anti-cheat census, in the foreground: Ctrl-C stops it.
+  # The page starts the same command detached, so it has a Stop button instead; the terminal does not need
+  # one, and a census started here is reported by the page as one started in a terminal.
+  "$START_SH" watch "$@"
+}
 act_log() {
   [[ -r $SESSION_LOG ]] || { echo "no session log yet ($SESSION_LOG)"; return 0; }
   tail -n 150 "$SESSION_LOG"
@@ -119,7 +132,7 @@ need_httpd() {
   die "the interface needs busybox (its httpd serves the page):
     sudo apt-get install -y busybox
 or run the same actions in a terminal:
-    $0 cli deps | install | stats | run | stop | log | cap N | hud on|graph|full|off | dir [PATH] | runner [NAME]"
+    $0 cli deps | install | stats | run | stop | log | cap N | hud on|graph|full|off | options [show|cheap] | load [SECS] [FPS] | watch [EVERY [UNTIL]] | dir [PATH] | runner [NAME] | gpupin [NAME]"
 }
 
 # A wine session started by the CGI inherits busybox httpd's stripped environment: no display, no
@@ -213,7 +226,7 @@ act_serve() {
 case ${1:-gui} in
   cli)
     shift
-    mode=${1:-}; [ -n "$mode" ] || die "cli needs an action: deps|install|stats|run|stop|log|cap|hud|dir|runner|gpupin|serve"
+    mode=${1:-}; [ -n "$mode" ] || die "cli needs an action: deps|install|stats|run|stop|log|cap|hud|options|load|watch|dir|runner|gpupin|serve"
     shift
     case $mode in
       deps)    act_deps ;;
@@ -224,6 +237,9 @@ case ${1:-gui} in
       log)     act_log ;;
       cap)     act_cap "$@" ;;
       hud)     act_hud "$@" ;;
+      options)   act_options "$@" ;;
+      load)      act_load "$@" ;;
+      watch)     act_watch "$@" ;;
       dir)     act_dir "$@" ;;
       runner)    act_runner "$@" ;;
       gpupin)    act_gpupin "$@" ;;

@@ -127,6 +127,7 @@
     <button data-tab=home class=on>Home</button>
     <button data-tab=files>Health</button>
     <button data-tab=settings>Settings</button>
+    <button data-tab=diag>Diagnostics</button>
     <button data-tab=log>Session log</button>
   </nav>
   <div class=hright>
@@ -210,6 +211,42 @@
         <span class=pill id=gpuPill><i></i>—</span>
       </div>
       <p class=note id=runnerBuilt></p>
+      <pre id=runnerOut hidden></pre>
+    </div>
+  </section>
+
+  <section class=tab id=tab-diag>
+    <div class=card>
+      <h3>Game graphics options</h3>
+      <p class=note>The 11 values the game's own Options dialog keeps (<code>core/start_mabi.sh options</code>).
+      <b>Cheapest</b> puts them all at their cheapest — effects, shadows, reflections and other players'
+      nameplates, all of which are drawn on the engine's single logic thread — and prints the command that
+      puts them back. <code>Client.exe</code> writes every option back when it exits, so the CLI refuses to
+      change them while the game is up; that refusal is reported here instead of a button that looks like it
+      worked.</p>
+      <div class=row><button id=optBtn>Read the values</button><button id=optCheap>Set cheapest</button><span class=pill id=optPill><i></i>—</span></div>
+      <pre id=optOut hidden></pre>
+    </div>
+    <div class=card>
+      <h3>Logic-thread load</h3>
+      <p class=note>One sample of the client's single logic thread (<code>core/start_mabi.sh load SECONDS FPS</code>):
+      percent of one core, the share of sampling windows it filled completely, and — with the on-screen HUD
+      fps typed in — ms of logic work per frame against that frame's budget. Needs the game running; it reads
+      <code>/proc</code> only and changes nothing.</p>
+      <div class=row><label>Seconds<input type=number id=loadSec min=1 max=600 step=1 value=10></label><label>On-screen HUD fps<input type=number id=loadFps min=1 step=1 placeholder="optional"></label><button id=loadBtn>Measure</button><span class=pill id=loadPill><i></i>—</span></div>
+      <pre id=loadOut hidden></pre>
+    </div>
+    <div class=card>
+      <h3>Anti-cheat census</h3>
+      <p class=note>The long-running sampler that correlates an NGS kick with what was running when it landed
+      (<code>core/start_mabi.sh watch EVERY UNTIL</code>): one CSV row per interval in
+      <code>logs/ngs-watch-*.csv</code>, plus a 2-second record of every socket the client holds. A limit is
+      seconds or carries an <code>s</code>/<code>m</code>/<code>h</code> suffix (<code>900</code>,
+      <code>15m</code>, <code>2h</code>); anything else the CLI rejects and its message comes back here. Only
+      one census can sample a prefix at a time — one started in a terminal is reported as such.</p>
+      <div class=row><label>Every (seconds)<input type=number id=watchEvery min=1 max=600 step=1 value=15></label><label>Until<input type=text id=watchUntil size=8 placeholder="2h"></label><button id=watchStart>Start census</button><button class="ghost danger" id=watchStop disabled>Stop census</button><span class=pill id=watchPill><i></i>—</span></div>
+      <p class=note id=watchCsv></p>
+      <pre id=watchOut hidden></pre>
     </div>
   </section>
 
@@ -336,7 +373,8 @@ function renderState(){
   $('#cLauncherPath').textContent=lPath;
   $('#cClient').textContent=(cSize&&cSize!=='0'?cSize:'not downloaded yet'); $('#cClientPath').textContent=cPath;
 
-  $('#strip').innerHTML=[['wine',s.wine],['DXVK',s.dxvk],['ntsync',s.ntsync],['d3d9',s.d3d9],
+  $('#strip').innerHTML=[['wine',s.wine],['build',s.winebuild],['DXVK',s.dxvk],['gpu pin',s.gpupin],
+                        ['ntsync',s.ntsync],['d3d9',s.d3d9],
                         ['cap',s.cap],['hud',s.hud],['game dir',s.gamedir]]
                        .filter(x=>x[1]).map(([k,v])=>`<span>${k}: ${esc(v)}</span>`).join('');
 
@@ -379,7 +417,22 @@ function renderState(){
   if(s.gpumode) $('#gpu').value=s.gpumode;   // setting .value does not fire onchange, so this cannot write back
 }
 
-async function state(){ try{ st=await api('state'); renderState(); }catch(e){ pill($('#runpill'),'err','launcher not answering'); } }
+async function state(){
+  try{
+    st=await api('state');
+    // probe is where every number on the page comes from. When core refuses to read this prefix at all
+    // -- a saved wine build that is no longer installed, say -- the page says that, instead of painting
+    // dashes that look like a quiet, healthy prefix the terminal would have errored about.
+    if(st.ok===false){
+      pill($('#runpill'),'err','core would not read this prefix');
+      $('#heroTitle').textContent='The launcher could not read the prefix';
+      $('#heroText').textContent=st.out||'core/start_mabi.sh probe failed';
+      $('#primary').disabled=true; $('#stop').hidden=true; $('#strip').innerHTML='';
+      return;
+    }
+    renderState();
+  }catch(e){ pill($('#runpill'),'err','launcher not answering'); }
+}
 
 const STAGE_NAMES=['platform','host packages','wine build','prefix','Nexon Launcher','config'];
 let instTimer=null, silent=0;
@@ -490,34 +543,45 @@ $('#dirBtn').onclick=async()=>{
   if(r.ok){ $('#dirInput').value=r.gamedir; pill($('#dirPill'),'',r.free+' free'); state(); }
 };
 dirShow();
+// `wine-12.0rc1-h1` is the build this project is verified on: build/wine12-h1.sh built it with
+// build/wine-12.0rc1-identity.patch, which is what lets a prefix answer with a machine identity of its own.
+// The label is the only thing here the page decides; every number beside it is core's.
+const VERIFIED={'wine-12.0rc1-h1':'patched (verified)'};
+const rlabel=b=>`${b.name}${VERIFIED[b.name]?` · ${VERIFIED[b.name]}`:''} — ${b.wine||'wine ?'}${b.dxvk?', DXVK '+b.dxvk:', ships no DXVK'}`;
 async function runnerShow(){
   try{
-    const r=await api('runners'), list=r.runners||[];
+    // Which build drives this prefix comes from core twice over — probe's winebuild= line and the in-use
+    // column of `core/start_mabi.sh runner --list` — never from what this page resolved for itself.
+    if(!st.winebuild) await state();
+    const r=await api('runners'), list=r.runners||[], active=st.winebuild||'', pin=st.gpupin||'';
     const sel=$('#runnerSelect'); sel.innerHTML=''; let cur=null;
     for(const b of list){
       const o=document.createElement('option');
-      o.value=b.name; o.textContent=`${b.name} — ${b.wine||'wine ?'}, DXVK ${b.dxvk||'?'}`;
-      if(b.inuse==='1'){ o.selected=true; cur=b; }
+      o.value=b.name; o.textContent=rlabel(b);
+      if(b.inuse==='1'||b.name===active){ o.selected=true; cur=b; }
       sel.appendChild(o);
     }
-    pill($('#runnerPill'),'',cur?cur.wine:(list.length?'none in use':'no builds installed'));
+    pill($('#runnerPill'),'',cur?`${cur.name} · ${cur.wine}`:(active||'no builds installed'));
     // Only a build that ships a DXVK can supply the pinned d3d set. `follow` puts the wine build's own
-    // copies back in, which is what installs before the split had.
+    // copies back in, which is what installs before the split had; probe reports that state as
+    // gpupin=same-as-wine.
     const withdxvk=list.filter(b=>b.dxvk);
     const gs=$('#gpuSelect'); gs.innerHTML='';
     for(const b of withdxvk){
       const o=document.createElement('option');
       o.value=b.name; o.textContent=`${b.name} — DXVK ${b.dxvk}, vkd3d ${b.vkd3d||'?'}`;
-      if(b.name===r.gpu&&r.gpu!==r.wine) o.selected=true;
+      if(b.name===pin) o.selected=true;
       gs.appendChild(o);
     }
     const fo=document.createElement('option');
-    fo.value='follow'; fo.textContent=`the wine build itself (${r.wine||'?'})`;
-    if(r.gpu&&r.gpu===r.wine) fo.selected=true;
+    fo.value='follow';
+    fo.textContent=`the wine build itself (${active||'?'}${VERIFIED[active]?` · ${VERIFIED[active]}`:''})`;
+    if(!pin||pin==='same-as-wine') fo.selected=true;
     gs.appendChild(fo);
-    pill($('#gpuPill'),'',r.gpu||'—');
-    $('#runnerBuilt').textContent=r.built_by
-      ? `This prefix was created by ${r.built_by.split('/').pop()}; the saved choice wins over that record, and switching re-pins the prefix's runtime. The prefix's GPU dlls come from ${r.gpu||'?'}${r.gpu_saved?' (saved choice: '+r.gpu_saved.split('/').pop()+')':''}.`
+    pill($('#gpuPill'),'',pin==='same-as-wine'?(active||'the wine build'):(pin||'no builds installed'));
+    const built=list.find(b=>b.built==='1');
+    $('#runnerBuilt').textContent=built
+      ? `This prefix was created by ${built.name}; the saved choice wins over that record, and switching re-pins the prefix's runtime. The prefix's GPU dlls come from ${pin==='same-as-wine'?'the wine build itself':pin}${r.gpu_saved?' (saved choice: '+r.gpu_saved.split('/').pop()+')':''}.`
       : 'Nothing recorded which wine build created this prefix.';
     $('#runnerBtn').disabled=!list.length;
     $('#gpuBtn').disabled=!withdxvk.length;
@@ -526,18 +590,19 @@ async function runnerShow(){
 $('#runnerBtn').onclick=async()=>{
   const name=$('#runnerSelect').value;
   const r=await api('setrunner','?runner='+encodeURIComponent(name));
+  // core's own words go on the page, including the refusal to switch while a session is up: overwriting a
+  // d3d dll a running process has already mapped is how a session dies of a segfault instead.
   paintpre($('#runnerOut'),r.out||r.error||''); $('#runnerOut').hidden=false;
   toast(r.ok?('wine build is now '+name):(r.out||'that build is not installed'));
-  if(r.ok){ runnerShow(); state(); }
+  if(r.ok){ await state(); runnerShow(); }
 };
 $('#gpuBtn').onclick=async()=>{
   const name=$('#gpuSelect').value;
   const r=await api('setgpupin','?gpu='+encodeURIComponent(name));
   paintpre($('#runnerOut'),r.out||r.error||''); $('#runnerOut').hidden=false;
   toast(r.ok?(name==='follow'?'GPU dlls follow the wine build again':'GPU dlls pinned to '+name):(r.out||'that pin was refused'));
-  if(r.ok){ runnerShow(); state(); }
+  if(r.ok){ await state(); runnerShow(); }
 };
-runnerShow();
 $('#gpu').onchange=async()=>{
   const c=await api('gpu','?v='+encodeURIComponent($('#gpu').value));
   toast(c.ok?('GPU reporting set to '+$('#gpu').value+' on the next start'):(c.out||'rejected'));
@@ -547,6 +612,58 @@ $('#saveBtn').onclick=async()=>{
   const b=await api('hud','?v='+encodeURIComponent($('#hud').value));
   paintpre($('#setOut'),a.out+'\n'+b.out); $('#setOut').hidden=false; state();
 };
+
+// ------------------------------------------------------------------ diagnostics
+// Three core/start_mabi.sh subcommands: the game's own graphics options, one sample of the client's
+// single logic thread, and the long-running anti-cheat census. What comes back is what a terminal prints,
+// refusals included.
+async function optRead(){
+  pill($('#optPill'),'','reading…');
+  const r=await api('options');
+  paintpre($('#optOut'),r.out||r.error||''); $('#optOut').hidden=false;
+  pill($('#optPill'),r.ok?'':'err',r.ok?'11 values read':'the read failed');
+}
+$('#optBtn').onclick=optRead;
+$('#optCheap').onclick=async()=>{
+  pill($('#optPill'),'','applying…');
+  const r=await api('options','?apply=cheap');
+  paintpre($('#optOut'),r.out||r.error||''); $('#optOut').hidden=false;
+  toast(r.ok?'cheapest applied — the line that puts them back is in the report':(r.out||'the game refused'));
+  pill($('#optPill'),r.ok?'ok':'warn',r.ok?'cheapest applied':'refused: see the report');
+};
+$('#loadBtn').onclick=async()=>{
+  const s=$('#loadSec').value||'10', f=$('#loadFps').value;
+  $('#loadBtn').disabled=true;
+  pill($('#loadPill'),'','sampling '+s+'s…');
+  const r=await api('load','?s='+encodeURIComponent(s)+(f?'&f='+encodeURIComponent(f):''));
+  $('#loadBtn').disabled=false;
+  paintpre($('#loadOut'),r.out||r.error||''); $('#loadOut').hidden=false;
+  pill($('#loadPill'),r.ok?'ok':'warn',r.ok?'sampled '+s+'s':((r.out||'no sample').split('\n')[0]||'no sample'));
+};
+async function watchPaint(){
+  const j=await api('watchjob');
+  if(!j||j.running===undefined){ pill($('#watchPill'),'err','launcher not answering'); return; }
+  const on=j.running==='yes';
+  pill($('#watchPill'),on?'ok':'',on?`running: pid ${j.pid} (${j.src==='page'?'this page':'a terminal -- Ctrl-C there'})`:'not running');
+  // Stop only reaches a census this page started: the CGI kills the process group it recorded, and a
+  // census started in a terminal stays that terminal's to interrupt.
+  $('#watchStart').disabled=on; $('#watchStop').disabled=!(on&&j.src==='page');
+  $('#watchCsv').textContent=j.csv?`${j.csv.split('/').pop()} holds ${j.rows} row${j.rows===1?'':'s'}`:'no census CSV in this game folder yet';
+  if((j.out||'').trim()){ paintpre($('#watchOut'),j.out); $('#watchOut').hidden=false; }
+}
+$('#watchStart').onclick=async()=>{
+  const e=$('#watchEvery').value, u=$('#watchUntil').value.trim();
+  const r=await api('watch','?every='+encodeURIComponent(e)+(u?'&until='+encodeURIComponent(u):''));
+  paintpre($('#watchOut'),r.out||r.error||''); $('#watchOut').hidden=false;
+  toast(r.ok?'census started: logs/ngs-watch-*.csv':(r.out||'the census did not start'));
+  watchPaint();
+};
+$('#watchStop').onclick=async()=>{
+  const r=await api('watchstop');
+  toast(r.ok?(r.out||'census stopped'):(r.out||'the census did not stop'));
+  watchPaint();
+};
+let watchTimer=null;
 async function showLog(){
   const l=await api('log');
   paintpre($('#logOut'),l.out||'(no session log yet: '+l.path+')');
@@ -560,12 +677,13 @@ function showTab(name){
   tab=name;
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
   document.querySelectorAll('main section').forEach(s=>s.classList.toggle('on',s.id==='tab-'+name));
-  clearInterval(logTimer);
+  clearInterval(logTimer); clearInterval(watchTimer);
   if(name==='log'){ showLog(); logTimer=setInterval(showLog,4000); }
+  if(name==='diag'){ watchPaint(); watchTimer=setInterval(watchPaint,6000); }
 }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 
-state();
+state().then(runnerShow);
 setInterval(state,5000);
 </script>
 </body>
