@@ -1050,3 +1050,25 @@ NGS or the game; the kernel log holds zero i915/DRM errors in the window.
 Steady state after the fullscreen change, read straight from the census: `sw_subopt 132` frozen, `d3d_reset 95`
 frozen, `swap 28 MB`, `majflt +0` per row, gpu 885 MHz at 14-34 % utilisation. The one measurement still missing is
 the HUD's own steady-state min/max (idle, then in a fight) with `hud full` — everything the shell can see is quiet.
+
+## Session B, 09:06: stopped, relaunched, and the fix held
+
+`stop` was clean (0 prefix processes, `anticheat` inactive, 0 sockets) and the fresh session came up in the same
+mode: `xwininfo -root -tree` shows `"Mabinogi" ("client.exe") 1920x1080+0+0`, `Map State: IsViewable`,
+`_NET_WM_WINDOW_TYPE_NORMAL`, `_NET_WM_STATE` empty — **borderless**, not exclusive fullscreen, so the compositor
+still owns the surface. The mode is stored in the registry (`[Software\Nexon\Mabinogi]`: `WindowMode=1`,
+`Width=1920`, `Height=1080`), which is why a restart does not undo it.
+
+Startup churn for the new session: 39 `ResetSwapChain` and 78 `Setting display mode: 1920x1080@0` inside
+09:07-09:08 (loads and character select), then nothing — `VK_SUBOPTIMAL` total **1**, `+0` per 30 s while playing.
+Session A's steady state at the same point was +4 subopt / +1 reset per 8 s, so the relaunch did not bring the
+spike generator back.
+
+Two things to keep honest about this comparison: (a) the relaunch also changed **DXVK** — A logged
+`v3.1.1-198-…-pcos`, B logs `v3.2-11-…-GE-Proton(dirty)` and the prefix's `d3d9` md5 now matches
+`GE-Proton11-16-x86_64`, so DXVK is a second variable that moved; (b) present mode was `IMMEDIATE` in **both**
+sessions (54 of 59 swapchains across the day), so `dxvk.maxFrameRate = 60` is the only thing capping frames — the
+compositor is not gating, and `dxgi.syncInterval` is still worth its own test.
+
+Host side stayed quiet through it: swap 28 MB, `client.exe` 0 MB swapped / 3.7 GB RSS, GPU 420-675 MHz at
+P8/P5 and 22-34 %, `PSI io some` ~33 % (the iGPU flip worker and `tccd`, already accounted for).

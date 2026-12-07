@@ -364,6 +364,12 @@ Try in this order, one per session, judged by the frametime graph:
     (frozen at 132 in the census), `ResetSwapChain` stopped at 95 and `Setting display mode` at 32, all three at
     08:41 with nothing logged after. The `max: 438.8 ms` HUD frame belongs to the transition itself — 24 + 16
     `ResetSwapChain` and 32 display-mode sets inside 08:40-08:41 — not to steady state.
+    **It survives a full stop + relaunch (Session B, 09:06).** The mode lives in the registry, not in a file:
+    `[Software\Nexon\Mabinogi]` holds `"WindowMode"="1"`, `"Width"="1920"`, `"Height"="1080"` (215 values under that
+    key — the game's whole option store), so it can also be set from outside with `reg add`. Session B came up at
+    `1920x1080+0+0` again and logged **1** `VK_SUBOPTIMAL` in its whole life (the startup one), `+0` per 30 s after.
+    Note the window is *borderless*, not exclusive: `_NET_WM_STATE` has no `FULLSCREEN` atom and it is not
+    override-redirect, so the compositor still composites it — the PRIME copy of checklist items 5/6 is unchanged.
 12. Second suspect, host-side and root-only: the dGPU **idles between frames**. Measured during capped 60 fps play:
     `clocks.sm` 405-915 MHz against a 2100 MHz ceiling, 17-36 % utilisation, 26-41 W,
     `clocks_throttle_reasons.active = 0x…01` (GPU idle). `sudo nvidia-smi -lgc 1200,2100` keeps it out of the idle
@@ -396,6 +402,11 @@ Try in this order, one per session, judged by the frametime graph:
     accounts as io), and `tccd`, the Tuxedo Control Center daemon (pid 915) polling EC sensors. Zero i915/DRM
     messages in the kernel log for the window. `sudo systemctl disable --now tccd` is free if you never use the
     Tuxedo UI.
+15. The relaunch moved a second variable, so do not read Session B as a clean restart test. Session A's
+    `session.log` logged `DXVK: v3.1.1-198-g829e377d2d5cf4b-pcos`; Session B logged
+    `DXVK: v3.2-11-ga541938e36e0587-GE-Proton(dirty)`, and the prefix's `d3d9/dxgi/d3d11` are now **real files**
+    whose md5 matches `GE-Proton11-16-x86_64` (`start_mabi.sh status`: `gpu pin : pinned; wine runs
+    wine-12.0rc1-h1`). If B behaves better than A, DXVK 3.2-11 is a candidate alongside the restart.
 
 New census columns (2026-12-07): `sw_subopt` (cumulative `VK_SUBOPTIMAL_KHR, recreating swapchain` in
 `session.log`), `d3d_reset` (cumulative `D3D9DeviceEx::ResetSwapChain`), `gpu_mhz`, `gpu_util`, `majflt` (system
