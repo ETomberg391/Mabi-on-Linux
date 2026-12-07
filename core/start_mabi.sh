@@ -816,9 +816,12 @@ dll_overrides() { # dll_overrides - the names that must be native, plus MABI_DLL
 }
 wine_env() { # wine_env - the environment every Wine process in this prefix gets
     export_toggles
-    # DXVK_STATE_CACHE_PATH below points here, and a game dir this project creates has no GLCache until
-    # something writes it; Proton's tool creates it as part of prefix setup, so do the same here.
-    mkdir -p "$GAMEDIR/GLCache"
+    # No DXVK_STATE_CACHE_PATH: measured with `DXVK_STATE_CACHE_PATH=$GAMEDIR/GLCache` exported, the client still
+    # read its shader cache out of the prefix -- session.log prints `Found cache file: C:\users\<user>\AppData\
+    # Local\dxvk\345fce18d61ce295.dxvk.bin` and `Cache: 64 shaders (76 kB)` -- and the GLCache dir stayed empty.
+    # Those two files' mtimes do not move during a session (still 2026-12-06 across a 4h49m run and tonight's), so
+    # DXVK rewrites the cache at process exit only: a warm shader cache survives a clean quit, not a `stop`.
+    # Whether `stop` can be made to flush it is an open question, recorded in the checklist.
     # Mesa's implicit Vulkan layers (device_select, anti_lag) otherwise map into the game process -- measured
     # in the census detail as libVkLayer_MESA_device_select.so inside Client.exe. On this hybrid box that is
     # both an iGPU-selection hazard and a Linux tell in an address space the anti-cheat walks.
@@ -827,7 +830,6 @@ wine_env() { # wine_env - the environment every Wine process in this prefix gets
     WINEDEBUG="${WINEDEBUG:--all}" \
     WINEDLLOVERRIDES="$(dll_overrides)" \
     PROTON_USE_XALIA=1 XALIA_SUPPORTED_ONLY=1 \
-    DXVK_STATE_CACHE_PATH="$GAMEDIR/GLCache" \
     __NV_PRIME_RENDER_OFFLOAD=1 \
     __GLX_VENDOR_LIBRARY_NAME=nvidia \
     __VK_LAYER_NV_optimus=NVIDIA_only \

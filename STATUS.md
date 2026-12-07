@@ -943,3 +943,30 @@ nothing is falling back to software GL.
 
 Preflight after all of it: `core/install_mabi_debian.sh --check` → **nothing is missing**; `wine-12.0rc1-h1`,
 `gpu dlls GE-Proton11-16 (v3.2-11)`, client 16 G, toggles line exactly as staged.
+
+## The idle hitch, measured inside a live session (2026-12-07 08:0x)
+
+The HUD during a quiet standstill read `min: 3.8 ms  max: 101.2 ms` with a flat baseline: one long frame, then a
+catch-up burst (the 3.8 ms). The frametime graph spans only a couple of seconds, so that picture is a single stall,
+not sustained lag. Sampling the live client (pid 3341054, 67 threads, `nice -6`, ~0.75 core busy standing still):
+
+| measured | value | what it rules out |
+|---|---|---|
+| involuntary context switches over 10 s | **0** (voluntary 67, utime +755 jiffies) | the scheduler is not preempting the game; the desktop load is not stealing its core |
+| `scaling_cur_freq`, all cores, two samples | **3.50–3.87 GHz** with `powersave` + `min_perf_pct=17` | the pstate floor is **not** the hitch cause — the cores are already at boost; `min_perf_pct` stays a general stability measure, not a fix for this |
+| `i915 … Atomic update failure` in the kernel since 07:55 | **0** (last session: 61) | the PRIME scanout path is not stalling frames tonight |
+| DXVK `**skew:**` lines in `session.log` | **0** (last session: 381) | the queue-depth change (`dxgi.maxFrameLatency = 2`) took away the systemic jitter |
+| per-thread CPU, 6 s | `dxvk-frame` **≈40 %** of a core continuously, `dxvk-cs` 3 %, submit 2 % | the frame limiter spins; ~0.3 core goes to DXVK's pacing at cap 60, which is the price of the cap, not a fault |
+
+What is left as the cause is inside the client's own frame — asset/animation work on content that appears while the
+character does not move (other players, effects, weather). No host knob explains a 101 ms frame that happens with
+no preemption, at boost clocks, with an empty kernel error log.
+
+Shader cache, corrected finding: `DXVK_STATE_CACHE_PATH=$GAMEDIR/GLCache` in `wine_env` **does nothing**. The client
+logs `Found cache file: C:\users\<user>\AppData\Local\dxvk\345fce18d61ce295.dxvk.bin` / `Cache: 64 shaders (76 kB)`
+and `GLCache` holds **0 files**. Both cache files still carry mtime **2026-12-06 01:00 / 01:18** although a 4h49m
+session and tonight's session ran since — so DXVK 3.2 rewrites the cache at process exit only. `stop` ends the
+client with signals, so every session so far has thrown away the shaders it compiled; the cache the game starts from
+is 64 shaders old. Verified with `build/probe/dxvkcfg64.exe` now extended to create a hidden device and draw a
+fixed-function triangle: a device that exits quickly writes nothing back in either path form (POSIX or
+`Z:\…`), so the location is not a path-syntax problem — the *flush* is the issue.

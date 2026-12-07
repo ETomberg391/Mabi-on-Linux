@@ -8,20 +8,28 @@
  * probe separates "I set it" from "the renderer used it" -- which is how a mistyped key in
  * `start_mabi.sh dxvk ...` would otherwise survive a whole play session unnoticed.
  *
- * Merely loading d3d9 makes DXVK parse the config and initialise the device it reports, so nothing is
- * drawn and no window is created. The adapter block is the answer the game (and NexonAnalytics'
- * hardware report) gets: description, vendor/device id, VRAM-independent desktop mode.
+ * Loading d3d9 makes DXVK parse the config, but its shader state cache only opens with a *device*, so this also
+ * creates a hidden window, a 64x64 windowed swap chain and one fixed-function triangle (the window is never
+ * shown). What the device run proved: DXVK 3.2 names the cache it loads in its own log (`Found cache file:
+ * C:\users\<user>\AppData\Local\dxvk\<hash>.dxvk.bin`, `Cache: N shaders (N kB)`) -- not the path
+ * `DXVK_STATE_CACHE_PATH` was set to -- and a short-lived device that draws one FF triangle writes nothing back
+ * on release, so the cache only ever lands on a clean process exit.
+ *
+ * The adapter block is the answer the game (and NexonAnalytics' hardware report) gets: description, vendor/device
+ * id, VRAM-independent desktop mode.
  *
  * Build: x86_64-w64-mingw32-gcc -O2 -s -o dxvkcfg64.exe dxvkcfg.c -ld3d9
  * Run  : MABI_NO_PIN=1 core/start_mabi.sh wine build/probe/dxvkcfg64.exe
  */
 #include <windows.h>
 #include <stdio.h>
+#include <string.h>
 #include <d3d9.h>
 
 int main(void) {
     HMODULE h;
     IDirect3D9 *d9 = NULL;
+    HRESULT hr;
 
     printf("DXVK_CONFIG given : %s\n", getenv("DXVK_CONFIG") ? getenv("DXVK_CONFIG") : "(unset)");
     printf("DISPLAY/WAYLAND   : %s | %s\n", getenv("DISPLAY") ? getenv("DISPLAY") : "(unset)",
@@ -55,6 +63,67 @@ int main(void) {
             if (SUCCEEDED(d9->lpVtbl->GetAdapterDisplayMode(d9, i, &m)))
                 printf("  desktop mode    : %ux%u refresh %u format %d\n", m.Width, m.Height, m.RefreshRate, m.Format);
         }
+
+        /* A device is what opens the shader state cache. The window is created but never shown, so this
+         * runs alongside a live game without anything appearing on screen. */
+        printf("cache path env    : %s\n", getenv("DXVK_STATE_CACHE_PATH") ? getenv("DXVK_STATE_CACHE_PATH") : "(unset)");
+        WNDCLASSA wc;
+        memset(&wc, 0, sizeof wc);
+        wc.lpfnWndProc = DefWindowProcA;
+        wc.hInstance = GetModuleHandleA(NULL);
+        wc.lpszClassName = "dxvkcfgprobe";
+        RegisterClassA(&wc);
+        HWND w = CreateWindowExA(0, "dxvkcfgprobe", "dxvkcfgprobe", 0, 0, 0, 64, 64, NULL, NULL, GetModuleHandleA(NULL), NULL);
+        D3DPRESENT_PARAMETERS pp;
+        memset(&pp, 0, sizeof pp);
+        pp.BackBufferWidth = 64;
+        pp.BackBufferHeight = 64;
+        pp.BackBufferFormat = D3DFMT_UNKNOWN;
+        pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+        pp.hDeviceWindow = w;
+        pp.Windowed = TRUE;
+        pp.EnableAutoDepthStencil = TRUE;
+        pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+        pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
+        IDirect3DDevice9 *dev = NULL;
+        hr = d9->lpVtbl->CreateDevice(d9, 0, D3DDEVTYPE_HAL, w, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &dev);
+        printf("device            : %s\n", SUCCEEDED(hr) ? "created -- cache open, presents done" : "FAILED");
+        if (FAILED(hr))
+            printf("  hr 0x%08lx\n", (unsigned long)hr);
+        if (dev) {
+            /* A fixed-function triangle. DXVK writes the state cache only when there is something in it, and a
+             * Clear/Present loop compiles no shader at all, so the draw is what makes the cache-path question
+             * answerable: after this run a cache file must appear in whichever directory DXVK actually used. */
+            struct v { float x, y, z; float r, g, b, a; };
+            static const struct v verts[3] = { { -0.5f, -0.5f, 0.5f, 1, 0, 0, 1 },
+                                               { 0.5f, -0.5f, 0.5f, 0, 1, 0, 1 },
+                                               { 0.0f, 0.5f, 0.5f, 0, 0, 1, 1 } };
+            IDirect3DVertexBuffer9 *vb = NULL;
+            hr = dev->lpVtbl->CreateVertexBuffer(dev, sizeof verts, D3DUSAGE_WRITEONLY, D3DFVF_XYZ | D3DFVF_DIFFUSE,
+                                                 D3DPOOL_DEFAULT, &vb, NULL);
+            printf("vertex buffer     : %s\n", SUCCEEDED(hr) && vb ? "created (FF shaders will compile)" : "FAILED");
+            if (vb) {
+                void *p = NULL;
+                vb->lpVtbl->Lock(vb, 0, sizeof verts, &p, 0);
+                memcpy(p, verts, sizeof verts);
+                vb->lpVtbl->Unlock(vb);
+                dev->lpVtbl->SetFVF(dev, D3DFVF_XYZ | D3DFVF_DIFFUSE);
+                dev->lpVtbl->SetStreamSource(dev, 0, vb, 0, sizeof(struct v));
+                dev->lpVtbl->SetVertexShader(dev, NULL);
+                dev->lpVtbl->SetPixelShader(dev, NULL);
+                dev->lpVtbl->SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
+            }
+            for (int i = 0; i < 3; i++) {
+                dev->lpVtbl->Clear(dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0x7f007f00u, 1.0f, 0);
+                dev->lpVtbl->DrawPrimitive(dev, D3DPT_TRIANGLELIST, 0, 1);
+                dev->lpVtbl->Present(dev, NULL, NULL, NULL, NULL);
+            }
+            if (vb)
+                vb->lpVtbl->Release(vb);
+            dev->lpVtbl->Release(dev);
+        }
+        DestroyWindow(w);
+        printf("after exit: the cache file DXVK names in its log is the one that survives -- check both dirs\n");
         d9->lpVtbl->Release(d9);
     }
     printf("now compare DXVK's two log blocks above: every key you set must appear in both\n");

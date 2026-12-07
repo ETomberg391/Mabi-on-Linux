@@ -104,7 +104,9 @@ DXVK_CONFIG=dxvk.maxFrameRate = 144; dxvk.hud = fps
 
 The gotcha: **DXVK 3.1.x has no `DXVK_FRAME_RATE` any more**, and setting it is silently ignored — the client ran at ~1400 fps with `DXVK_FRAME_RATE=144` exported. `strings` over the build's own `d3d9.dll`/`dxgi.dll` shows the only relevant keys are `dxvk.maxFrameRate`, `d3d9.maxFrameRate`, `dxgi.maxFrameRate` (HUD is `dxvk.hud`). `start_mabi.sh` migrates an old file on the first run.
 
-GPU selection is pinned for the hybrid case (the laptop panel sits on the iGPU, so leaving it alone puts the game on the wrong GPU): `__NV_PRIME_RENDER_OFFLOAD=1`, `__GLX_VENDOR_LIBRARY_NAME=nvidia`, `__VK_LAYER_NV_optimus=NVIDIA_only`, `VK_LOADER_DRIVERS_SELECT='*nvidia*'`, `DXVK_FILTER_DEVICE_NAME=NVIDIA`, and `DXVK_STATE_CACHE_PATH=$GAMEDIR/GLCache`.
+GPU selection is pinned for the hybrid case (the laptop panel sits on the iGPU, so leaving it alone puts the game on the wrong GPU): `__NV_PRIME_RENDER_OFFLOAD=1`, `__GLX_VENDOR_LIBRARY_NAME=nvidia`, `__VK_LAYER_NV_optimus=NVIDIA_only`, `VK_LOADER_DRIVERS_SELECT='*nvidia*'`, `DXVK_FILTER_DEVICE_NAME=NVIDIA`.
+
+Shader cache: **`DXVK_STATE_CACHE_PATH` does nothing in this DXVK build** — measured with it pointing at `GLCache`, the client logged `Found cache file: C:\users\<user>\AppData\Local\dxvk\345fce18d61ce295.dxvk.bin` (`Cache: 64 shaders (76 kB)`) and the `GLCache` dir stayed empty. The cache therefore lives inside the prefix and is rewritten at process exit only, so a killed or `stop`-ed client discards everything the session compiled.
 
 ## Why the prefix needs the dll pins
 
@@ -189,7 +191,7 @@ The launcher verifies and patches the client on `Play`, so a partially downloade
   pfx/                 the wine prefix (launcher and game inside it by default)
   mabi.env             DXVK toggles, one DXVK_CONFIG line
   logs/                pfx-create, launcher-setup, winetricks-<verb>, session.log (the game session)
-  GLCache/             DXVK state cache (DXVK_STATE_CACHE_PATH)
+  pfx/…/AppData/Local/dxvk/  DXVK's shader state cache, rewritten on clean exit only
   cache/               downloaded NexonLauncherSetup.exe
 ~/Games/runners/dwproton-10.0-26-x86_64/   the wine build
 ~/Games/runners/GE-Proton11-16-x86_64/     the build whose DXVK/vkd3d/nvapi/ICU copies are pinned in the prefix

@@ -338,3 +338,15 @@ Try in this order, one per session, judged by the frametime graph:
 7. Before blaming the game for a toggle that did nothing, confirm DXVK took it:
    `MABI_NO_PIN=1 core/start_mabi.sh wine build/probe/dxvkcfg64.exe` — DXVK prints `Found config env` and then
    `Effective configuration`; a key that appears only in the first block is being ignored.
+8. Cache warmth, one session: quit from the launcher (or let the client exit itself) instead of
+   `start_mabi.sh stop`, then check `pfx/drive_c/users/<user>/AppData/Local/dxvk/*.dxvk.bin` — if the mtime moves
+   to now, the session's shaders survived and the next session starts warm; if it does not move even on a clean
+   exit, the cache theory is dead and hitches are not shader compiles. Today's files are 78 157 B / 22 931 B with
+   mtime 2026-12-06, i.e. nothing has been written for three sessions.
+9. `cap 72` instead of 60: the panel is 144 Hz (`GetAdapterDisplayMode` reports refresh 144), so a 60 fps cadence
+   lands on 2 or 3 vsyncs alternately (13.9 / 20.8 ms). 144/2 = 72 is an exact two-vsync cadence. One session, HUD
+   frametime graph compared; revert to 60 if the GPU load matters more than the smoothness.
+10. Do **not** spend a session on `min_perf_pct` as an anti-hitch measure: measured during a live hitch-prone
+    standstill, cores were at 3.50–3.87 GHz and the client took **0 involuntary context switches in 10 s**. It stays
+    on the list only as a general load-response measure, and tonight's log already shows the pacing change removed
+    the `**skew:**` (381 → 0) and i915 scanout failures (61 → 0).
