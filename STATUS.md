@@ -1248,3 +1248,17 @@ an s/m/h suffix -- `EVERY` is validated too, and both fail before any file is op
 bogus`, `watch 15 0` and `watch x 2h` each print one error and create no CSV; `watch 15 2h` writes its first row
 after one interval. A census built from the old text must be restarted after editing this script: bash resumes a
 running script at a byte offset, and inserting text earlier in the file moves it.
+
+## 16:0x: the portrait discriminator fires on a live session
+
+The 15:31 session (census `ngs-watch-20261207-153110.csv`) ran 30 min of play and then the client died at
+row 103 with the launcher up. It was **not** the watchdog: `cs_age` fell from 19102 to 3 at row 102 and
+`Temp/1C68.tmp` (98304 bytes, the character-select portrait) was written at 16:01:28, 5 s before the client
+disappeared -- the client left the world, drew character select, then exited, with all four peers still
+ESTAB. That is the same shape as the 4h49m run's ending, not a BlackCipher revocation.
+
+A re-entry at 16:02:18 died 22-47 s later (row 107: threads 84 -> 0, 3 peers, `cs_age` climbing 52/70/86 with
+no new portrait) and produced no dump, no `Dwarf`/`CrashReportClient` output, and no launcher-side record. So
+that second death has neither the logout marker nor a crash artifact: an early-exit during world entry, cause
+unresolved. Watch for it recurring on entry -- a death before any portrait is written and before `threads`
+reaches its steady ~67 is a different failure from a mid-play revocation.
