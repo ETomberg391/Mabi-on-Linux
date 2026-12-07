@@ -1147,9 +1147,11 @@ fields and the real window length (208-210 ms, the sampler's own cost):
 | 09:50-09:53 (the EPP A/B) | 63 s ×2 | 97.8 % | **0.1 % — nothing was being presented** | 0, and that count is void: no frames the whole time |
 | 09:53:42-10:04:07 | 630 s | 48.2 % | 43.7 % | 3 (0.10 %) — 0.2 s at 10:00:25, 0.4 s at 10:08:45 |
 
-What the frame thread really is: **one timeslice per frame and ~0.01 ms of CPU**. It is DXVK's pacing
-notifier, not the present worker, so its *cadence* is a valid frame counter (35 ticks/s against the HUD's
-29.4 fps) but the CPU attributed to it earlier meant nothing.
+What the frame thread really is turned out to be **DXVK's frame-rate limiter**: it wakes (and burns CPU) only when the
+game actually reaches `dxvk.maxFrameRate` and has to wait. Alone in a field at ~70 fps against a cap of 72 it used
+43.7 % of a core; in the same crowd at 8.9 fps against the same cap it used 0.0 %. So **zero timeslices means
+"below the cap", not "no frame was produced"**, and every stall count in this file for below-cap crowd play is
+invalid, including the 2.00 % figure above. The metric that survives is main-thread saturation.
 
 Then the measurement that settles the question, read off the DXVK HUD by the player on one character:
 
@@ -1186,6 +1188,22 @@ prints the exact command that puts them back — `NoEffectOption`, `UseWholeEffe
 and max clock with the command that would raise it, and the `dxvk` subcommand accepts the `d3d9.*` option
 namespace this build carries (75 option strings, `d3d9.maxFrameLatency` among them) instead of rejecting it.
 
-Next: same spot, ~15 players, `options cheap` off vs on, cadence counted both ways. Verification of the
-tooling above: `bash -n`, `options` printing the 11 values, and `options cheap` refusing while
-`client.exe` (pid 4149401) was up.
+Measured A/B, same spot, ~15 players, one variable (`options cheap` off vs on):
+
+| | HUD fps | main thread | main-thread work per frame |
+|---|---|---|---|
+| before (cap 72) | 8.9 | 102.1 % of one core | **115 ms** |
+| `options cheap` (cap 48) | 23 | 70.2 % of one core | **31 ms** |
+
+Per-player work got ~3.7x cheaper and the frame rate went 2.6x, with the dGPU still at ~25 % on 360-525 MHz. Spikes
+remain: 216 of 299 windows still had the logic thread filling the window, and during those windows it is **100 %
+busy (210 ms of the 210 ms window)**, not blocked -- no other thread takes the CPU. Focus is not a factor: main
+thread 100.7 % with the game focused vs 98.3 % with a terminal in front.
+
+But `options` writes are only partly honoured: after a session that started with all 11 cheap values, the game
+restored `NoEffectOption`, `UseWholeEffect`, `OthersErgEffect`, `OthersItemEnhanceEffect`, `MonsterNameShow` and
+`OthersGuildNameShow` to their original values at exit, wrote its own levels for `Shadow` (0 -> 1),
+`ReflectionDetail` (0 -> 1) and `UseFootStepEffect` (0 -> 1), and kept only `UseGlowEffect=0`. Which subset was
+actually honoured during the run is untested, so the durable route is the in-game Options dialog -- values written
+there are values the game itself stores. Verification of the tooling: `bash -n`, `options` printing the 11 values,
+and `options cheap` refusing while `client.exe` was up.

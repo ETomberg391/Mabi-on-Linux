@@ -66,6 +66,7 @@ login. It is only a fault when `--client DIR` named a folder that exists and hol
 ./core/start_mabi.sh hud on|graph|full|off DXVK fps (+frametime) overlay
 ./core/start_mabi.sh cap 144|0|N           DXVK frame cap (0 = uncapped)
 ./core/start_mabi.sh options [show|cheap|K=V]  the game's own graphics/entity option values
+./core/start_mabi.sh load [SECS] [HUDFPS]  how loaded the engine's one logic thread is (spikes = saturation)
 ./core/start_mabi.sh wine CMD...           wine in this prefix (winecfg, regedit, cmd, installer...)
 ./core/start_mabi.sh winetricks VERB...    winetricks verb in this prefix
 ./core/start_mabi.sh watch [EVERY [UNTIL]] record this prefix; snapshots when the game client dies

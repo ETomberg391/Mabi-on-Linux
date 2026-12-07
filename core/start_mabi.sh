@@ -7,6 +7,7 @@
 #   ./start_mabi.sh dxvk KEY VALUE      set one DXVK/dxgi option (bare `dxvk` lists what this build reads)
 #   ./start_mabi.sh cap 144|0|N           DXVK frame cap (0 = uncapped, for benchmark runs)
 #   ./start_mabi.sh options [show|cheap|K=V..] the game's own graphics/entity options (game side)
+#   ./start_mabi.sh load [SECS] [HUDFPS]  how loaded the engine's single logic thread is
 #   ./start_mabi.sh wine CMD...           wine command in this prefix (winecfg, regedit, cmd...)
 #   ./start_mabi.sh winetricks VERB...    winetricks verb in this prefix (vcrun2015, d3dx9, ...)
 #   ./start_mabi.sh probe                 key=value state for the web interface (one per line)
@@ -1799,6 +1800,47 @@ case $cmd in
                 done
                 ;;
         esac
+        ;;
+
+    load)
+        # What a hitch actually is on this engine: the one thread that runs the whole simulation fills a
+        # whole sampling window, and DXVK, the GPU and the network are idle at that moment -- measured
+        # 8.9 fps in a 15-player crowd at 102 % of one core, 115 ms of logic work per frame, dGPU at 25 %
+        # on 360 MHz. So the useful instrument is that thread's saturation, not DXVK's frame limiter
+        # (which only wakes when the game reaches dxvk.maxFrameRate: below the cap it sleeps, so its
+        # timeslice count says nothing about frames).
+        secs=${2:-30}
+        fps=${3:-}
+        gpid=$(game_pids "$GAME_ROLE" | head -1)
+        [[ -n $gpid ]] || die "no game client running -- '${0##*/} play', walk into the scene, then measure"
+        [[ -r /proc/$gpid/task/$gpid/schedstat ]] || die "no main thread for pid $gpid"
+        echo "sampling pid $gpid's main thread for ${secs}s (its own CPU time, not the whole process)"
+        echo "pass your on-screen HUD fps as the third argument to get ms of logic work per frame."
+        read -r rp _ < "/proc/$gpid/task/$gpid/schedstat"
+        t0=$(date +%s%N); tp=$t0; rep=$rp; rt=$t0; n=0; sat=0; tot=0
+        end=$(( $(date +%s) + secs ))
+        while (( $(date +%s) < end )); do
+            sleep 0.2
+            read -r r _ < "/proc/$gpid/task/$gpid/schedstat" || { echo "  the game exited mid-sample"; break; }
+            t=$(date +%s%N); el=$(( t - tp )); dr=$(( r - rp ))
+            n=$(( n + 1 )); tot=$(( tot + dr ))
+            (( dr * 20 >= el * 19 )) && sat=$(( sat + 1 ))     # >= 95 % of the window
+            rp=$r; tp=$t
+            if (( t - rt >= 5000000000 )); then
+                p=$(( (r - rep) * 1000 / (t - rt) ))
+                printf '  %3ds   %3d.%d %% of a core   saturated windows %d of %d\n' \
+                    "$(( (t - t0) / 1000000000 ))" $(( p / 10 )) $(( p % 10 )) "$sat" "$n"
+                rep=$r; rt=$t
+            fi
+        done
+        el=$(( tp - t0 )); (( el > 0 )) || die "sampled nothing"
+        P=$(( tot * 1000 / el )); S=$(( n ? sat * 1000 / n : 0 ))
+        printf '  over %.0f s: %d.%d %% of one core, %d.%d %% of windows saturated (%d of %d)\n' \
+            "$(( el / 100000000 ))e-1" $(( P / 10 )) $(( P % 10 )) $(( S / 10 )) $(( S % 10 )) "$sat" "$n"
+        [[ $fps =~ ^[0-9]+([.][0-9]+)?$ ]] &&
+            awk -v tot="$tot" -v el="$el" -v fps="$fps" 'BEGIN{
+                cost = tot/1e6/(fps*el/1e9); budget = 1000/fps
+                printf "  at %.1f fps that is %.0f ms of logic work per frame (budget %.0f ms; headroom %.0f ms)\n", fps, cost, budget, budget-cost }'
         ;;
 
     dxvk)
