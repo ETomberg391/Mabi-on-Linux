@@ -407,6 +407,23 @@ Try in this order, one per session, judged by the frametime graph:
     `DXVK: v3.2-11-ga541938e36e0587-GE-Proton(dirty)`, and the prefix's `d3d9/dxgi/d3d11` are now **real files**
     whose md5 matches `GE-Proton11-16-x86_64` (`start_mabi.sh status`: `gpu pin : pinned; wine runs
     wine-12.0rc1-h1`). If B behaves better than A, DXVK 3.2-11 is a candidate alongside the restart.
+16. **The panel is 144 Hz; the game is capped at 60 — that is a 2.4× hold pattern.** `i915_display_info`
+    reports the eDP (BOE NV156FHM-N4G) scanout as `"1920x1080": 144 342050 1920 2080 1080 1142` — 342.05 MHz
+    over 2080×1142 = 144.00 Hz, EDID matches. With `dxvk.maxFrameRate = 60` and present mode **IMMEDIATE** (the game
+    asks for no vsync), cosmic-comp must hold each game frame for 2 or 3 refreshes (13.9 / 20.8 ms), so the mean
+    frametime looks perfect while the display cadence is uneven, and an IMMEDIATE present can land mid-refresh.
+    **Staged for the next launch: `cap 72`** (72 × 2 = 144 exactly → every frame held for exactly 2 refreshes).
+    If hitches survive that, the next single variable is `dxvk dxgi.syncInterval 1` (FIFO: presents queue on vblank
+    instead of self-timed sleeps). Revert with `cap 60`.
+17. **The network is not it — measured, not assumed.** On the live game socket
+    (`client.exe` → 35.160.179.201:11021): `rtt 101-126 ms` with `rttvar 4.6 ms`, `minrtt 87.7 ms`, chat socket
+    143/18 ms, `TcpRetransSegs` delta **0** over 60 s, and 90 s of per-second sampling never showed a delivery gap
+    (`rcv_rtt 361 ms` = the server's own burst cadence, ~10 data segments/s, 1.4 MB in ten minutes). Wi-Fi is the
+    only uplink (`enp61s0` NO-CARRIER): signal −46 dBm, quality 64, `discarded 0`, 6 missed beacons total. So
+    ~100-143 ms is the permanent input delay to AWS us-west-2; it does not spike, and nothing about it is periodic.
+    Local CPU is not the cause either: `client.exe` 1.08 cores of 12 (`dxvk-frame` 40 %, main thread 36 %),
+    `BlackCipher64` 26 %, loadavg 2.5-3.3, run-queue wait 0 ms across 90 s, and `read_bytes` for the whole session
+    only 38 MB (no asset streaming).
 
 New census columns (2026-12-07): `sw_subopt` (cumulative `VK_SUBOPTIMAL_KHR, recreating swapchain` in
 `session.log`), `d3d_reset` (cumulative `D3D9DeviceEx::ResetSwapChain`), `gpu_mhz`, `gpu_util`, `majflt` (system

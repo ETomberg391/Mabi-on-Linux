@@ -1072,3 +1072,28 @@ compositor is not gating, and `dxgi.syncInterval` is still worth its own test.
 
 Host side stayed quiet through it: swap 28 MB, `client.exe` 0 MB swapped / 3.7 GB RSS, GPU 420-675 MHz at
 P8/P5 and 22-34 %, `PSI io some` ~33 % (the iGPU flip worker and `tccd`, already accounted for).
+
+## 09:2x: the spikes are not the network, and the panel turns out to be 144 Hz
+
+Ruling the network out with the game running, from the live socket and the radio:
+
+```
+game socket 35.160.179.201:11021   rtt 101-126 ms   rttvar 4.6 ms   minrtt 87.7 ms
+chat socket 54.214.176.167:8002    rtt 143 ms       rttvar 18 ms    minrtt 99.5 ms
+TcpRetransSegs delta over 60 s     0                (no loss, no timeouts on that path)
+90 s per-second socket sampling    no delivery gap; rcv_rtt 361 ms = the server's burst cadence
+Wi-Fi (only uplink; enp61s0 has no carrier)  −46 dBm, quality 64, discarded 0, 6 missed beacons
+CPU: client.exe 1.08 of 12 cores (dxvk-frame 40 %, main 36 %), BlackCipher64 26 %, loadavg 2.5-3.3,
+     run-queue wait 0 ms, read_bytes 38 MB for the whole session
+```
+
+So the ~100-143 ms to AWS us-west-2 is a constant input delay, never a spike, and nothing local is starving: the
+render path is still quiet (`VK_SUBOPTIMAL 1`, `ResetSwapChain 39`, both frozen).
+
+What is wrong instead is **pacing**. `/sys/kernel/debug/dri/1/i915_display_info` shows the eDP (BOE
+NV156FHM-N4G) scanning `"1920x1080": 144 342050 1920 2028 2076 2080 1080 1090 1100 1142` — 342.05 MHz /
+2080 / 1142 = **144.00 Hz**, matching the EDID. The game runs capped at **60** with **IMMEDIATE** presents (it asks
+for no vsync), so cosmic-comp holds each game frame for 2 or 3 refreshes — 13.9 ms vs 20.8 ms — which reads as a
+perfectly good average frametime with uneven motion and an occasional slip, exactly the reported shape. Staged for
+the next launch: **`cap 72`** (72 × 2 = 144 exactly). If that does not remove it, the next single variable is
+`dxvk dxgi.syncInterval 1` so presents queue on vblank rather than being self-timed sleeps.
