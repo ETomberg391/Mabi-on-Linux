@@ -251,6 +251,20 @@ opt_set() { # opt_set KEY VALUE
     wine_env "$WINE" reg add "$OPT_KEY" /v "$1" /t REG_SZ /d "$2" /f >/dev/null 2>&1
 }
 
+watch_limit() { # watch_limit VALUE -> sets WATCH_LIMIT to seconds; bare number = seconds, s/m/h allowed.
+    # A value bash cannot use in arithmetic ($((SECONDS + 2h))) errors at run time, inside the sampling
+    # loop, and leaves a census that writes a header line and nothing else -- which is how two 2026-12-07
+    # monitoring runs recorded nothing at all. Parse it here, and say so before any file is opened. The
+    # result goes out through a global: a helper called in $( ) cannot exit the script, and a first version
+    # of this one printed its error and let the caller carry on with an empty limit.
+    local v=$1 n u
+    [[ $v =~ ^([0-9]+)([smh]?)$ ]] || die "watch UNTIL takes seconds or an s/m/h suffix (900, 15m, 2h), not '$v'"
+    n=${BASH_REMATCH[1]}; u=${BASH_REMATCH[2]}
+    case $u in m) n=$(( n * 60 )) ;; h) n=$(( n * 3600 )) ;; esac
+    (( n > 0 )) || die "watch UNTIL must be at least 1 second"
+    WATCH_LIMIT=$n
+}
+
 # --- machine identity ---------------------------------------------------------------
 # What an anti-cheat client hashes into a fingerprint that survives deleting and recreating a prefix is a
 # short list, and every item on it comes out of the host kernel rather than out of the prefix: the burned-in
@@ -1338,7 +1352,9 @@ case $cmd in
         # `g_peers` names every endpoint the client holds open (`local>peer`), so the row where a connection
         # dies says *which* one: the game server, the chat server, a CDN or a Nexon reporting endpoint.
         interval=${2:-10}
-        limit=${3:-21600}                       # 6 h; watch 10 3600 for a one-hour probe
+        [[ $interval =~ ^[0-9]+([.][0-9]+)?$ ]] || die "watch EVERY takes seconds, not '$interval'"
+        watch_limit "${3:-21600}"; limit=$WATCH_LIMIT
+        # 6 h default; seconds or 15m/1h/2h -- 'watch 10 3600' is a one-hour probe
         cd "$GAMEDIR/logs" || die "no $GAMEDIR/logs"
         out=ngs-watch-$(date +%Y%m%d-%H%M%S)
         printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,shield,anticheat_bytes,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age,sw_subopt,d3d_reset,gpu_mhz,gpu_util,majflt,swap_mb\n' >"$out.csv"
@@ -1426,11 +1442,13 @@ case $cmd in
             dreset=$(grep -c 'D3D9DeviceEx::ResetSwapChain' "$LOG" 2>/dev/null)
             read -r gmhz gutil < <(nvidia-smi --query-gpu=clocks.sm,utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -1 | tr ',' ' ')
             subopt=${subopt:-0} dreset=${dreset:-0} gmhz=${gmhz:-0} gutil=${gutil:-0}
-            # Swap side of the same question: this box runs Pop's zram (16 G, priority 1000, zstd) as its primary
-            # swap with vm.swappiness=180, so cold program pages get compressed into RAM and only come back on
-            # demand -- pgmajflt is the count of those demand faults, swap_mb how much is parked there. Both are
-            # cumulative/system-wide, so read row deltas. The game itself held 0 MB swapped; cosmic-comp (159 MB)
-            # and Xwayland (77 MB) did, which is the path by which a desktop policy shows up as a held frame.
+            # Swap side of the same question: Pop's zram is this box's primary swap (20 G, priority 1000, zstd)
+            # and cold program pages get compressed into RAM rather than dropped, so they only come back on
+            # demand -- pgmajflt counts those demand faults, swap_mb how much is parked. Both are
+            # cumulative/system-wide, so read row deltas, and swappiness is whatever the running host has (it has
+            # measured 180 from an earlier tune and 10 from the boot default; the game is not what fills it --
+            # client.exe held 0 MB swapped while cosmic-comp held 159 MB and Xwayland 77 MB, and majflt moved 0
+            # over 5 min of play, so parked pages are not by themselves a stall source).
             majflt=$(awk '/^pgmajfault/{print $2}' /proc/vmstat 2>/dev/null)
             swap_mb=$(awk '/^SwapTotal/{t=$2}/^SwapFree/{f=$2}END{print int((t-f)/1024)}' /proc/meminfo 2>/dev/null)
             majflt=${majflt:-0} swap_mb=${swap_mb:-0}

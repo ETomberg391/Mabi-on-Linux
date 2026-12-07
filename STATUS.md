@@ -1207,3 +1207,44 @@ restored `NoEffectOption`, `UseWholeEffect`, `OthersErgEffect`, `OthersItemEnhan
 actually honoured during the run is untested, so the durable route is the in-game Options dialog -- values written
 there are values the game itself stores. Verification of the tooling: `bash -n`, `options` printing the 11 values,
 and `options cheap` refusing while `client.exe` was up.
+
+## 15:2x: measuring the one-core ceiling directly — `start_mabi.sh load [SECONDS] [FPS]`
+
+`load` samples only the game's logic thread (`comm=client.exe` and `etimes>=60`: the engine re-execs
+`client.exe` into the protected process after `.aes`, so plain name matching also picks up the loader) and
+reports the mean CPU per sample and how many 200 ms windows that thread fills. With the HUD fps passed it also
+prints ms of logic work per frame against the frame budget. The whole engine is that one thread: every other
+client thread measured 0.0-0.3 %.
+
+| reading | HUD fps | % of one core | windows saturated |
+|---|---|---|---|
+| game's own option set, standing still (15:2x) | 19 | 91.9 % | 32.7 % |
+| `options cheap` crowd session (10:2x) | 23 | 66.6 % | 21.5 % |
+| same crowd session, per-frame | 23 | — | 31 ms of logic per frame vs 20.8 ms budget |
+
+`taskset -c 0` on the client, the launcher and the GeForce NOW helper (the launcher is Electron, so its own
+threads were already spreading over the other cores) took the logic thread to 93.5 % with **zero idle windows**
+in 40 s of an 8-player area -- and the HUD still read 19 fps, with DXVK's frametime bars never above one
+16.6 ms frame and the dGPU at 25-37 % on 360-525 MHz. Idle time and work time are not the constraint; the
+engine's per-object single-threaded cost is. Reading a spike with the HUD's "ms" number is arithmetic, not
+observation: at 100 ms/frame a 100 % saturated thread is expected, so ms-of-logic-per-frame against the budget
+is the number that separates "logic-bound" from "waiting".
+
+## 15:2x: swap, and the monitoring run that recorded nothing
+
+The box had 5.65 GB parked in Pop's zram (20 GB, priority 1000, runtime `vm.swappiness=180` -- the boot default
+in `/etc/sysctl.d/10-pop-default-settings.conf` and `/etc/sysctl.d/99-mabi.conf` is 10). It is not the game:
+`PswapEntire` for `client.exe` is 0 kB, while `cosmic-comp` holds 159 MB and `Xwayland` 77 MB. During play the
+census' `majflt` column moved 0 over 5 min and 22 while clicking through menus, so those parked pages cost
+nothing measurable in this session -- the swap story is a dead end for the held frames, not a fix.
+`swappiness` is now 64 and `min_free_kbytes` 256 MiB at runtime (`sudo sysctl -w vm.swappiness=64
+vm.min_free_kbytes=262144`); no boot-time override was written, and revert is `sudo sysctl -w
+vm.swappiness=180`. The census comment that asserted 180 now says what it is for instead of pinning the value.
+
+Bug found in `watch`: `UNTIL` went straight into `$((SECONDS + 2h))`, bash failed at run time ("value too
+great for base"), the sampling loop never ran, and the run wrote a header line and nothing else. Two censuses
+today (10:38, 15:19) were therefore blind while the user was playing. `UNTIL` is now parsed -- plain seconds or
+an s/m/h suffix -- `EVERY` is validated too, and both fail before any file is opened. Verified: `watch 15
+bogus`, `watch 15 0` and `watch x 2h` each print one error and create no CSV; `watch 15 2h` writes its first row
+after one interval. A census built from the old text must be restarted after editing this script: bash resumes a
+running script at a byte offset, and inserting text earlier in the file moves it.
