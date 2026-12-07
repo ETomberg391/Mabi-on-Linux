@@ -243,43 +243,6 @@ case $action in
     v=${QUERY_STRING#v=}
     case $v in on|graph|full|off) run_core "$START_SH" hud "$v" ;; *) json '{"ok":false,"out":"hud takes on|graph|full|off"}' ;; esac
     ;;
-  dir)
-    free=$(df -Pk "$GAMEDIR" 2>/dev/null | awk 'NR==2{printf "%.1f GiB", $4/1048576}')
-    json "{\"ok\":true,\"gamedir\":\"$(jesc "$GAMEDIR")\",\"free\":\"${free:-unknown}\",\"cfg\":\"$(jesc "$CFGF")\",\"saved\":\"$([ -r "$CFGF" ] && grep -q '^GAMEDIR=' "$CFGF" && echo yes || echo no)\"}"
-    ;;
-
-  setdir)
-    need_token_or || exit 0
-    d=$(urldec "${QUERY_STRING#dir=}")
-    d=${d/#\~/"$HOME"}
-    d=${d%/}
-    if [[ $d != /* || -z $d || $d == / ]]; then
-      json '{"ok":false,"out":"give an absolute path, or one starting with ~/. A new folder is a new install, not a move."}'; exit 0
-    fi
-    mkdir -p "$d" 2>/dev/null || { json "{\"ok\":false,\"out\":\"cannot create $(jesc "$d")\"}"; exit 0; }
-    mkdir -p "$CFGDIR" 2>/dev/null || { json '{"ok":false,"out":"cannot write the settings folder"}'; exit 0; }
-    cfg_set GAMEDIR "$d" || { json '{"ok":false,"out":"cannot write the settings file"}'; exit 0; }
-    GAMEDIR=$d; export MABI_GAMEDIR
-    free=$(df -Pk "$d" 2>/dev/null | awk 'NR==2{printf "%.1f GiB", $4/1048576}')
-    json "{\"ok\":true,\"gamedir\":\"$(jesc "$d")\",\"free\":\"${free:-unknown}\",\"out\":\"saved in $(jesc "$CFGF"). Install / repair and Run now act on it; nothing was moved, so an empty folder is installed from nothing.\"}"
-    ;;
-
-  runner)
-    json "{\"ok\":true,\"runner\":\"$(jesc "$RUNNER")\",\"built_by\":\"$(jesc "$(cat "$GAMEDIR/pfx/.mabi-runner" 2>/dev/null)")\",\"saved\":\"$(jesc "$(cfg_get RUNNER)")\"}"
-    ;;
-
-  setrunner)
-    need_token_or || exit 0
-    r=$(urldec "${QUERY_STRING#runner=}")
-    r=${r/#\~/"$HOME"}
-    [[ $r == /* ]] || r="$HOME/Games/runners/$r"
-    if [[ ! -x $r/files/bin/wine ]]; then
-      json "{\"ok\":false,\"out\":\"no wine build at $(jesc "$r") -- install it first (core/install_mabi_debian.sh --runner $(jesc "${r##*/}"))\"}"; exit 0
-    fi
-    cfg_set RUNNER "$r" || { json '{"ok":false,"out":"cannot write the settings file"}'; exit 0; }
-    RUNNER=$r; export MABI_RUNNER
-    json "{\"ok\":true,\"runner\":\"$(jesc "$r")\",\"out\":\"saved in $(jesc "$CFGF"). A prefix built by another wine build keeps using its own unless \$MABI_RUNNER says otherwise.\"}"
-    ;;
 
   gpu)
     need_token_or || exit 0
