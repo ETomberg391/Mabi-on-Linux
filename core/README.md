@@ -149,12 +149,12 @@ The volume serial is the one row that needs no patch. mountmgr already takes the
 | key | values | read by |
 |---|---|---|
 | `HKLM\Software\Wine\Identity` | `StorageVendor` `StorageProduct` `StorageRevision` `StorageSerial` `StorageBusType` (`nvme`/`sata`/`ata`) | `dlls/mountmgr.sys` |
-| `HKLM\Software\Wine\Identity\Adapter\<unix interface>` | `Description` `FriendlyName` `MacAddress` (`B0-25-AA-4E-76-1C`) | `dlls/iphlpapi` — all four adapter APIs plus the `NetworkCards` values |
+| `HKLM\Software\Wine\Identity\Adapter\<unix interface>` | `Description` `FriendlyName` `MacAddress` (`B0-25-XX-XX-XX-XX`: the OUI stays, the host octets are what get drawn) | `dlls/iphlpapi` — all four adapter APIs plus the `NetworkCards` values |
 | `HKLM\Software\Wine\Identity\SMBIOS` | one value per registry name it overrides: `SystemManufacturer`, `SystemProductName`, `SystemVersion`, `SystemSKU`, `SystemFamily`, `BaseBoardManufacturer`, `BaseBoardProduct`, `BaseBoardVersion`, `BIOSVendor`, `BIOSVersion`, `BIOSReleaseDate`, `SystemBiosDate`, `SystemBiosVersion` | patched `programs/wineboot`, at every boot: the `HARDWARE` hive is rebuilt each time, so `reg add` alone does not survive |
 | `HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName` | `ComputerName` | `wineboot` mirrors it into `ActiveComputerName` (patched: persistent, was volatile) and `Tcpip\Parameters\Hostname` |
 | `pfx/drive_c/.windows-serial` | the drawn `VOLUME_SERIAL`, eight hex digits | patched `mountmgr` reads it from the root of the mount for a filesystem with no superblock (a plain directory mounted as `C:`) and uses it as the volume's 4-byte serial — which is what `MountedDevices` and the mount-manager ioctls then report, instead of Wine's usual `../drive_c` |
 
-Measured 2026-12-05 with `build/probe/winesysprobe32.exe` / `winesysprobe64.exe` against a patched `wine-12.0rc1`: `computer=[DESKTOP-ZACST20]`, `mac=B0:25:AA:4E:76:1C desc=[Realtek PCIe GbE Family Controller]`, `vendor=[NVMe] product=[INTEL SSDPEKNU020TZ] serial=[VQRRTKA6A8HHEO81] bus=17` — identical on both architectures.
+Measured 2026-12-05 with `build/probe/winesysprobe32.exe` / `winesysprobe64.exe` against a patched `wine-12.0rc1`: `computer=[DESKTOP-XXXXXXX]`, `mac=B0:25:XX:XX:XX:XX desc=[Realtek PCIe GbE Family Controller]`, `vendor=[NVMe] product=[INTEL SSDPEKNU020TZ] serial=[<16-character drawn serial>] bus=17` — identical on both architectures, and the point of the probe is that a 32-bit caller gets the same answer as a 64-bit one.
 
 Two things that patch had to get right and would fail silently otherwise:
 

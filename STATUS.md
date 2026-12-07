@@ -26,7 +26,7 @@ Logged in on the launcher this session's `play` left up, now in game. Everything
 |---|---|
 | game process | `1780115` = `C:\Nexon\Library\mabinogi\appdata\client.exe code:1622 verstr:248 ver:248 locale:USA env:Regular`, up 888 s at 20:17:14 (started **20:02:26**) |
 | loader / builtins | mapped out of `runners/wine-12.0rc1-h1/…` — the patched hardened build, so this is the **first client session where the `HKLM\Software\Wine\Identity` keys and `drive_c/.windows-serial` are the answers on offer**; every session before it ran `MABI_NO_IDENTITY=1` |
-| identity in effect | `DESKTOP-RMVTA4H`, disk `INTEL SSDPEKNU020TZ` serial `JPR5IL9YSJ3N9CT7`, volume `3ADF3380`, MACs `B0-25-AA-XX-XX-XX` / `5C-80-B6-XX-XX-XX`, board `GIGABYTE AERO 15 X9` rev `1.0`, BIOS `FB11C` 07/15/2019 |
+| identity in effect | `DESKTOP-RMVTA4H`, disk `INTEL SSDPEKNU020TZ` serial `<drawn>`, volume `3ADF3380`, MACs `B0-25-AA-…` / `5C-80-B6-…` (drawn host octets), board `GIGABYTE AERO 15 X9` rev `1.0`, BIOS `FB11C` 07/15/2019 |
 | render stack | the client's own `appdata/D3DX9_43.dll` is mapped and there are **zero** `wined3d`/`opengl32` mappings — the native pin is in force, and the world renders (the user is playing) |
 | census | `watch 15 7200`, pid 1783189, `logs/ngs-watch-20261206-201715.csv`; first rows `game=1 bc_mods=2 g_threads=67 g_tcp=4`, peers `…:11021` (game) and `…:8002` (chat) |
 
@@ -94,10 +94,10 @@ drawn, and `h2` exists.
 (`6acbfd02…` -> `b7a8e6ba…`); the shipped `x86_64-windows/ntdll.dll` is byte-identical (4 755 096 B), so the
 runner switch is one variable. `build/probe/smbscan64.exe` in `~/Games/scratch/smbpfx`, h1 vs h2: BIOS
 `Intel Corp./QCCFL357.0140.2021.0812.1143/08-12-2021` -> `GIGABYTE/FB11C/07-15-2019`; type-1 UUID
-`d7:79:65:…:2e (machine-id, masked)` (machine-id) -> the drawn UUID; system `Intel(R) Client
+`d7:79:65:…:2e` (this install's machine-id, host part masked here) -> the drawn UUID; system `Intel(R) Client
 Systems / LAPQC71B / K63036-304 / "System Serial Number"` -> `GIGABYTE / AERO 15 X9 / O.E.M. / drawn serial`;
 chassis `Intel Corporation / "Chassis Serial Number"` -> `GIGABYTE / drawn serial`; board `Intel Corporation /
-LAPQC71B / K54900-303 / <this install machine-id, masked>` -> `GIGABYTE / AERO 15 X9 / 1.0 / UUID-derived`.
+LAPQC71B / K54900-303 / <this board's real serial, masked>` -> `GIGABYTE / AERO 15 X9 / 1.0 / UUID-derived`.
 Type-4 processor (`Socket #0`, `GenuineIntel`, `i7-9750H`) stays host-derived from `/proc/cpuinfo` - it already
 agrees with `CentralProcessor\0`.
 
@@ -338,7 +338,7 @@ back through Wine (`start_mabi.sh wine reg query`, `MABI_NO_PIN=1` so nothing re
 | `Software\Wine` | 5 keys in `system.reg` (`Drives`, `HostImportedCertificates`, `LicenseInformation`, `Ports`, `Time Zones`), 47 in `user.reg` | a key literally named Wine, read by Wine itself | not removable from the registry: Wine writes it at boot; would have to be a Wine patch |
 | `Software\Microsoft\Windows NT\CurrentVersion` | `ProductName = "Windows 10 Pro"`, `CurrentBuild = 19045`, `DisplayVersion = 21H1`, `UBR = 0x16a4` (5796), `EditionId = Professional`, `InstallationType = Client` — but `InstallDate = 0x4be5019a` (**2009-11-07**), `ProductId = "12345-oem-0000001-54321"`, `DigitalProductId` all zero, **no `BuildLab`/`BuildLabEx`** | a 21H1 install dated 2009, an obviously fake product id, and no build label — three self-contradictions, not three missing keys | plain registry writes; identity-neutral, low risk |
 | `Enum\PCI` 25 entries but `Enum\USB` and `Enum\IDE` absent | partial device tree | Windows enumerates all three | optional; only matters if a check walks them |
-| `Software\Microsoft\Cryptography` | `MachineGuid = <prefix MachineGuid>` **present** ✓ | — | already fine; keep it stable, changing it is the risky part |
+| `Software\Microsoft\Cryptography` | `MachineGuid = <this prefix's value, kept stable>` **present** ✓ | — | already fine; keep it stable, changing it is the risky part |
 | `CurrentControlSet\Services` | `NGS` present (the earlier "`NGService` absent" was my wrong key name), plus `MountMgr`, `PlugPlay`, `TermService`, `Schedule`, `Spooler`, `StiSvc`, `SharedGpuResources` | — | already fine |
 
 So the registry half of the mirror was **three named leaks** (host name, `../drive_c`, `Software\Wine`), **three
@@ -414,7 +414,7 @@ incrementally (`make -j12 && make install`, 4 s) into the runner:
 Measured after `identity reset`, a clean remount (`stop`, `wineserver -k`) and `wineboot -u`:
 
 ```
-identity        DESKTOP-RMVTA4H, disk "NVMe INTEL SSDPEKNU020TZ" serial JPR5IL9YSJ3N9CT7, C:\ 3ADF3380
+identity        DESKTOP-RMVTA4H, disk "NVMe INTEL SSDPEKNU020TZ" serial <drawn>, C:\ 3ADF3380
 ipconfig /all   enp61s0 B0-25-AA-XX-XX-XX   wlp62s0 5C-80-B6-XX-XX-XX   (identity.env agrees exactly)
 host truth      enp61s0 b0:25:aa:xx:xx:xx   wlp62s0 5c:80:b6:xx:xx:xx   -> the answers are the drawn ones
 computer name   ComputerName / ActiveComputerName / Tcpip\Parameters\Hostname / %COMPUTERNAME% all
@@ -442,8 +442,8 @@ while NGS runs is not a cleared-safe action). Wine builds the answer itself: an 
 | structure | what it answers today |
 |---|---|
 | 0 BIOS | `Intel Corp.` / `QCCFL357.0140.2021.0812.1143` / 08/12/2021 |
-| 1 SYSTEM | `Intel(R) Client Systems` / `LAPQC71B` / `K63036-304` / "System Serial Number" / SKU `BQC71BUBU6000` / family `QC`; UUID `d7:79:65:…:2e (machine-id, masked)` |
-| 2 BOARD | `Intel Corporation` / `LAPQC71B` / `K54900-303` / serial `<this install machine-id, masked>` |
+| 1 SYSTEM | `Intel(R) Client Systems` / `LAPQC71B` / `K63036-304` / "System Serial Number" / SKU `BQC71BUBU6000` / family `QC`; UUID `d7:79:65:…:2e` (this install's machine-id, host part masked here) |
+| 2 BOARD | `Intel Corporation` / `LAPQC71B` / `K54900-303` / serial `<this board's real serial, masked>` |
 | 3 CHASSIS | `Intel Corporation` / `1.0` / "Chassis Serial Number" |
 | 4 CPU | `Socket #0` / `GenuineIntel` / `Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz` |
 
@@ -1277,7 +1277,8 @@ What went in, and the checks that ran after the last edit.
 | probe sources into the repo so the findings are reproducible: `winesysprobe.c` (identity surfaces, compiled 32- and 64-bit), `dxvkcfg.c` (what GPU DXVK reports), `smbscan.c` | `build/probe/` | compiled into the scratch prefix run above |
 | README and `core/README.md` now describe the verified pair (h1 + GE-Proton11-16 GPU dlls), the honest anti-cheat numbers (h1 at 4h49m28s with no revocation line, unpatched wine-12 at 21m16s, wine 10 at 27m58s/43m21s/95m30s, wine 11 at 5m56s-24m58s - two samples, a correlation, not a cause), the compiled-runner-onboarding consequence for the AppImage, the one-core frame-rate finding, and the corrected `session.log` claim (`Game: Client.exe` does appear there now); the stale XaliA claim is fixed - `PROTON_USE_XALIA` is a Proton extension, so an h1 session has no `xalia.exe` (`grep -c xalia logs/session.log` = 0) | `README.md`, `core/README.md` | read back through the diff; every number traced to `ngs_status_report.md` / the censuses named beside it |
 | AppImage rebuilt from this tree | `dist/Mabinogi-Launcher-x86_64.AppImage` | `./build/appimage.sh` exit 0, 1,055,224 bytes, `build/AppDir/version` = `20261207` |
-| the page and the terminal reach all of it: `mabi-launcher.sh cli options|load|watch` pass through to core, and the CGI gained `options`, `load` and `watch` endpoints — the census detached with `logs/watch.pid`/`watch.log`, `watch_info` distinguishing a page-started census from a terminal one by `/proc/PID/cwd` so two prefixes cannot be confused | `mabi-launcher.sh`, `ui/cgi-bin/mabi-api.sh`, `ui/index.html` | `bash -n` clean on both scripts; `cli options` printed all 11 registry-backed values on the live session; `cli load 3` sampled the running client (row above). The window itself was not opened — this session has the user's game running and a second launcher window is not what they asked for; it is the AppImage smoke test |
+| the page and the terminal reach all of it: `mabi-launcher.sh cli options|load|watch` pass through to core; the CGI gained `options`, `load`, `watch`, `watchstop`, `watchjob` with a `qparam` helper and per-prefix census state (`logs/watch.pid|.pgid|.log`, census procs scoped by `/proc/PID/cwd`, stop = group kill, page-started only — a census started in a terminal is reported and left alone); a new Diagnostics tab carries them on the existing card/pill/`pre` patterns. Two real defects fixed on the way: `#runnerOut` did not exist while both switch handlers wrote to it, so "Use this build"/"Pin these dlls" printed nothing at all (not even core's refusal to switch mid-session), and the CGI's runner fallback resolved *any* unresolvable build to `GE-Proton11-16` where core errors on a chosen-but-uninstalled build — the page could report a healthy GE state the CLI never had. The picker now sources selection, the GPU pin and built-by from `probe` (`winebuild=`/`gpupin=`) and the list's `built` column | `mabi-launcher.sh`, `ui/cgi-bin/mabi-api.sh`, `ui/index.html` | `bash -n` clean after the last edit; driven over a real `busybox httpd -f -p 127.0.0.1:4199x -h ui`: `/options` returned the 11 values verbatim, `/options?apply=cheap` was refused by core because the game is up (nothing written), unauthorised without the cookie; `/load?s=3&f=60` → 43.0 % of one core, 0 of 14 windows saturated, 7 ms of logic work per frame against a 17 ms budget; `/load?s=30x` and `until=2x` hit core's own numeric/units guards; the census lifecycle (start, refuse a second, report, stop, sockets recorder stops growing) ran in throwaway `MABI_GAMEDIR` folders only. `probe pids=` identical before and after — no wine process touched, no `play|stop`, no AppImage build by that agent |
+| this box's own hardware identifiers masked in the docs before any push: the real NIC MACs (`b0:25:aa:…`, `5c:80:b6:…`), this board's SMBIOS serial, and this install's machine-id-derived SMBIOS UUID are now `…`/`<masked>` in `STATUS.md`, `core/README.md` and the checklist. Drawn identity values stay quoted (they are fabrications and the evidence needs them), and the login token was already redacted in `ec062b9` | `STATUS.md`, `core/README.md`, `12-6-2026_testing_checklist.md` | `grep -rnoE "([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|[0-9A-F]{16,32}"` over the docs returns only the masked forms plus drawn values; `grep -rnoE "/P:[^ ]*"` still shows `<REDACTED-login-token>` |
 
 Not verified by any of this: that h1 is why the 4h49m28s session survived. The identity series and the build
 hardening (`-ffile-prefix-map`, no build-id, renamed ntdll version exports) still move together, and the

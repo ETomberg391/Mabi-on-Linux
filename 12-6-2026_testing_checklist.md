@@ -245,10 +245,10 @@ board serial from `/var/lib/dbus/machine-id`. `wine-12.0rc1-h2` is a `cp -al` co
 | field | h1 (host) | h2 (drawn) |
 |---|---|---|
 | BIOS | Intel Corp. / QCCFL357.0140.2021.0812.1143 / 08/12/2021 | GIGABYTE / FB11C / 07/15/2019 |
-| type-1 UUID | `d7:79:65:…:2e (machine-id, masked)` = this install's machine-id | the drawn UUID |
+| type-1 UUID | `d7:79:65:…:2e` = this install's machine-id (host part masked here) | the drawn UUID |
 | system | Intel(R) Client Systems / LAPQC71B / K63036-304 / “System Serial Number” | GIGABYTE / AERO 15 X9 / O.E.M. / drawn serial |
 | chassis | Intel Corporation / “Chassis Serial Number” | GIGABYTE / drawn serial |
-| board | Intel Corporation / LAPQC71B / K54900-303 / `<this install machine-id, masked>` | GIGABYTE / AERO 15 X9 / 1.0 / UUID-derived |
+| board | Intel Corporation / LAPQC71B / K54900-303 / `<this board's real serial, masked>` | GIGABYTE / AERO 15 X9 / 1.0 / UUID-derived |
 | processor | Socket #0 / GenuineIntel / i7-9750H | unchanged, from `/proc/cpuinfo` — it agrees with `CentralProcessor\0`, leave it |
 
 **Flip on:** with no session and no census, `core/start_mabi.sh runner wine-12.0rc1-h2`, then `play`. The first
