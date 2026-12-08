@@ -35,16 +35,21 @@ GAMEDIR=${MABI_GAMEDIR:-$(cfg_get GAMEDIR)}; GAMEDIR=${GAMEDIR:-"$HOME/Games/mab
 # error and falls back only for its own built-in default. So MABI_RUNNER is exported only where a choice
 # exists, and which build is actually driving the prefix comes back from core -- probe's winebuild= line
 # and `runner --list`'s in-use column -- instead of being re-derived on this side of the boundary.
-RUNNER=${MABI_RUNNER:-$(cfg_get RUNNER)}
-RUNNER=${RUNNER:-$(cat "$GAMEDIR/pfx/.mabi-runner" 2>/dev/null)}
-# A bare build name resolves under ~/Games/runners; a path is taken as given (same as setrunner).
-[[ -z $RUNNER || $RUNNER == /* ]] || RUNNER="$HOME/Games/runners/$RUNNER"
+RUNNERS=${MABI_RUNNERS:-$HOME/Games/runners}
+RUNNER=${MABI_RUNNER:-$(cat "$GAMEDIR/pfx/.mabi-runner" 2>/dev/null)}
+RUNNER=${RUNNER:-$(cfg_get RUNNER)}
+# A bare build name resolves under the runners folder; a path is taken as given (same as setrunner). The
+# prefix's record comes first, as in core: the record names the build this prefix was laid down with, while
+# the saved line is one value for the whole box and a second installation overwrites it.
+[[ -z $RUNNER || $RUNNER == /* ]] || RUNNER="$RUNNERS/$RUNNER"
 # The GPU side (the DXVK / vkd3d-proton / nvapi / ICU copies the prefix holds) is a separate build, so the
 # page can change wine without moving DXVK underneath it. Same rule: pass on the saved GPUBUILD and leave
 # core's own default -- and its "this build ships no DXVK, so follow the wine build" fallback -- to core,
-# which reports the result as probe's gpupin= line. core/start_mabi.sh gpupin writes the setting.
-GPU=${MABI_GPU:-$(cfg_get GPUBUILD)}
-[[ -z $GPU || $GPU == /* ]] || GPU="$HOME/Games/runners/$GPU"
+# which reports the result as probe's gpupin= line. core/start_mabi.sh gpupin writes both the setting and
+# the prefix's .mabi-gpu record; the record wins here for the same reason as .mabi-runner above.
+GPU=${MABI_GPU:-$(cat "$GAMEDIR/pfx/.mabi-gpu" 2>/dev/null)}
+[[ -n $GPU ]] || GPU=$(cfg_get GPUBUILD)
+[[ -z $GPU || $GPU == /* ]] || GPU="$RUNNERS/$GPU"
 START_SH="$CORE/start_mabi.sh"
 INSTALL_SH="$CORE/install_mabi_debian.sh"
 

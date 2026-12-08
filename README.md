@@ -60,8 +60,11 @@ chmod +x Mabinogi-Launcher-x86_64.AppImage
 **From a checkout** — `./mabi-launcher.sh` (the window), or `./mabi-launcher.sh cli deps` first.
 
 Either way the first run opens Nexon's own launcher window: log in there, and *Play* downloads the ~16 GB
-client. The AppImage contains the scripts, the page and the window host — **not** the wine build (~1.6 GB,
-downloaded into `~/Games/runners` on first use), not the client, and not your prefix. Everything the install
+client. The AppImage contains the scripts, the page and the window host — **not** the wine build, not the
+client, and not your prefix. The wine build it wants, `wine-12.0rc1-h1` (upstream Wine 12.0-rc1 with this
+repository's identity patch, DXVK/vkd3d-proton/dxvk-nvapi folded in), is a **105 MB** download from this
+repository's releases into `~/Games/runners`, verified against the published `sha512sum`; if that asset is not
+reachable it offers to compile the same recipe locally instead of doing it silently. Everything the install
 creates lives in `~/Games/mabinogi`, so replacing the AppImage never touches an installed game.
 
 ## Requirements
@@ -225,18 +228,23 @@ It stages the tree above into `build/AppDir`, compiles `webview.c` → `mabi-web
 and packs it with `appimagetool` under `APPIMAGE_EXTRACT_AND_RUN=1` (no FUSE or kernel module needed). Output is
 ~1 MB; attach it to a GitHub release rather than committing it.
 
-The AppImage deliberately carries no wine build. The default one is compiled, not downloaded, so the first
-install on a fresh box offers to run `build/wine12-h1.sh` (30-60 minutes, ~12 GB of scratch, 1.7 GB installed)
-and explains the alternative: `--runner dwproton-10.0-26-x86_64` downloads a Proton build instead, which works
-but carries no identity patch. `--check` only reports which is present; it downloads and builds nothing.
+The AppImage deliberately carries no wine build: the wine build is a download, not a payload. The first install
+fetches `wine-12.0rc1-h1.tar.xz` (105 MB, checked against the published `sha512sum`) from this repository's
+releases into `~/Games/runners`. If that asset is unreachable the installer offers to run `build/wine12-h1.sh`
+itself (30-60 minutes, ~12 GB of scratch, 1.7 GB installed) instead of doing it silently, and
+`--runner dwproton-10.0-26-x86_64` / `GE-Proton11-16-x86_64` download a vendor Proton build instead — which
+works, but carries no identity patch. `--check` only reports which is present; it downloads and builds nothing.
 
 ## Status
 
 Working end to end on the development box (Pop!_OS 24.04, RTX 2070 Max-Q + UHD 630 hybrid, wine
 `wine-12.0rc1-h1` — upstream 12.0-rc1 plus this repository's identity patch — with `GE-Proton11-16-x86_64`'s
-DXVK v3.2-11 pinned in both arch trees): dependency check, install (packages, runner, prefix, the wine build's
-own VC++ set, Nexon launcher bootstrap, host-path scrub), `status`/`probe` reporting the real prefix, login,
-character select, the world rendering textured with zero `wined3d` mappings, `watch` censuses, and clean stop.
+DXVK v3.2-11 pinned in both arch trees): dependency check, install (packages, the runner download, prefix, the
+wine build's own VC++ set, Nexon launcher bootstrap, host-path scrub), `status`/`probe` reporting the real
+prefix, login, character select, the world rendering textured with zero `wined3d` mappings, `watch` censuses,
+and clean stop. `build/runner-tarball.sh` produces the archive the installer fetches and refuses to ship a tree
+that fails its own checks: 1.7 GB installed → 542 MB staged → **105 MB** `tar.xz`, no machine paths, no game
+material, extracted and run (32-bit included) before it is published.
 
 What the anti-cheat does is an open question. `NGS` cuts sessions on every build tried here — client uptime at
 the cut, one account, the same GPU pin throughout: wine 11 (GE-Proton11-16) at **5m56s, 10m41s, 12m29s,

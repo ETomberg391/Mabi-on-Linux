@@ -20,10 +20,19 @@
 # values an anti-cheat client folds into a machine fingerprint. STATUS.md carries the measurements.
 #
 # The compiler flags are part of the result, not cosmetics: -g0 -fno-ident
-# -ffile-prefix-map=<src>=. and -Wl,--build-id=none keep the local build path, the compiler banner and
-# an ELF build-id out of what gets shipped, so the runner's own files say nothing about the machine that
-# built them and match a rebuild. --enable-archs=i386,x86_64 is not optional either: the Mabinogi client
-# is 32-bit, so it needs the i386 tree (wow64 on wine 12).
+# -ffile-prefix-map=<src>=. and -Wl,--build-id=none keep the compiler banner and an ELF build-id out of what
+# gets shipped. They do not scrub everything: measured on the first build of this recipe, the shipped PE DLLs
+# still carried the *build root* in their .rdata - 12 copies of
+# /home/dundell/Games/build/wine-12.0-rc1/dlls/imm32/imm.c inside imm32.dll, 23 inside ntoskrnl.exe - so
+# MABI_BUILDDIR has to be neutral too when the tree is going to be published (build in /var/tmp/... rather
+# than under a home folder). --enable-archs=i386,x86_64 is not optional either: the Mabinogi client is
+# 32-bit, so it needs the i386 tree (wow64 on wine 12).
+#
+# Two builds of one recipe are not byte-identical, so do not try to prove provenance by md5: i386 ntdll.dll
+# came out at the same size both times (3,736,030 bytes) with 1,643,850 bytes differing, and after
+# `strip --strip-debug` both were 1,056,812 bytes and still differed. What identifies a build is the record
+# written into .mabi-build: upstream tarball sha512, patch md5, the flags, the toolchain.
+#
 # --prefix is baked as an absolute path into bin/wine, bin/wineserver and the unix-side libraries, so a build
 # installed under a home folder publishes that username in the shipped bytes. It is a fallback, not a lookup:
 # measured with strace, a copy at ~/Games/reloc-test/w opened only its own .../w/files/bin/../lib/wine/... and
@@ -171,14 +180,29 @@ NICE=${MABI_BUILD_NICE:-0}
 printf '  ..     compiling with -j%s nice -n%s (this is the slow part; log: %s/make.log)\n' "$NPROC" "$NICE" "$OBJ"
 ( cd "$OBJ" && nice -n"$NICE" make -j"$NPROC" ) >"$OBJ/make.log" 2>&1 ||
   { tail -12 "$OBJ/make.log" | sed 's/^/    /'; die "make failed, full log: $OBJ/make.log"; }
-( cd "$OBJ" && make install ) >"$OBJ/install.log" 2>&1 ||
-  { tail -12 "$OBJ/install.log" | sed 's/^/    /'; die "make install failed"; }
+# autoconf installs into $(DESTDIR)$(prefix). When the baked prefix is not where the tree lands (the
+# --build-prefix route), that prefix belongs to the system, so stage the install under the build folder and
+# move the files/ tree into place. Measured: with a baked /opt/mabinogi-runner, a plain `make install` died at
+# `error: mkdir /opt/mabinogi-runner : Permission denied` at the very end of a 34-minute compile.
+if [ "$BAKE" = "$DEST" ]; then
+  ( cd "$OBJ" && make install ) >"$OBJ/install.log" 2>&1 ||
+    { tail -12 "$OBJ/install.log" | sed 's/^/    /'; die "make install failed"; }
+else
+  STAGED=$OBJ/destdir
+  rm -rf "$STAGED"; mkdir -p "$STAGED"
+  printf '  ..     installing into %s, then moving it into place (the baked prefix %s is not this folder)\n' "$STAGED" "$BAKE"
+  ( cd "$OBJ" && make install DESTDIR="$STAGED" ) >"$OBJ/install.log" 2>&1 ||
+    { tail -12 "$OBJ/install.log" | sed 's/^/    /'; die "make install DESTDIR=$STAGED failed"; }
+  mkdir -p "$DEST/files" || die "cannot create $DEST/files"
+  cp -a "$STAGED$BAKE/files/." "$DEST/files/" || die "could not move the staged install into $DEST/files"
+  rm -rf "$STAGED"
+fi
 
 [ -x "$DEST/files/bin/wine" ] || die "installed but $DEST/files/bin/wine is missing"
 [ -d "$DEST/files/lib/wine/i386-windows" ] || die "installed without the i386 tree: the 32-bit client will not run"
 printf '%s\n' "built $(date -Is) from $(basename "$UPSTREAM") sha512 $UPSTREAM_SHA512" \
               "patch $(basename "$PATCH") md5 $(md5sum "$PATCH" | cut -d' ' -f1)" \
-              "flags ${FLAGS[*]} --enable-archs=i386,x86_64" \
+              "flags ${FLAGS[*]//$SRC/.} --enable-archs=i386,x86_64" \
               "baked_prefix $BAKE/files (a fallback only: wine loads from its own location, verified by strace)" \
               "toolchain $(gcc -dumpversion) $(uname -srm)" > "$DEST/.mabi-build"
 

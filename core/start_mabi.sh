@@ -77,35 +77,46 @@ INSTALL="$PREFIX/drive_c/Nexon/Library/mabinogi"
 # installer recorded for this prefix ($PREFIX/.mabi-runner), then the default. Driving a prefix with another
 # build re-pins its d3d and VC++ dlls to that build's copies -- `runner NAME` does it on the spot and `play`
 # re-checks every launch (dxvk_stale / runtime_stale) -- so the switch is complete rather than half-applied.
-RUNNER_DEFAULT=dwproton-10.0-26-x86_64
+RUNNER_DEFAULT=wine-12.0rc1-h1
 # The build whose DXVK / vkd3d-proton / nvapi / ICU copies go into the prefix when the wine build's own are
 # older (dwproton-10.0-26 ships DXVK v2.7.1), and the wine build to fall back to when RUNNER_DEFAULT is not
 # installed at all.
 GPU_DEFAULT=GE-Proton11-16-x86_64
+# The runners folder, the same one core/install_mabi_debian.sh downloads into. MABI_RUNNERS overrides both,
+# which is how the published-asset fetch path gets tested against a scratch folder without touching the runner
+# a live session is using -- the two scripts have to agree, or a prefix created by one gets its builtin dll
+# links pointed at a build the other never downloaded (measured when MABI_RUNNERS was honoured by only one).
+RUNNERS=${MABI_RUNNERS:-$HOME/Games/runners}
 RUNNER=${MABI_RUNNER:-$(setting_get RUNNER)}
 RUNNER=${RUNNER:-$(cat "$PREFIX/.mabi-runner" 2>/dev/null)}
-RUNNER=${RUNNER:-$HOME/Games/runners/$RUNNER_DEFAULT}
-if [[ ! -x $RUNNER/files/bin/wine && $RUNNER == "$HOME/Games/runners/$RUNNER_DEFAULT" ]] &&
-   [[ -x $HOME/Games/runners/$GPU_DEFAULT/files/bin/wine ]]; then
+RUNNER=${RUNNER:-$RUNNERS/$RUNNER_DEFAULT}
+if [[ ! -x $RUNNER/files/bin/wine && $RUNNER == "$RUNNERS/$RUNNER_DEFAULT" ]] &&
+   [[ -x $RUNNERS/$GPU_DEFAULT/files/bin/wine ]]; then
     # Only the *default* falls back: a build someone chose and did not install must stay an error, not
     # quietly become a different wine.
     echo "note: $RUNNER_DEFAULT is not installed -- wine falls back to $GPU_DEFAULT; get the default with core/install_mabi_debian.sh --runner $RUNNER_DEFAULT" >&2
-    RUNNER=$HOME/Games/runners/$GPU_DEFAULT
+    RUNNER=$RUNNERS/$GPU_DEFAULT
 fi
-# A bare build name (what --runner and the web picker speak) resolves under ~/Games/runners; a path is
+# A bare build name (what --runner and the web picker speak) resolves under the runners folder; a path is
 # taken as given.
-[[ $RUNNER == /* ]] || RUNNER="$HOME/Games/runners/$RUNNER"
+[[ $RUNNER == /* ]] || RUNNER="$RUNNERS/$RUNNER"
 # Which build supplies the GPU side (d3d9/dxgi/d3d11/d3d8/d3d12, vkd3d, nvapi, icu) is separable from which
 # wine build runs the game, and it has to be: dwproton-10.0-26 ships DXVK v2.7.1 while the GPU side that has
 # run this client on this box is GE-Proton11-16's v3.2-11. Without the split, a wine A/B moves two things at
 # once. `gpupin NAME` freezes the GPU side; `runner NAME` deliberately does not touch it. Resolution:
-# $MABI_GPU, then the saved GPUBUILD setting, then GPU_DEFAULT; a build that ships no DXVK falls back to the
-# wine build itself, which is what `gpupin follow` asks for.
-GPU_BUILD=${MABI_GPU:-$(setting_get GPUBUILD)}
+# $MABI_GPU, then this prefix's own record ($PREFIX/.mabi-gpu, written by gpupin and by the installer), then
+# the saved GPUBUILD setting, then GPU_DEFAULT; a build that ships no DXVK falls back to the wine build
+# itself, which is what `gpupin follow` asks for. The prefix record outranks the global setting because the
+# pairing belongs to one prefix while the setting is one line for the whole box: installing a second game
+# folder, or pointing an install at a scratch runners folder to test the published asset, rewrote the first
+# folder's GPUBUILD and moved DXVK under it (measured 2026-12-07). The web api already reads the prefix's
+# .mabi-runner ahead of the setting for the same reason.
+GPU_BUILD=${MABI_GPU:-$(cat "$PREFIX/.mabi-gpu" 2>/dev/null)}
+[[ -n $GPU_BUILD ]] || GPU_BUILD=$(setting_get GPUBUILD)
 case $GPU_BUILD in
     '') GPU_BUILD=$GPU_DEFAULT ;;
     /*) ;;
-    *)  GPU_BUILD="$HOME/Games/runners/$GPU_BUILD" ;;
+    *)  GPU_BUILD="$RUNNERS/$GPU_BUILD" ;;
 esac
 case $GPU_BUILD in ''|"$RUNNER") GPU_BUILD=$RUNNER ;; *) [[ -d $GPU_BUILD/files/lib/wine/dxvk ]] || GPU_BUILD=$RUNNER ;; esac
 WINE="$RUNNER/files/bin/wine"
@@ -833,9 +844,9 @@ vkd3d_ver() { # vkd3d_ver [BUILD] -> the vkd3d-proton build that build ships, as
         [[ -r $d ]] && { sed -n 's/.*(\([^)]*\)).*/\1/p' "$d" | head -1; return 0; }
     done
 }
-build_names() { # build_names - every build under ~/Games/runners that has a wine, one name per line
+build_names() { # build_names - every build in the runners folder that has a wine, one name per line
     local b
-    for b in "$HOME"/Games/runners/*/; do
+    for b in "$RUNNERS"/*/; do
         b=${b%/}; [[ -x $b/files/bin/wine ]] && printf '%s\n' "${b##*/}"
     done
 }
@@ -1598,7 +1609,7 @@ case $cmd in
         built=$(cat "$PREFIX/.mabi-runner" 2>/dev/null)
         if [[ ${2:-} == --list ]]; then
             for name in $(build_names); do
-                b="$HOME/Games/runners/$name"
+                b="$RUNNERS/$name"
                 printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$("$b/files/bin/wine" --version 2>/dev/null)" \
                     "$(dxvk_ver "$b")" "$(vkd3d_ver "$b")" \
                     "$([[ $name == "${RUNNER##*/}" ]] && echo 1 || echo 0)" \
@@ -1612,19 +1623,19 @@ case $cmd in
             echo "gpu dlls  : $GPU_BUILD$([[ $GPU_BUILD == "$RUNNER" ]] || echo '  (pinned here; gpupin follow re-unifies)')"
             echo "saved     : runner=$(setting_get RUNNER)  gpu=$(setting_get GPUBUILD)"
             echo "built by  : ${built:-nothing recorded for this prefix}"
-            echo "installed under $HOME/Games/runners:"
+            echo "installed under $RUNNERS:"
             for name in $(build_names); do
-                b="$HOME/Games/runners/$name"; dx=$(dxvk_ver "$b"); vk=$(vkd3d_ver "$b")
+                b="$RUNNERS/$name"; dx=$(dxvk_ver "$b"); vk=$(vkd3d_ver "$b")
                 printf '  %-28s %-24s DXVK %-22s vkd3d-proton %-26s%s%s\n' "$name" \
                     "$("$b/files/bin/wine" --version 2>/dev/null)" "${dx:-?}" "${vk:-?}" \
                     "$([[ $name == "${RUNNER##*/}" ]] && printf '  <= in use')" \
                     "$([[ $name == "${built##*/}" ]] && printf '  (built this prefix)')"
             done
-            echo "pick one  : ${0##*/} runner NAME|PATH   (bare NAME resolves under $HOME/Games/runners)"
+            echo "pick one  : ${0##*/} runner NAME|PATH   (bare NAME resolves under $RUNNERS)"
             echo "one-off   : MABI_RUNNER=NAME ${0##*/} play  (nothing saved -- the A/B route)"
             exit 0
         fi
-        want=${2/#\~/"$HOME"}; [[ $want == /* ]] || want="$HOME/Games/runners/$want"
+        want=${2/#\~/"$HOME"}; [[ $want == /* ]] || want="$RUNNERS/$want"
         [[ -x $want/files/bin/wine ]] ||
             die "no wine build at $want -- installed: $(build_names | tr '\n' ' ')"
         # Overwriting a d3d dll a running process has already mapped is how a session dies of a segfault
@@ -1634,6 +1645,9 @@ case $cmd in
         [[ -z $pids ]] ||
             die "this prefix has a session up (pid $(tr '\n' ' ' <<<"$pids")) -- '${0##*/} stop' before switching builds"
         setting_set RUNNER "$want" || die "cannot write $SETTINGF"
+        # The prefix's own record moves with the choice too: it is what the web api reads and what the next
+        # install inherits, so leaving it naming the old build would let a repair undo this switch.
+        [[ -f $PREFIX/system.reg ]] && printf '%s\n' "$want" >"$PREFIX/.mabi-runner"
         RUNNER=$want; WINE="$RUNNER/files/bin/wine"; WINESERVER="$RUNNER/files/bin/wineserver"
         WT="$RUNNER/protonfixes/winetricks"
         echo "saved RUNNER=$want in $SETTINGF  ($("$WINE" --version 2>/dev/null))"
@@ -1734,10 +1748,10 @@ case $cmd in
                 exit 0
                 ;;
             default)
-                [[ -d $HOME/Games/runners/$GPU_DEFAULT/files/lib/wine/dxvk ]] ||
+                [[ -d $RUNNERS/$GPU_DEFAULT/files/lib/wine/dxvk ]] ||
                     die "$GPU_DEFAULT is not installed with a DXVK -- core/install_mabi_debian.sh --runner $GPU_DEFAULT, or pin another build with 'gpupin NAME'"
-                setting_set GPUBUILD "$HOME/Games/runners/$GPU_DEFAULT"
-                GPU_BUILD=$HOME/Games/runners/$GPU_DEFAULT
+                setting_set GPUBUILD "$RUNNERS/$GPU_DEFAULT"
+                GPU_BUILD=$RUNNERS/$GPU_DEFAULT
                 echo "gpu dlls pinned to this release's pairing: $GPU_BUILD   (wine stays ${RUNNER##*/})"
                 ;;
             follow)
@@ -1754,7 +1768,7 @@ case $cmd in
                 echo "gpu dlls come from the wine build again: $GPU_BUILD"
                 ;;
             *)
-                want=${2/#\~/"$HOME"}; [[ $want == /* ]] || want="$HOME/Games/runners/$want"
+                want=${2/#\~/"$HOME"}; [[ $want == /* ]] || want="$RUNNERS/$want"
                 [[ -d $want/files/lib/wine/dxvk ]] ||
                     die "no DXVK under $want/files/lib/wine/dxvk -- a pin needs a build that ships one"
                 setting_set GPUBUILD "$want"
@@ -1763,6 +1777,9 @@ case $cmd in
                 ;;
         esac
         [[ -f $PREFIX/system.reg ]] || { echo "no prefix at $PREFIX yet -- recorded for the next install"; exit 0; }
+        # Same rule as RUNNER: the pairing is recorded on the prefix it applies to, not only in the box-wide
+        # setting that another installation can overwrite.
+        printf '%s\n' "$GPU_BUILD" >"$PREFIX/.mabi-gpu" 2>/dev/null
         link_dxvk
         echo "re-pinned : $(d3d_dlls)from $GPU_BUILD -- DXVK $(dxvk_ver) / vkd3d-proton $(vkd3d_ver)"
         echo "check     : '${0##*/} status' must now report the d3d set as a match for $GPU_BUILD"

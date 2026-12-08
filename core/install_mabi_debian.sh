@@ -82,9 +82,12 @@ setting_set() { # setting_set KEY VALUE -- rewrite one key, keep the rest, never
   { grep -v "^$key=" "$SETTINGF" 2>/dev/null; printf '%s=%s\n' "$key" "$val"; } >"$tmp" && mv "$tmp" "$SETTINGF"
 }
 GAMEDIR=${MABI_GAMEDIR:-$(setting_get GAMEDIR)}; GAMEDIR=${GAMEDIR:-$HOME_DIR/Games/mabinogi}
-RUNNERS="$HOME_DIR/Games/runners"
-# The build this project is verified on; build/wine12-h1.sh compiles it. --runner dwproton-10.0-26-x86_64
-# gets a downloadable one instead, at the cost of the identity patch (see the measurement notes above).
+# The same MABI_RUNNERS the build scripts read, so the fetch/extract/verify path can be run against a scratch
+# folder instead of the runner a live session is using.
+RUNNERS=${MABI_RUNNERS:-$HOME_DIR/Games/runners}
+# The build this project is verified on: a release asset when one is published, otherwise compiled by
+# build/wine12-h1.sh. --runner dwproton-10.0-26-x86_64 / GE-Proton11-16-x86_64 take the vendor route instead,
+# which has no identity patch (see the measurement notes above).
 RUNNER_NAME=wine-12.0rc1-h1
 RUNNER_GIVEN=0
 # The build whose DXVK / vkd3d-proton / dxvk-nvapi / ICU copies are placed in the prefix. It is a separate
@@ -195,23 +198,32 @@ LAUNCH_DIR=${LAUNCHER%/*}
 # launcher's own runtime and nexon_client (308 files, 267 MB in the verified prefix) and the launcher
 # downloads it on its first run, so bin/ says the launcher has been run, not that the install ended.
 BIN_DIR=$LAUNCH_DIR/bin
-# A prefix records the build that created it ($PREFIX/.mabi-runner, written in step 4), and that record is
-# the default for a prefix nobody picked a build for. Order: explicit $MABI_RUNNER or --runner, then the
-# saved setting (`core/start_mabi.sh runner NAME`, the web picker), then the marker, then the built-in
-# default. The saved setting has to come before the marker or a repair would silently undo a build the
-# user chose in the interface; step 4 rewrites the marker afterwards, so the record always names the build
-# that last laid down this prefix's VC++ runtime copies.
+# A prefix records the build that created it ($PREFIX/.mabi-runner) and the GPU pairing it was pinned with
+# ($PREFIX/.mabi-gpu); start_mabi.sh writes both on a switch and this script rewrites them in step 4, so they
+# name what this prefix was last laid down with. Order: explicit $MABI_RUNNER or --runner, then the prefix's
+# own record, then the box-wide saved setting, then the release default. The record outranks the setting
+# because the setting is one line for the whole box while a prefix belongs to one installation: an install
+# pointed at a scratch runners folder rewrote the live folder's RUNNER/GPUBUILD and would have driven its
+# prefix with a build nothing had downloaded for it (measured 2026-12-07). The web api has read the prefix
+# record ahead of the setting for the same reason.
 # The quotes on -n are load-bearing: [ -n $RUNNER ] expands to [ -n ] for an empty variable, which is
 # true, so every fallback below it was dead code and $WINE came out as runners//files/bin/wine.
 RUNNER=${MABI_RUNNER:-}
 [ -n "$RUNNER" ] || [ $RUNNER_GIVEN = 0 ] || RUNNER=$RUNNERS/$RUNNER_NAME
-[ -n "$RUNNER" ] || RUNNER=$(setting_get RUNNER)
 [ -n "$RUNNER" ] || RUNNER=$(cat "$PREFIX/.mabi-runner" 2>/dev/null)
+[ -n "$RUNNER" ] || RUNNER=$(setting_get RUNNER)
 [ -n "$RUNNER" ] || RUNNER=$RUNNERS/$RUNNER_NAME
-# $MABI_RUNNER, the marker and the saved setting take a full path or a bare build name under $RUNNERS:
+# $MABI_RUNNER, the record and the saved setting take a full path or a bare build name under $RUNNERS:
 # --runner and the web picker both speak in bare names, and a bare name here used to turn $WINE into a
 # relative path that died deep inside step 4 with "No such file or directory".
 [[ $RUNNER == /* ]] || RUNNER="$RUNNERS/$RUNNER"
+# A recorded or saved build that is not on this box any more (uninstalled, or named by a run against another
+# runners folder) must not decide what this install does: say so and take the release default, instead of
+# dying deep inside step 4 over a path nothing downloaded.
+if [ ! -x "$RUNNER/files/bin/wine" ]; then
+  note "recorded build $RUNNER is not installed here -- using $RUNNERS/$RUNNER_NAME for this prefix"
+  RUNNER=$RUNNERS/$RUNNER_NAME
+fi
 # The GPU side resolves the same way, with --gpu-build none meaning "put the wine build's own DXVK copies
 # in" (what installs before the split did). start_mabi.sh reads the same GPUBUILD setting step 4 records.
 GPU=${MABI_GPU:-}
@@ -219,6 +231,7 @@ if [ "$GPU_NAME" = none ]; then
   GPU=$RUNNER
 else
   [ -n "$GPU" ] || [ $GPU_GIVEN = 0 ] || GPU=$RUNNERS/$GPU_NAME
+  [ -n "$GPU" ] || GPU=$(cat "$PREFIX/.mabi-gpu" 2>/dev/null)
   [ -n "$GPU" ] || GPU=$(setting_get GPUBUILD)
   [ -n "$GPU" ] || GPU=$RUNNERS/$GPU_NAME
 fi
@@ -465,6 +478,7 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
   fi
   # Archive names differ per project: dwproton tags the tarball with the full build name, GE-Proton
   # names it after the release tag (GE-Proton11-16.tar.gz) and unpacks it to "<tag>-x86_64".
+  size_hint='~340 MB'   # the dwproton route; the other branches correct it, and only the note below reads it
   case "$name" in
     dwproton-*)
       url=$(printf 'https://github.com/dawn-winery/dwproton-mirror/releases/download/%s/%s.tar.xz' \
@@ -473,6 +487,7 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
     GE-Proton*)
       url=$(printf 'https://github.com/GloriousEggroll/proton-ge-custom/releases/download/%s/%s.tar.gz' \
             "${name%-x86_64}" "${name%-x86_64}")
+      size_hint='~45 MB'
       target=$RUNNERS/$name.tar.gz ;;
     wine-12.0rc1-h*)
       # The project's own build. build/runner-tarball.sh publishes it as a release asset: the same recipe
@@ -484,6 +499,7 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
       # rather than run silently inside an install.
       url=${MABI_RUNNER_URL:-https://github.com/ETomberg391/Mabi-on-Linux/releases/download/runner-$name/$name.tar.xz}
       target=$RUNNERS/$name.tar.xz
+      size_hint='105 MB'
       if curl -fsIL -m 30 -o /dev/null "$url"; then
         ok "published asset: $url"
       else
@@ -504,7 +520,7 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
   if [ -s "$target" ]; then
     note "$name archive already downloaded ($(stat -c %s "$target") bytes)"
   else
-    note "downloading $url (~340 MB)"
+    note "downloading $url ($size_hint)"
     curl -fsSL --retry 3 -m 3600 -o "$target.part" "$url" && mv "$target.part" "$target" ||
       { rm -f "$target.part"; bad "download failed: $url"; return 1; }
   fi
@@ -623,6 +639,8 @@ fi
 if [ "$CHECK_ONLY" != 1 ] && ! setting_set GPUBUILD "$GPU"; then
   note "could not record GPUBUILD=$GPU in $SETTINGF -- start_mabi.sh resolves the GPU build on its own"
 fi
+# ... and the same pairing as a record on the prefix itself, which is the copy start_mabi.sh reads first.
+[ "$CHECK_ONLY" = 1 ] || printf '%s\n' "$GPU" >"$PREFIX/.mabi-gpu"
 
 # Proton's tool links its bundled fonts into the prefix (proton's create_fonts_symlinks, and its
 # default_pfx carries none), so seeding a prefix is not enough: a fresh prefix here had an empty

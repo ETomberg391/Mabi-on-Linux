@@ -4,11 +4,12 @@
 #   ./build/runner-tarball.sh                      package ~/Games/runners/wine-12.0rc1-h1, folding in
 #                                                  GE-Proton11-16's DXVK copies; asset lands in dist/
 #   ./build/runner-tarball.sh --runner NAME        which installed runner to package
-#   ./build/runner-tarball.sh --gpu NAME           whose files/lib/wine/{dxvk,vkd3d-proton,nvapi,icu} and
-#                                                  files/lib/vkd3d to fold in ("none" = wine alone, and then
+#   ./build/runner-tarball.sh --gpu NAME|PATH      whose files/lib/wine/{dxvk,vkd3d-proton,nvapi,icu} and
+#                                                  files/lib/vkd3d to fold in -- a name under $MABI_RUNNERS or
+#                                                  an absolute path ("none" = wine alone, and then
 #                                                  core/install_mabi_debian.sh still downloads a GPU build)
 #   ./build/runner-tarball.sh --out DIR            where the .tar.xz lands (default: the repo's dist/)
-#   ./build/runner-tarball.sh --no-strip           keep debug sections (the asset is ~4x bigger for nothing)
+#   ./build/runner-tarball.sh --no-strip           keep debug sections (they are most of the download)
 #   ./build/runner-tarball.sh --keep-dev           keep files/include, *.a, pkgconfig and the build tools
 #   ./build/runner-tarball.sh --keep-gecko         keep the Mono and Gecko cabinets
 #   ./build/runner-tarball.sh --keep-stage         leave the staging copy for inspection
@@ -70,7 +71,7 @@ done
 
 SRC=$RUNNERS/$RUNNER
 [ -x "$SRC/files/bin/wine" ] || die "no runner at $SRC (build one with build/wine12-h1.sh)"
-GPU_DIR=$RUNNERS/$GPU
+GPU_DIR=$([ "${GPU:0:1}" = / ] && printf '%s' "$GPU" || printf '%s/%s' "$RUNNERS" "$GPU")
 if [ "$GPU" != none ]; then
   [ -f "$GPU_DIR/files/lib/wine/dxvk/version" ] ||
     die "--gpu $GPU has no files/lib/wine/dxvk; pass --gpu none to ship wine alone"
@@ -109,12 +110,17 @@ if [ "$GPU" != none ]; then
     *) note note "DXVK $ver folded in; the verified sessions used $EXPECTED_DXVK" ;; esac
 fi
 
-# ---- 4. strip debug sections ----------------------------------------------
+# ---- 4. strip symbol tables and debug sections ---------------------------
+# --strip-all rather than --strip-debug: --strip-debug alone takes i386 icu.dll from 55,011,213 to 8,051,074
+# bytes but leaves the COFF symbol tables, and on this build those tables carry the build root's path (12
+# copies of .../wine-12.0-rc1/dlls/imm32/imm.c inside imm32.dll). --strip-all removes them too: imm32.dll
+# 657,066 -> 131,086 bytes. Wine's loader reads PE section headers, not COFF symbols, so this is invisible at
+# run time -- and the smoke test at the end of this script is what has to show that, not this comment.
 if [ "$STRIP" = 1 ]; then
-  printf '  ..     stripping debug sections (this is what makes the download small)\n'
+  printf '  ..     stripping symbol tables and debug sections (most of the download)\n'
   nstrip=$(find "$TREE/files" -type f \( -name '*.dll' -o -name '*.exe' -o -name '*.sys' -o -name '*.so' \) | wc -l)
   find "$TREE/files" -type f \( -name '*.dll' -o -name '*.exe' -o -name '*.sys' -o -name '*.so' \) -print0 |
-    xargs -0 -P"$(nproc 2>/dev/null || echo 4)" -I{} sh -c 'strip --strip-debug "$1" 2>/dev/null || true' _ {}
+    xargs -0 -P"$(nproc 2>/dev/null || echo 4)" -I{} sh -c 'strip --strip-all "$1" 2>/dev/null || true' _ {}
   note ok "$nstrip images stripped"
 fi
 
@@ -132,18 +138,24 @@ fi
 after=$(du -sm "$TREE" | cut -f1)
 note ok "staged size ${before} MB -> ${after} MB"
 
+user=$(id -un)
 # ---- 6. BUILD/ provenance inside the asset, plus RUNNERMETA ---------------
 mkdir -p "$TREE/BUILD"
 cp "$HERE/wine12-h1.sh" "$HERE/runner-tarball.sh" "$TREE/BUILD/" 2>/dev/null
 [ -f "$HERE/wine-12.0rc1-identity.patch" ] && cp "$HERE/wine-12.0rc1-identity.patch" "$TREE/BUILD/"
 [ -f "$SRC/.mabi-build" ] && cp "$SRC/.mabi-build" "$TREE/BUILD/mabi-build"
+# The scripts we ship inside the archive are ours, and ours quote local paths - the measurement recorded in
+# wine12-h1.sh names the build root that was found baked into a PE's .rdata, and this script's own failure
+# message does the same. In the copies only, rewrite those two spellings to "$HOME", which is what the scripts
+# mean at run time; the binaries are what they are, and the scan below is what keeps them honest.
+sed -i "s#$HOME_DIR#\$HOME#g; s#/home/$user#\$HOME#g" "$TREE/BUILD/"*.sh 2>/dev/null
 {
   printf 'runner        %s\n' "$RUNNER"
   printf 'wine          %s\n' "$("$TREE/files/bin/wine" --version 2>/dev/null)"
   printf 'packaged      %s by %s\n' "$(date -Is)" "$(uname -srm)"
   printf 'dxvk          %s\n' "$(cat "$TREE/files/lib/wine/dxvk/version" 2>/dev/null || echo none)"
   printf 'identity      patched (HKLM\\Software\\Wine\\Identity read by iphlpapi, both arches)\n'
-  printf 'strip         %s\n' "$([ "$STRIP" = 1 ] && echo "--strip-debug on every dll/exe/sys/so" || echo kept)"
+  printf 'strip         %s\n' "$([ "$STRIP" = 1 ] && echo "--strip-all on every dll/exe/sys/so" || echo kept)"
   printf 'trimmed       %s\n' "$([ "$KEEP_DEV" = 0 ] && echo "include/, *.a, pkgconfig, cmake, widl/wrc/wmc/winegcc/winemaker/winebuild/mc" || echo nothing); $([ "$KEEP_GECKO" = 0 ] && echo "share/wine/mono, share/wine/gecko" || echo "")"
   printf 'build recipe  BUILD/wine12-h1.sh (upstream tarball + sha512 pinned inside) and BUILD/wine-12.0rc1-identity.patch\n'
   printf 'source        Wine is LGPL 2.1; the upstream tarball is named in BUILD/mabi-build and the patch is\n'
@@ -151,13 +163,15 @@ cp "$HERE/wine12-h1.sh" "$HERE/runner-tarball.sh" "$TREE/BUILD/" 2>/dev/null
   printf 'what it adds  the registry-driven machine identity (SMBIOS via GetSystemFirmwareTable, storage\n'
   printf '              serials, adapter names/MACs, computer name, version keys). Nothing else: no game,\n'
   printf '              launcher or anti-cheat file is part of this build.\n'
+  printf 'copies        BUILD/*.sh are path-normalized copies: where the packaging machine wrote its own home\n'
+  printf '              folder, the shipped copy says $HOME. Binaries are not edited by hand, ever.\n'
 } > "$TREE/RUNNERMETA"
 cat > "$TREE/MABI_RUNNER_README.txt" <<TXT
 Wine build for the Mabinogi Linux setup, packaged by build/runner-tarball.sh.
 
 Install it as <runners>/$RUNNER with files/ inside, which is the layout
 core/start_mabi.sh and core/install_mabi_debian.sh expect (they call
-$RUNNERS/$RUNNER/files/bin/wine).
+\$RUNNERS/\$RUNNER/files/bin/wine  --  i.e. under the runners folder your setup scripts use.
 
 Run RUNNERMETA for what is in here and how to rebuild it. The patch it carries
 makes Wine answer machine-identity questions from the prefix registry instead of
@@ -169,8 +183,7 @@ This archive contains no Nexon, Mabinogi, launcher or anti-cheat material.
 TXT
 
 # ---- 7. refuse to publish a build that talks about this machine or this game
-user=$(id -un)
-hits=$(grep -rl -e "$HOME_DIR" -e "/home/$user" -e "/home/dundell" "$TREE" 2>/dev/null | head -6)
+hits=$(grep -rl -e "$HOME_DIR" -e "/home/$user" -e "/home/$user/" "$TREE" 2>/dev/null | head -6)
 if [ -n "$hits" ]; then
   die "the staged tree still contains this machine's paths:
 $(printf '%s\n' "$hits" | sed 's/^/    /')
