@@ -13,6 +13,10 @@
 # Needs: curl, and squashfs-tools (mksquashfs). appimagetool is fetched into build/tools/ when the
 # box has none; APPIMAGE_EXTRACT_AND_RUN means no FUSE/kernel module is required.
 set -uo pipefail
+# appimagetool refuses (and in future versions will refuse harder) to pack an AppDir whose files are not
+# world-readable, and a staging tree inherits whatever umask the calling shell happens to have - a umask 077
+# in the session that runs this script produces a 0600 README.md and a 0700 AppRun. Pin it instead of trusting it.
+umask 022
 
 HERE=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)

@@ -8,9 +8,9 @@ and `core/README.md`.
 | Area | State |
 |---|---|
 | `core/install_mabi_debian.sh` (0 → launcher bootstrap) | works; `--check` clean except "no client" (needs a login) |
-| `core/start_mabi.sh` (play / stop / status / hud / cap / probe) | works against a live prefix |
+| `core/start_mabi.sh` (play / stop / status / hud / cap / runner / gpupin / watch / probe) | works against a live prefix |
 | `mabi-launcher.sh` + `ui/` (own window, health check, install job, settings, log, folder setting) | verified in a real browser at `http://127.0.0.1:41788/` |
-| AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` (980 K) | builds; `cli dir`, `cli deps` verified from the extracted bundle |
+| AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` (1.1 MB) | built and **released as v1.0.4** (2026-12-08 17:26, together with `wine-12.0rc1-h3.tar.xz` + its `sha512sum`); `cli dir` verified from the extracted bundle, and the bundle carries `RUNNER_DEFAULT=wine-12.0rc1-h3`. `releases/latest/download/…` resolves into v1.0.4 for both files |
 | Nexon launcher login window | **solved 2026-12-04** for an existing prefix: Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64` — both scripts pinned only `system32`; `play` re-pins both arch trees. **Still open for a from-scratch prefix** (measured 2026-12-07 21:40): frame, footer and FPS HUD paint, the page body stays empty — section below |
 | 16 GB game client in the default folder | downloaded: `pfx/drive_c/Nexon/Library/mabinogi` (16 GB), launcher up and rendering on `GE-Proton11-16` |
 | 3D world once inside the game | **textured on `wine-12.0rc1` as well, 2026-12-06 01:09** — the untextured world is Wine's *builtin* `d3dx9_43` pulling `wined3d` into the client beside DXVK. The fix is **script state now** (`GAME_OWNED` + `link_game_dlls`, landed ~09:00): `status` reports `d3dx9_43 : 2401112 bytes, the client's own Windows copy, pinned native` and every route gets it |
