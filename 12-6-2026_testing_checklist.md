@@ -280,8 +280,10 @@ disk serial and volume serial this account has been seen with for 4 h: UUID
 prefix returns exactly those in both bitnesses.
 
 Breaks NGS:
-- R07 (running) — `mabi-shipped` on h3 from 16:35:06, firmware table masked, nothing else flipped from the R00
-  configuration except the build; judged when the session ends.
+- R07 — uptime **57m39s**, cut 17:32:22→26 (chat `:11023` first, game `:8002` ~4 s later, process alive ~20 s more,
+  launcher survived), user closed it [unconfirmed], census `logs/ngs-watch-20261208-172227.csv` + `-sockets.txt`,
+  BlackCipher copies `logs/bc-20261208-1732-cut/`. 57m39s is inside the h1/h2 spread (22m44s … 4h49m28s), so the
+  firmware mask showed no effect in this sample.
 -
 
 Verdict:
@@ -360,7 +362,7 @@ Verdict:
 | R04-identity | | | | | | | | | |
 | R05-control-d3dx9 | | | | | | | | | |
 | R06-h2 | 2026-12-07 | 23:56 | `h1` → `h2` (rebuilt from a neutral path, same identity patch) | 21m | ended by us, no revocation | none | — | — | the build's clean record ends here: h1 had five sessions, this was h2's first and it was cut short by hand, so it is not a cut — see `ngs_status_report.md` §18 |
-| R07-h3 | 2026-12-08 | 16:35:06 | `start_mabi.sh runner wine-12.0rc1-h3` (SMBIOS table masked for both bitnesses) | running, watched by `h3-watch.log` | — | — | — | — | first h3 session; the h1/h2 rows above all ran with the firmware table unmasked. Only one functional file moved: `wine/x86_64-unix/ntdll.so` 669592 → 669696 |
+| R07-h3 | 2026-12-08 | 16:35:06 | `start_mabi.sh runner wine-12.0rc1-h3` (SMBIOS table masked for both bitnesses) | **57m39s in world**, client gone 17:32:45 | chat `52.41.162.90:11023` gone between the 17:32:21 and 17:32:24 samples; game `54.214.176.167:8002` gone by 17:32:26; the client lived ~20 s, opened `34.208.111.89:80` and an extra `:443` in that window, then exited; the launcher stayed up | **both, ~4 s apart, while the process was still alive** | `ngs-watch-20261208-172227.csv` + `-sockets.txt` | `logs/bc-20261208-1732-cut/` | first h3 session. Only one functional file moved vs h2: `wine/x86_64-unix/ntdll.so` 669592 → 669696 |
 
 ## Suggested order and the build work that runs alongside it
 

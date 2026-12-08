@@ -985,3 +985,10 @@ changes shape, the firmware table was worth masking and the other firmware-shape
 move up the list.
 
 Breaks NGS: unknown until the duration lands; the run is being timed rather than guessed.
+
+**Result (17:32:45).** 57 m 39 s in world. Chat `:11023` died between the 17:32:21 and 17:32:24 socket samples, the
+game `:8002` by 17:32:26, ~4 s apart, with `client.exe` alive for another ~20 s during which it opened
+`34.208.111.89:80` plus an extra `:443`; the process exited at 17:32:45 and the launcher's processes stayed up.
+`bc_bytes` grew 73 332 → 93 620 across the window and the three BlackCipher logs were written at 17:32:29-31
+(copies in `logs/bc-20261208-1732-cut/`; still ciphertext). So: a cut, with the same shape as the h1/h2 cuts, and an
+uptime inside their spread — the firmware-table mask is **neutral** in this single sample.

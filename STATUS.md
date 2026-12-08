@@ -1848,3 +1848,13 @@ did come up (361 `info:` lines, D3D11 device at `D3D_FEATURE_LEVEL_11_1`), so th
 and not a dead GPU. Do not treat "0 EGL warnings" as the fix: mabi-shipped's log also carries the 16 GB client's
 own D3D9 traffic, so the counts have to be re-measured launcher-only on both sides before this earns a change.
 
+**The session ended at 17:32:45, 57 m 39 s after the client started.** The census caught the ordering: the chat
+endpoint `52.41.162.90:11023` disappeared between the 17:32:21 and 17:32:24 samples, the game endpoint
+`54.214.176.167:8002` by 17:32:26, both while `client.exe` was still running; it then opened `34.208.111.89:80` and
+an extra `:443` (the reporting burst seen in every cut so far) and exited at 17:32:45, while the launcher's seven
+processes stayed up. `bc_bytes` in the census grew 73 332 → 93 620 across that window and `BlackCipher64.log`,
+`BlackCall64.log` and `NGClient64.log` were all written at 17:32:29-31 — copies are in
+`logs/bc-20261208-1732-cut/` (the `.log` files are still encrypted, as always; no plaintext reason). That is the
+revocation signature, not the logout signature of R00, where the client kept opening new connections as they closed.
+57 m 39 s sits inside the h1/h2 spread (22m44s … 4h49m28s), so one h3 sample says the firmware mask changed nothing
+about the timing.
