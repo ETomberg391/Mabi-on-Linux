@@ -56,6 +56,14 @@ cp -a "$ROOT/core" "$APPDIR/core"
 rm -f "$APPDIR/core/nexon_updater_stdout.log" "$APPDIR/core/nexon_updater_stderr.log"
 cp -a "$ROOT/ui" "$APPDIR/ui"
 cp "$ROOT/mabi-launcher.sh" "$ROOT/mabi-webview" "$ROOT/webview.c" "$ROOT/README.md" "$APPDIR/"
+# The interface's http server is busybox, and a stock Ubuntu 22.04+/Debian desktop does not ship one: an
+# AppImage that answered "sudo apt-get install -y busybox" at the first screen was not usable for new users.
+# Carry our own copy; AppRun puts $APPDIR/usr/bin first on PATH, so it wins wherever the AppImage runs.
+if command -v busybox >/dev/null 2>&1; then
+  mkdir -p "$APPDIR/usr/bin" && cp -L "$(command -v busybox)" "$APPDIR/usr/bin/busybox"
+else
+  printf 'note: no busybox on this build box - the AppImage will fall back to the system one\n'
+fi
 cp "$HERE/AppRun" "$APPDIR/AppRun"
 chmod +x "$APPDIR/AppRun" "$APPDIR/mabi-launcher.sh" "$APPDIR/mabi-webview" \
          "$APPDIR/core/"*.sh "$APPDIR/ui/cgi-bin/"*.sh
@@ -75,5 +83,15 @@ APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$ARCH "$TOOL" "$APPDIR" "$DIST/Mabinogi-Launcher
   die "appimagetool failed"
 out=$DIST/Mabinogi-Launcher-$ARCH.AppImage
 chmod +x "$out"
+# A second asset for the same payload: the AppImage runtime needs FUSE to mount, and Ubuntu 22.04+ ships
+# fuse3 while this runtime mounts through fuse2 (measured on Pop!_OS 24.04: /usr/bin/fusermount is a symlink
+# to fusermount3 and the mount fails with "Operation not permitted" even with libfuse2t64 installed). The
+# tarball is the same 484 KB AppDir with no mount, no runtime and no root at all: tar xzf, ./AppRun.
+tarball=$DIST/Mabinogi-Launcher-$ARCH.tar.gz
+rm -f "$tarball" "$tarball.sha512sum"
+( cd "$APPDIR" && tar czf "$tarball" . ) || die "could not write $tarball"
+chmod 0755 "$tarball"
+( cd "$DIST" && sha512sum "$(basename "$tarball")" > "$(basename "$tarball").sha512sum" )
+printf '%s (%s)\n' "$tarball" "$(du -h "$tarball" | cut -f1)"
 printf '\n%s (%s)\n' "$out" "$(du -h "$out" | cut -f1)"
-printf 'test it without mounting: APPIMAGE_EXTRACT_AND_RUN=1 "%s" cli deps\n' "$out"
+printf 'no FUSE on the box? APPIMAGE_EXTRACT_AND_RUN=1 "%s" cli deps   (or use the .tar.gz asset)\n' "$out"

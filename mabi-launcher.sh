@@ -131,6 +131,7 @@ need_httpd() {
   command -v busybox >/dev/null 2>&1 && return 0
   die "the interface needs busybox (its httpd serves the page):
     sudo apt-get install -y busybox
+  (the AppImage bundles its own busybox; this message means you are running the repository scripts)
 or run the same actions in a terminal:
     $0 cli deps | install | stats | run | stop | log | cap N | hud on|graph|full|off | options [show|cheap] | load [SECS] [FPS] | watch [EVERY [UNTIL]] | dir [PATH] | runner [NAME] | gpupin [NAME]"
 }

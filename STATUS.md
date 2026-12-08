@@ -10,11 +10,61 @@ and `core/README.md`.
 | `core/install_mabi_debian.sh` (0 → launcher bootstrap) | works; `--check` clean except "no client" (needs a login) |
 | `core/start_mabi.sh` (play / stop / status / hud / cap / runner / gpupin / watch / probe) | works against a live prefix |
 | `mabi-launcher.sh` + `ui/` (own window, health check, install job, settings, log, folder setting) | verified in a real browser at `http://127.0.0.1:41788/` |
-| AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` (1.1 MB) | built and **released as v1.0.4** (2026-12-08 17:26, together with `wine-12.0rc1-h3.tar.xz` + its `sha512sum`); `cli dir` verified from the extracted bundle, and the bundle carries `RUNNER_DEFAULT=wine-12.0rc1-h3`. `releases/latest/download/…` resolves into v1.0.4 for both files |
+| AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` | **v1.0.6 is `releases/latest`** (2026-12-08 19:0x, 2.1 MB: bundles its own busybox) plus a FUSE-free `Mabinogi-Launcher-x86_64.tar.gz` (1.2 MB) + `.sha512sum`. v1.0.4 (1.1 MB, 17:26) is superseded; **`v1.0.5` is the prefix-skeleton release**, not a launcher build |
 | Nexon launcher login window | **solved 2026-12-04** for an existing prefix: Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64` — both scripts pinned only `system32`; `play` re-pins both arch trees. **Still open for a from-scratch prefix** (measured 2026-12-07 21:40): frame, footer and FPS HUD paint, the page body stays empty — section below |
 | 16 GB game client in the default folder | downloaded: `pfx/drive_c/Nexon/Library/mabinogi` (16 GB), launcher up and rendering on `GE-Proton11-16` |
 | 3D world once inside the game | **textured on `wine-12.0rc1` as well, 2026-12-06 01:09** — the untextured world is Wine's *builtin* `d3dx9_43` pulling `wined3d` into the client beside DXVK. The fix is **script state now** (`GAME_OWNED` + `link_game_dlls`, landed ~09:00): `status` reports `d3dx9_43 : 2401112 bytes, the client's own Windows copy, pinned native` and every route gets it |
 | wine build in use | `~/Games/runners/wine-12.0rc1-h1` (`wine-12.0-rc1`, built from `~/Games/build/wine-12.0rc1` with `build/wine-12.0rc1-identity.patch`, hardened flags: `-fno-ident`, no build-id, `-ffile-prefix-map`, `-O2 -g0`), GPU dlls from `GE-Proton11-16`'s DXVK 3.2-11. **The saved pair is now this one** — `runner wine-12.0rc1-h1` flipped it and re-pinned 651+668 links. Audited 2026-12-07 23:1x: the UTF-16 `Identity` marker is present in `iphlpapi.dll` in *both* arch trees and `ntdll.so` carries the `smbios` / `VolumeInformation` / `machine-id` strings, but `.mabi-build` is missing and the tree is dated **12-06 10:11** against a patch last committed **12-07 07:42** — one revision behind. Rebuilding as `wine-12.0rc1-h2` from a neutral build root/prefix (`MABI_BUILDDIR=/var/tmp/mabi-build MABI_BUILD_PREFIX=/opt/mabinogi-runner`) so nothing about this machine is baked into a published asset; h1 stays as the fallback. `ngs_status_report.md` §17 |
+
+## 2026-12-08 18:5x-19:0x - launcher v1.0.6: two things that would break a new user's box, both measured
+
+The question was whether a fresh machine could install and play from the AppImage. It could not, for two
+reasons, and both are closed in v1.0.6.
+
+**1. The AppImage cannot mount on this box.** The payload mounts through **fuse2**:
+
+    $ ./dist/Mabinogi-Launcher-x86_64.AppImage --appimage-extract
+    /usr/bin/fusermount: mount failed: Operation not permitted
+    fuse: failed to exec fusermount: Operation not permitted
+    Cannot mount AppImage, please check how to mount them.
+
+`/usr/bin/fusermount` is a **symlink to `fusermount3`** (fuse3's package owns that name; `fuse` is not
+installed and shows no candidate on 24.04), `libfuse2t64` is installed and supplies only `libfuse.so.2`, there
+is no SUID fuse2 helper anywhere, no `dpkg-divert` entry, and no fuse line in today's apt history - so the
+stock answer "install libfuse2" does not fix it here. `/dev/fuse` exists and the AppImage is a static-pie
+ELF, so the missing piece is the helper. The runtime is healthy: `--appimage-version` prints
+`runtime version: https://github.com/AppImage/type2-runtime/commit/fedfad5` and exits 0.
+
+Verified working on this box, no root and no mount, all three paths:
+- `./AppImage --appimage-extract-and-run cli stats` - prints the whole status page
+- `APPIMAGE_EXTRACT_AND_RUN=1 ./AppImage cli deps` - the 6-stage check runs
+- `./AppImage --appimage-extract` then `squashfs-root/AppRun serve 41790` - the CGI answered
+
+So the payload is not the problem, the mount is. Containers, SSH sessions and CI have no FUSE at all, and
+Ubuntu 22.04+/Debian 12+ are this shape.
+
+**2. The interface needed a package Ubuntu does not ship.** `mabi-launcher.sh` served the page with **system
+busybox** and died with "sudo apt-get install -y busybox" when it was absent; this box only happened to have
+it, and `dpkg -S /usr/bin/busybox` says it comes from **`busybox-static`**.
+
+What v1.0.6 changed (`build/appimage.sh`, `build/AppRun`, `core/install_mabi_debian.sh`):
+- the AppDir carries `usr/bin/busybox` and `AppRun` puts `$APPDIR/usr/bin` first on PATH;
+- new asset `Mabinogi-Launcher-x86_64.tar.gz` (+ `.sha512sum`): the same AppDir with no runtime and no
+  mount - `tar xzf`, then `./AppRun`. That is the recommended path on Ubuntu 22.04+, Debian, and anything
+  without FUSE;
+- `install_mabi_debian.sh` checks busybox by **command, not package name**: my first attempt added `busybox`
+  to `PKGS_MIN` and `cli deps` then reported `missing: busybox` on a box that had it under another package
+  name. It is a capability check now, and never fatal - `play` needs no httpd.
+
+Verified after the rebuild: extracted the tarball, planted a marker `busybox` *earlier in PATH*, and
+`./AppRun serve 18099` served `<title>Mabinogi Launcher` from the bundled copy without ever touching the
+marker; inside the AppImage `cli deps` prints `ok busybox answers the launcher interface
+(/tmp/appimage_extracted_…/usr/bin/busybox)`. `bash -n` clean on all four touched files. Sizes: AppImage
+2.1 MB (was 1.07 MB), tarball 1.2 MB.
+
+Tag discipline for the next release: GitHub uses one namespace per tag, and **`v1.0.5` already carries
+`pfx-skeleton.tar.zst`** - the file `install_mabi_debian.sh` and `build.sh:54` download - so the launcher
+moved to v1.0.6. Do not retag v1.0.5 as a launcher build.
 
 ## A *fresh* prefix still paints only the launcher frame — measured 2026-12-07 21:40→22:00
 

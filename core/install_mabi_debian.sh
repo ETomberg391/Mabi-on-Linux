@@ -429,6 +429,21 @@ else
   fi
 fi
 
+# The interface's httpd is busybox. Test the command, not the package name: this box's /usr/bin/busybox
+# comes from busybox-static, and Ubuntu offers busybox or busybox-static, so a package-name check calls a
+# working box broken. Never fatal: the terminal actions and play need no httpd at all.
+if command -v busybox >/dev/null 2>&1; then
+  ok "busybox answers the launcher interface ($(command -v busybox))"
+elif [ "$CHECK_ONLY" = 1 ]; then bad "busybox missing - the launcher interface needs it"; fix "sudo apt-get install -y --no-install-recommends busybox"; PROBLEMS=$((PROBLEMS+1))
+elif [ -z "$SUDO_MODE" ]; then
+  note "the launcher interface needs busybox; the terminal actions work without it. To get the interface:"
+  fix "sudo apt-get install -y --no-install-recommends busybox"
+else
+  note "installing busybox (the interface's httpd)"
+  as_root apt-get install -y --no-install-recommends busybox ||
+    note "busybox still missing - the interface will not start; core/start_mabi.sh play works regardless"
+fi
+
 # The launcher's own window (mabi-webview) opens WebKitGTK at run time. The interface still works
 # through WebKit's MiniBrowser or the user's browser when it is absent, so this is a note and never a
 # failure - the game does not care what draws the launcher.
