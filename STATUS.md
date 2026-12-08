@@ -1858,3 +1858,47 @@ processes stayed up. `bc_bytes` in the census grew 73 332 → 93 620 across that
 revocation signature, not the logout signature of R00, where the client kept opening new connections as they closed.
 57 m 39 s sits inside the h1/h2 spread (22m44s … 4h49m28s), so one h3 sample says the firmware mask changed nothing
 about the timing.
+
+## 18:05→ (12-08) — the login-paint arms, closed with an objective probe; the skeleton published
+
+**New measurement, no eyes required.** `apt-get install imagemagick x11-utils` (the box had neither). A launcher that
+paints shows two `IsViewable` windows with `_NET_WM_NAME = "Nexon Global Launcher"` within ~10 s of the main process
+starting; one that does not creates a 1432x776 window that stays `IsUnMapped` with an empty title, for minutes. DXVK
+says the same thing from its side: runs that paint log `DXGI: MakeWindowAssociation: Ignoring flags` and
+`D3D11Texture2D::QueryInterface`; runs that do not never reach `MakeWindowAssociation`. So Chromium creates the window
+and never composites into it — Electron's `ready-to-show` never fires, which is why the symptom is "nothing at all"
+rather than a white box.
+
+| arm (all on `wine-12.0rc1-h3`, same script, same `mabi.env`/`identity.env`) | result |
+|---|---|
+| `mabi-h3t`: `install_mabi_debian.sh --dir … --client … --no-run` on the skeleton, private `XDG_CONFIG_HOME`, `exit=0`, 651+667 builtin links relinked, then `play` | `viewable=1` t=10 s, `viewable=2` t=25 s, held — **the designed install path paints** |
+| `mabi-h3t` again with `AppData/Roaming/NexonLauncher` deleted | `viewable=1` from t=5 s — the Electron profile is not a prerequisite |
+| `mabi-hiveB`: the working `mabi-shipped` prefix minus `pfx/drive_c/Nexon` (the 16 GB client) and `client/` (rsync 12 s, 1.8 GB) | `viewable=2` from t=5 s, and it painted while a second launcher was still up — **a brand-new user with no client installed is fine** |
+| `mabi-e2a` (`--no-skeleton`, built 15:59) | `IsUnMapped`, empty title, 60 s |
+| `mabi-hiveA` = clone of e2a + shipped `system.reg`+`user.reg` | unmapped |
+| + the other four hives (`userdef`, `userlocalservice`, `userlocalsystem`, `usernetworkservice`) | unmapped |
+| + the whole `AppData/Roaming/NexonLauncher` profile (134 files, `window-state.json` included) | unmapped |
+| + the launcher's root runtime (55 files: `VCRUNTIME140.dll`, ~50 `api-ms-win-*`, `10100.dll`) and `Common Files/Microsoft Shared/VC` | unmapped |
+| + every shipped-only file in `system32` and `syswow64` (88 + 39: `mfc100u`, `msvcp100`, `d3dx10`, `ddraw`, `nvapi`, `x3daudio1_*`, `wineopenxr.json`) | unmapped |
+
+Static facts that retire the remaining guesses: `system.reg` and `user.reg` have **identical key-path sets** (0 entries
+unique to either prefix); the launcher's `bin/` tree is **byte-identical** (309/309 md5 equal, `nexon_client.exe`
+`21bf97bc16…` in both, `bin/config.json` `ca385301…`); `dosdevices` and the `Install Directory` / `User Data` /
+`Region` values match; `d3d11.dll` and `dxgi.dll` md5s match between the two prefixes (both the GE-Proton DXVK that
+`--gpu-build` defaults to) and differ from the h3 runner's own copies in both. With seven earlier arms plus these three,
+ten transplants are negative: no single hive, profile, dll tree or Nexon payload is the gate. It is the accumulated
+Windows state as a whole — which is exactly what `golden_prefix.sh`'s header argues and what the skeleton ships. Stop
+bisecting by transplant.
+
+**The publish gap, closed.** `dist/pfx-skeleton.tar.zst` (627 MB, 13:03 capture of `~/Games/mabinogi/pfx`) existed only
+on this box: both candidate URLs — `releases/download/pfx-skeleton/…` and `releases/latest/download/…` — answered 404
+and there was no `pfx-skeleton` tag, so a new user was silently pushed onto the wineboot path, the failing one. The
+skeleton is now re-exported from **`mabi-shipped`** (the h3 prefix with a full login and 57 m 39 s of play behind it):
+599 MB, 6619 entries, `sha256 1ef5f4d01af3dc06bb771be15670fbb1ed29dd08dd300b61e7ef1a3d2ce236d6`, leftover
+`NexonLauncher` entries 0, and published under the tag **`pfx-skeleton`** as a pre-release so that
+`releases/latest/download/Mabinogi-Launcher-x86_64.AppImage` still resolves to v1.0.4.
+
+**One real bug in `golden_prefix.sh`.** `export` wrote only `dist/pfx-skeleton.manifest`; the asset
+`install_mabi_debian.sh`'s `fetch_skeleton` downloads is named `pfx-skeleton.tar.zst.manifest`, and a stale copy of it
+sitting beside a new tarball makes every fresh install print `skeleton sha256 mismatch -- removing it` and fall back to
+the wineboot prefix. `export` now refreshes both forms from the same run.

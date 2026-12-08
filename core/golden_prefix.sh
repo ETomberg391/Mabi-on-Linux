@@ -13,7 +13,10 @@
 # Windows state inside the working prefix's own hives and system tree, which wineboot does not
 # reproduce. So: capture it once, ship it, unpack it, and let Nexon's installer do the rest.
 #
-#   ./golden_prefix.sh export [SRC_GAMEDIR]   -> dist/pfx-skeleton.tar.zst (+ .manifest)
+#   ./golden_prefix.sh export [SRC_GAMEDIR]   -> dist/pfx-skeleton.tar.zst + both manifest forms:
+#                                                 pfx-skeleton.manifest (restore reads it) and
+#                                                 pfx-skeleton.tar.zst.manifest (the release asset
+#                                                 install_mabi_debian.sh fetches beside the tarball)
 #   ./golden_prefix.sh restore DEST_GAMEDIR   <- that archive, then re-point + re-identify
 #   ./golden_prefix.sh verify [GAMEDIR]       -> what the skeleton claims vs what is on disk
 #
@@ -101,6 +104,11 @@ export)
     printf 'arch\t%s\n' "$(grep -m1 '#arch=' "$PFX"/system.reg 2>/dev/null)"
   } | tee "$MANIFEST" | sed 's/^/  /'
   tar --zstd -tf "$TARBALL" | grep -c 'NexonLauncher/' | sed 's/^/  leftover NexonLauncher entries (want 0): /'
+  # install_mabi_debian.sh's fetch_skeleton saves the asset it downloads as <tarball minus .tar.zst>.manifest
+  # and compares `sha256\t<hash>` from it, so the published pair must never disagree: a stale
+  # <tarball>.manifest next to a new tarball makes every fresh install print "skeleton sha256 mismatch --
+  # removing it" and fall back to the wineboot prefix, which is the path that cannot paint the login page.
+  cp -f "$MANIFEST" "$TARBALL.manifest"
   ok "skeleton: $(du -h "$TARBALL" | cut -f1) -> $TARBALL"
   ;;
 

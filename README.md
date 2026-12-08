@@ -250,11 +250,13 @@ that fails its own checks: 1.7 GB installed → 542 MB staged → **105 MB** `ta
 material, extracted and run (32-bit included) before it is published.
 
 **A from-scratch install now paints the login page (2026-12-08).** The prefix is no longer built from
-nothing: the installer unpacks a **verified prefix skeleton** (`core/golden_prefix.sh`, 599 MB, published as a
-release asset and sha256-checked against its manifest), which carries Windows state only — no game, no launcher
-payload, no login session, no `NGService.exe` — after which Nexon's own installer and the launcher's first run
-supply everything of their own. That change exists because a `wineboot`-built prefix starts the launcher and
-never finishes the login page, and seven transplant arms could not reproduce the difference; see
+nothing: the installer unpacks a **verified prefix skeleton** (`core/golden_prefix.sh`, 599 MB, published as the
+`pfx-skeleton` release asset and sha256-checked against its manifest — pre-release on purpose, so
+`releases/latest/download/Mabinogi-Launcher-x86_64.AppImage` keeps resolving to the app release), which carries
+Windows state only — no game, no launcher payload, no login session, no `NGService.exe` — after which Nexon's own
+installer and the launcher's first run supply everything of their own.
+That change exists because a `wineboot`-built prefix starts the launcher and
+never finishes the login page, and ten transplant arms could not reproduce the difference; see
 `core/README.md`, "The verified prefix skeleton". `--no-skeleton` keeps the old path for A/B and the installer
 says out loud when it falls back to it.
 
