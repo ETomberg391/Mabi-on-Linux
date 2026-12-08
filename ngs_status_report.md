@@ -792,3 +792,31 @@ without it.)
 
 `wine-12.0rc1-h1` is left installed and saved as the pairing, so h2 can be tried against the existing prefix
 and rolled back without rebuilding anything.
+
+## 18. 2026-12-08 23:56 → 00:17 — first in-game session on h2: 21 minutes, ended by us, no verdict
+
+`play` on the h2 pairing at 23:56, login page `did-finish-load main` at +1.7 s, into the world from
+`client.exe` (32-bit PE, RSS 3.65 GiB, 67 threads) and left running. `core/start_mabi.sh stop` at **00:17:58**,
+client up **21m03s** (`ps -o etime`). No kick: the anti-cheat logs show a single entry handshake and no verdict
+burst, and no `.dmp` appeared.
+
+| file | last write | size |
+|---|---|---|
+| `BlackXchg.log` | 23:56:23 | 55 932 (the entry handshake) |
+| `NGClient64.log` | 23:56:23 | 145 752 |
+| `BlackCall64.log` | 23:57:55 | 544 796 |
+| `BlackCipher64.log` | 00:16:57 | 577 252 (periodic checkin, 61 s before our stop) |
+
+**Measurement trap in my own watcher.** The passive timer printed `client started 00:02:18`, but `etime` at the
+stop says the client began **23:56:55** — the watcher was only started at 00:02, so its first sample saw an
+already-running client and stamped the *observer's* start time, understating the session by 5m40s. Two rules
+for the next session: seed the timer from the entry handshake (`BlackXchg.log` mtime) or from
+`ps -o lstart= -p $(pgrep -x client.exe)`, never from the moment the watcher starts; and treat one empty
+`pgrep` sample as noise, not as an exit — require two consecutive misses.
+
+Also measured here, separate from the kick question: DXVK's pipeline cache is written **during** the session
+(a `f4f89bd7bbc040d2.dxvk.bin` pair stamped 01:18:34 in the previous run, 22 931 B against the 121 126 B pair
+from an earlier session), but it is small, so first-appearance shader compiles — the "spike when a new object
+loads" the user reports — are still expected on h2. Nothing about this session changes the §16 conclusion:
+h2's in-game record is one 21-minute session we ended ourselves, against h1's 22m44s / ~30m / 1h55m / 2h36m /
+4h49m28s.
