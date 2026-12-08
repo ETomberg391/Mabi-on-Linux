@@ -11,10 +11,63 @@ and `core/README.md`.
 | `core/start_mabi.sh` (play / stop / status / hud / cap / probe) | works against a live prefix |
 | `mabi-launcher.sh` + `ui/` (own window, health check, install job, settings, log, folder setting) | verified in a real browser at `http://127.0.0.1:41788/` |
 | AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` (980 K) | builds; `cli dir`, `cli deps` verified from the extracted bundle |
-| Nexon launcher login window | **solved 2026-12-04**: Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64` — both scripts pinned only `system32`; `play` re-pins both arch trees |
+| Nexon launcher login window | **solved 2026-12-04** for an existing prefix: Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64` — both scripts pinned only `system32`; `play` re-pins both arch trees. **Still open for a from-scratch prefix** (measured 2026-12-07 21:40): frame, footer and FPS HUD paint, the page body stays empty — section below |
 | 16 GB game client in the default folder | downloaded: `pfx/drive_c/Nexon/Library/mabinogi` (16 GB), launcher up and rendering on `GE-Proton11-16` |
 | 3D world once inside the game | **textured on `wine-12.0rc1` as well, 2026-12-06 01:09** — the untextured world is Wine's *builtin* `d3dx9_43` pulling `wined3d` into the client beside DXVK. The fix is **script state now** (`GAME_OWNED` + `link_game_dlls`, landed ~09:00): `status` reports `d3dx9_43 : 2401112 bytes, the client's own Windows copy, pinned native` and every route gets it |
 | wine build in use | `~/Games/runners/wine-12.0rc1-h1` (`wine-12.0-rc1`, built from `~/Games/build/wine-12.0rc1` with `build/wine-12.0rc1-identity.patch`, hardened flags: `-fno-ident`, no build-id, `-ffile-prefix-map`, `-O2 -g0`), GPU dlls from `GE-Proton11-16`'s DXVK 3.2-11. **The saved pair is now this one** — `runner wine-12.0rc1-h1` flipped it and re-pinned 651+668 links |
+
+## A *fresh* prefix still paints only the launcher frame — measured 2026-12-07 21:40→22:00
+
+A from-nothing install (`install_mabi_debian.sh --client …` into `~/Games/mabi-e2e`, runner drawn from the
+published `runner-wine-12.0rc1-h1` tarball, extracted to `~/Games/build/ftest/runners/`) downloads its
+`bin/` and maps `Nexon Global Launcher` at `1024x698`, and paints the frame: NEXON title bar, window
+buttons, the `©2026 NEXON America Inc.` footer, the language link, and the DXVK FPS HUD ticking
+(19.7, 23.4 fps). The whole middle where the login form / game tiles go stays empty. In the same minute
+`~/Games/mabinogi/pfx` renders the full page (GAMES / BUY NX / SUPPORT, `PLAY`, tiles, `Dundell#6296`)
+with the *same* scripts, same runner, same GPU pins — so the difference is the prefix, not the build.
+
+Ruled out by measurement, both prefixes:
+
+| compared | result |
+|---|---|
+| runner + args | identical: `wine-12.0rc1-h1`, `ARGS` = `--no-sandbox --disable-gpu-sandbox --disable-features=CalculateNativeWinOcclusion …`, no `--in-process-gpu` (line 144 of `start_mabi.sh` keeps it out) |
+| `bin/` | 309 files / 247 MB fresh vs 308 / 247 MB live, `diff` of the file lists shows the live set is a subset — nothing missing |
+| d3d pins | byte-identical: `SysWOW64 d3d9 7483392 865336d2e742`, `SysWOW64 dxgi 5566464 0f02b7ef53d8`, `system32 d3d9 6615040 e1ecbe817e1e`, `system32 dxgi 4911104 96f156da6976`. The runner's *builtin* i386 pair is `425642` / `685395` B, so the cause named at `core/README.md:250` (Wine builtin `d3d9`/`dxgi` in `SysWOW64`) is **not** present in the failing prefix |
+| `HKCU\Software\Nexon Launcher` | identical: `Install Directory`, `Region = 1`, `User Data = {}` |
+| Electron userData | `users/dundell/AppData/Roaming/NexonLauncher` exists in both (12 entries fresh, 14 live); every level is `775:dundell` in both |
+| the launcher's own logs | same content: `nexon_launcher_debug.log` 148 B (one `patch\10000.manifest.hash` warning), `nexon_runtime_debug.log` 0 B, `nrt.log` 0 B |
+
+What only the live prefix has (the whole remaining delta):
+
+| path | live | fresh |
+|---|---|---|
+| `ProgramData/Nexon/Common`, `ProgramData/Nexon/NGS/{NGService.exe,NGService.log,temp/}`, `ProgramData/mntemp` | present | absent — `ProgramData` holds 1 file |
+| `users/dundell/AppData/Local/{Temp,dxvk}` — `*.tmp.node/.dll/.ico` (asar-unpacked native addons, extracted at run time) and DXVK's cache | 300 files | absent |
+| `users/steamuser` and its `ProfileList` entry | present (Proton-era profile) | absent — `ProfileList` has only `C:\users\dundell` |
+| `users/dundell/Temp` | present | absent |
+
+`core/README.md:250` describes exactly this symptom set — "the window maps at the right geometry … the
+screen is blank (white, later white with black bands)", "`ProgramData/Nexon/Common` absent", no
+`nexon_agent_*` logs — but attributes it to the builtin-i386-d3d pair, which this run does not have. That
+row therefore covers at least two causes; the fresh prefix reproduces its symptoms with correct dlls.
+
+Next test, blocked by Nexon's per-machine single-instance lock (the live launcher has to exit first, and
+the user is logged in): copy the live prefix's `ProgramData/Nexon` and
+`users/dundell/AppData/Local/{Temp,dxvk}` into the fresh prefix and relaunch.
+
+- page body appears → the page depends on agent/native-addon state that a first run never creates; the
+  fix is product-side: seed `ProgramData/Nexon` (the NSIS `/S` pass is credited with registering the NGS
+  service, and leaves nothing) or find why the first run cannot create it.
+- still blank → the prefix delta is elsewhere, and the arms left are `AppData/Local` alone, then
+  `users/steamuser` + its `ProfileList` entry.
+
+**Method trap worth keeping.** Two of my earlier "identical profile / identical bin" claims came from
+`find | wc -l` and `diff -rq` pointed at `users/steamuser/AppData` *inside the fresh prefix*, a path that
+does not exist there: those commands fail, and with `2>/dev/null` a failure reads as "no differences".
+The Windows profile name is not stable across prefixes — Proton-seeded prefixes carry `steamuser`, a plain
+`wineboot` prefix carries the Unix user name (`dundell`). Any check that names a profile path must resolve
+it (`ls pfx/drive_c/users`, or `wine cmd /c echo %USERPROFILE%`) before it can be trusted as a negative.
+No script in `core/` hardcodes `steamuser` (only a 2026-12-04 comment does).
 
 ## First `Client.exe` session with the identity written — started 20:02, census running
 
