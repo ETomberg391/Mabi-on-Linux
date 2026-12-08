@@ -3,7 +3,7 @@
 #
 #   ./install_mabi_debian.sh                 ask where to put it (default ~/Games/mabinogi), install, launch
 #   ./install_mabi_debian.sh --dir DIR       the folder, without asking
-#   ./install_mabi_debian.sh --runner NAME   wine build to use (default wine-12.0rc1-h1, the build this
+#   ./install_mabi_debian.sh --runner NAME   wine build to use (default wine-12.0rc1-h2, the build this
 #                                            project is verified on: downloaded as a release asset when the
 #                                            project has published one, otherwise compiled from upstream by
 #                                            build/wine12-h1.sh. dwproton-10.0-26-x86_64 and
@@ -32,13 +32,18 @@
 #  - wine 11 (GE-Proton11-16): 5m56s, 10m41s, 12m29s, 24m58s.
 #  - wine 10 (dwproton-10.0-26): 27m58s, 43m21s, 95m30s.
 #  - wine-12.0-rc1 unpatched: 21m16s.
-#  - wine-12.0rc1-h1 (upstream 12.0-rc1 + build/wine-12.0rc1-identity.patch + the hardening flags):
-#    a 4h49m28s session with no revocation at all -- it ended when the user logged out, which the census
-#    shows socket by socket -- and a 30-min session that ended at character select. Nothing has cut it.
-# h1 is the default because it is the only build here that has run past an hour, and the first whose
-# client reads a machine identity of its own (hostname, MACs, disk and volume serials, SMBIOS) instead of
-# this box's. Two sessions is a correlation, not an explanation: nothing here claims the kick is solved
-# (STATUS.md and ngs_status_report.md carry the measurements; report §6, §8, §11-§14 for the older ones).
+#  - wine-12.0rc1-h1 / -h2 (upstream 12.0-rc1 + build/wine-12.0rc1-identity.patch + the hardening flags):
+#    22m44s, ~30m (ended at character select), 1h55m, 2h36m, 4h49m28s with no revocation at all. Those
+#    sessions straddle the wine 10 and wine 11 ranges, so the build is a correlation and nothing here claims
+#    the kick is solved (report §16). h2 is h1's recipe recompiled against the patch revision committed today:
+#    h1's installed tree predates that commit and carries no `.mabi-build` record, so h1 cannot be reproduced
+#    from the repository as it stands (report §17).
+# h2 is the default because it is what build/wine12-h1.sh produces today and what the published
+# wine-12.0rc1-h2.tar.xz asset carries, and a build with no recorded provenance should not be the one a fresh
+# install gets. Verified for h2: it boots this prefix, re-links 651+668 builtin dlls, keeps DXVK v3.2-11
+# pinned, and reaches `did-finish-load main` on the login page (+1.7 s). Its first in-game session is still
+# ahead of it, which is why h1 stays installed as the fallback.
+# STATUS.md and ngs_status_report.md carry the measurements (report §6, §8, §11-§14, §16, §17).
 #  - the earlier claim that dwproton-11.0-17 "never got past the login page" was wrong: the window detector
 #    was looking for the old CEF window while the launcher was already running its Electron coreapp. Both wine
 #    builds reach the game and both get kicked; what separates them so far is only session length.
@@ -88,7 +93,7 @@ RUNNERS=${MABI_RUNNERS:-$HOME_DIR/Games/runners}
 # The build this project is verified on: a release asset when one is published, otherwise compiled by
 # build/wine12-h1.sh. --runner dwproton-10.0-26-x86_64 / GE-Proton11-16-x86_64 take the vendor route instead,
 # which has no identity patch (see the measurement notes above).
-RUNNER_NAME=wine-12.0rc1-h1
+RUNNER_NAME=wine-12.0rc1-h2
 RUNNER_GIVEN=0
 # The build whose DXVK / vkd3d-proton / dxvk-nvapi / ICU copies are placed in the prefix. It is a separate
 # name because the *source* build of wine-12.0rc1-h1 carries no DXVK at all, and the copies this client
@@ -580,7 +585,7 @@ if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x8
   ok "identity: $RUNNER_NAME reads the HKLM\\Software\\Wine\\Identity keys (patched build)"
 else
   note "identity: $RUNNER_NAME has no identity patch, so the client sees this box's real hostname, MACs, disks and SMBIOS"
-  fix "build/wine12-h1.sh builds the patched wine-12.0rc1-h1; see STATUS.md for why it matters"
+  fix "build/wine12-h1.sh builds the patched wine-12.0rc1-h2; see STATUS.md for why it matters"
 fi
 ok "gpu dlls from ${GPU##*/} ($(cat "$GPU/files/lib/wine/dxvk/version" 2>/dev/null))"
 if [ -x "$WINETRICKS" ]; then

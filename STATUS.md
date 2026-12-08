@@ -14,7 +14,7 @@ and `core/README.md`.
 | Nexon launcher login window | **solved 2026-12-04** for an existing prefix: Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64` — both scripts pinned only `system32`; `play` re-pins both arch trees. **Still open for a from-scratch prefix** (measured 2026-12-07 21:40): frame, footer and FPS HUD paint, the page body stays empty — section below |
 | 16 GB game client in the default folder | downloaded: `pfx/drive_c/Nexon/Library/mabinogi` (16 GB), launcher up and rendering on `GE-Proton11-16` |
 | 3D world once inside the game | **textured on `wine-12.0rc1` as well, 2026-12-06 01:09** — the untextured world is Wine's *builtin* `d3dx9_43` pulling `wined3d` into the client beside DXVK. The fix is **script state now** (`GAME_OWNED` + `link_game_dlls`, landed ~09:00): `status` reports `d3dx9_43 : 2401112 bytes, the client's own Windows copy, pinned native` and every route gets it |
-| wine build in use | `~/Games/runners/wine-12.0rc1-h1` (`wine-12.0-rc1`, built from `~/Games/build/wine-12.0rc1` with `build/wine-12.0rc1-identity.patch`, hardened flags: `-fno-ident`, no build-id, `-ffile-prefix-map`, `-O2 -g0`), GPU dlls from `GE-Proton11-16`'s DXVK 3.2-11. **The saved pair is now this one** — `runner wine-12.0rc1-h1` flipped it and re-pinned 651+668 links |
+| wine build in use | `~/Games/runners/wine-12.0rc1-h1` (`wine-12.0-rc1`, built from `~/Games/build/wine-12.0rc1` with `build/wine-12.0rc1-identity.patch`, hardened flags: `-fno-ident`, no build-id, `-ffile-prefix-map`, `-O2 -g0`), GPU dlls from `GE-Proton11-16`'s DXVK 3.2-11. **The saved pair is now this one** — `runner wine-12.0rc1-h1` flipped it and re-pinned 651+668 links. Audited 2026-12-07 23:1x: the UTF-16 `Identity` marker is present in `iphlpapi.dll` in *both* arch trees and `ntdll.so` carries the `smbios` / `VolumeInformation` / `machine-id` strings, but `.mabi-build` is missing and the tree is dated **12-06 10:11** against a patch last committed **12-07 07:42** — one revision behind. Rebuilding as `wine-12.0rc1-h2` from a neutral build root/prefix (`MABI_BUILDDIR=/var/tmp/mabi-build MABI_BUILD_PREFIX=/opt/mabinogi-runner`) so nothing about this machine is baked into a published asset; h1 stays as the fallback. `ngs_status_report.md` §17 |
 
 ## A *fresh* prefix still paints only the launcher frame — measured 2026-12-07 21:40→22:00
 
@@ -68,6 +68,38 @@ The Windows profile name is not stable across prefixes — Proton-seeded prefixe
 `wineboot` prefix carries the Unix user name (`dundell`). Any check that names a profile path must resolve
 it (`ls pfx/drive_c/users`, or `wine cmd /c echo %USERPROFILE%`) before it can be trusted as a negative.
 No script in `core/` hardcodes `steamuser` (only a 2026-12-04 comment does).
+
+### 2026-12-07 22:1x→22:47 — six more exclusions, and the blank page is not a loading failure
+
+The `ProgramData/Nexon` / `AppData/Local` arm is still untested (blocked by Nexon's per-machine single-instance
+lock, and by not wanting to kill the live prefix mid-session). Everything else that could be tested without the
+game has now been tested:
+
+| arm | test | result |
+|---|---|---|
+| registry skeleton + Proton profile | copied GE-Proton11-16's `default_pfx` hives (`system.reg` 3 946 583 B and the other five) **and** `users/steamuser` into the fresh prefix | still only `create_window => main`, no `did-finish-load main` → **excluded** |
+| authentication state | moved `Network/`, `Local Storage`, `Session Storage`, `WebStorage`, `databases`, `window-state.json` out of the *working* prefix (backed up, restored after) | the working prefix logs `Session file not found` → `open_window => main login` → **`did-finish-load main` at +2.8 s** and paints the whole SSO form (`LOG IN`, `CREATE AN ACCOUNT`, e-mail field, Google / Facebook / Apple / X, reCAPTCHA notice, Region + `RELAUNCH`). So an anonymous login page is not the hard case — **excluded** |
+| launch line | `/proc/<pid>/cmdline` of the main process in both prefixes | identical: `…nexon_client.exe C:\…\bin\front_end --remote-debugging-port=9777 --no-sandbox --disable-gpu-sandbox --disable-features=CalculateNativeWinOcclusion …` |
+| loaded modules | `WINEDEBUG=+loaddll`, unique `C:` paths | 159 in each; the only deltas are the per-run `AppData\Local\Temp\<uuid>.tmp.node` name and `wineopenxr.dll` vs `concrt140.dll` — both prefixes unpack and load a native addon |
+| proxy / WPAD | `Internet Settings` + `ZoneMap` in both `user.reg` | identical, `ProxyEnable=0` → the `jsproxy`/WPAD hang idea is dead |
+| fonts | `find drive_c/windows/Fonts` | 522 files in **both** (the installer's font stage covers a fresh prefix) |
+| network | `--log-net-log=C:\…\<name>.netlog --net-log-capture-mode=IncludeCapabilitiesAndSockets` in both, same flags | fresh 5 221 events / 100 `URL_REQUEST_START_JOB` / 94 `NETWORK_DELEGATE_HEADERS_RECEIVED`; live 12 941 / 331 / 324. The fresh prefix resolves and fetches the same page hosts (`nxl.nxfs.nexon.com`, `www.nexon.com`, `recaptcha.net`, `cdn.jsdelivr.net`, `googletagmanager`, `cookielaw.org`, `g.nexonstatic.com`). **Nothing is stuck in the network stack, and the page's own scripts do run** — which also retires the "renderer main thread blocked on a subresource" story that the CDP timeout seemed to support |
+
+Two method traps from this round, both expensive to rediscover:
+
+- **Netlog v3 parsing.** Event types are numbers resolved by `constants.logEventTypes` (513 names), phases are
+  `phase:1`/`2`, not `ph:B`/`E`; this capture mode emits no `URL_REQUEST` wrapper events, only the per-stage
+  ones (`URL_REQUEST_START_JOB`, `NETWORK_DELEGATE_HEADERS_RECEIVED`, …); and `start_mabi.sh stop` hard-kills
+  the browser, so the file's tail is missing — parse tolerantly or stop the launcher with `wineboot --exit`.
+- **A pixel probe of these windows is worthless.** `ffmpeg -f x11grab` of the launcher's own window rectangle
+  returns one colour (black, 100 % of pixels) for the prefix that *is* rendering correctly: the window is
+  GL-backed and its contents don't come back through a root-window grab. Don't try to automate "is it blank"
+  that way; the reliable signals are `did-finish-load main` in `nexon_runtime_debug.log` and the user's eyes.
+
+So the delta is now narrowed to state a first run never creates and that the page may read: the run-time
+extracted native addons under `AppData/Local/Temp`, DXVK's own cache under `AppData/Local/dxvk`, and
+`ProgramData/Nexon/{Common,NGS}` (with `NGService.exe`, which the NSIS `/S` pass is credited with registering
+but does not leave behind).
 
 ## First `Client.exe` session with the identity written — started 20:02, census running
 

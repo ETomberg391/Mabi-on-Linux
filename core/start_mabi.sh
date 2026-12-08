@@ -77,7 +77,7 @@ INSTALL="$PREFIX/drive_c/Nexon/Library/mabinogi"
 # installer recorded for this prefix ($PREFIX/.mabi-runner), then the default. Driving a prefix with another
 # build re-pins its d3d and VC++ dlls to that build's copies -- `runner NAME` does it on the spot and `play`
 # re-checks every launch (dxvk_stale / runtime_stale) -- so the switch is complete rather than half-applied.
-RUNNER_DEFAULT=wine-12.0rc1-h1
+RUNNER_DEFAULT=wine-12.0rc1-h2
 # The build whose DXVK / vkd3d-proton / nvapi / ICU copies go into the prefix when the wine build's own are
 # older (dwproton-10.0-26 ships DXVK v2.7.1), and the wine build to fall back to when RUNNER_DEFAULT is not
 # installed at all.

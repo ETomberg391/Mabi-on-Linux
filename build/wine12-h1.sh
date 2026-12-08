@@ -3,7 +3,7 @@
 #
 #   ./build/wine12-h1.sh                 fetch, patch, compile, install (~30-60 min, 1.7 GB installed)
 #   ./build/wine12-h1.sh --check         everything except compiling: fetch, verify, patch, configure
-#   ./build/wine12-h1.sh --name NAME     install as ~/Games/runners/NAME (default wine-12.0rc1-h1)
+#   ./build/wine12-h1.sh --name NAME     install as ~/Games/runners/NAME (default wine-12.0rc1-h2)
 #   MABI_RUNNERS=/path ./build/wine12-h1.sh    a different runner folder (same one the scripts read)
 #   ./build/wine12-h1.sh --build-prefix PATH  the prefix to bake into the binaries (default: where it is
 #                                            installed). Before publishing a tarball, use a neutral PATH
@@ -56,7 +56,7 @@ PATCH=$HERE/wine-12.0rc1-identity.patch
 RUNNERS=${MABI_RUNNERS:-$HOME_DIR/Games/runners}
 BUILDROOT=${MABI_BUILDDIR:-$HOME_DIR/Games/build}
 CACHE=$BUILDROOT/cache
-NAME=wine-12.0rc1-h1
+NAME=wine-12.0rc1-h2
 MODE=build
 
 die() { printf 'wine12-h1.sh: %s\n' "$*" >&2; exit 1; }

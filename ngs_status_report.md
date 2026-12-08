@@ -699,3 +699,96 @@ time (`BlackXchg.log` written at each entry) and play begins, so the platform ga
 The verdict arrives minutes later and moves by an hour between sessions on one build. Machine-identity spoofing
 can only matter if the *delay itself* is scored from host facts — which is exactly the question a probe binary
 answers, before any of it is spoofed.
+
+## 16. 2026-12-07 22:47-23:12 — h1 kicked at 22m44s: the build's clean record ends
+
+`core/start_mabi.sh play` on `~/Games/mabinogi` at 22:47, `client.exe` (pid 2592388) up at **22:49:31**, gone at
+**23:12:15** = **1364 s = 22m44s**. Measured by a read-only watcher (`pgrep -x client.exe` every 5 s) that never
+signalled the game; nothing in the prefix was touched during the session.
+
+Config, read off the live process rather than from the scripts:
+
+- `readlink /proc/<client>/exe` → `runners/wine-12.0rc1-h1/files/lib/wine/x86_64-unix/wine-preloader`
+- `WINEDLLOVERRIDES=winemenubuilder.exe=d;d3d9,d3d11,d3d10core,dxgi,d3d8,d3dx9_43=n`, `DXVK_FILTER_DEVICE_NAME=NVIDIA`
+- `mabi.env`: `dxvk.hud = fps,frametimes; dxgi.maxFrameLatency = 2; dxvk.maxFrameRate = 48`
+- no `MABI_NO_IDENTITY` in the environment, so the generated identity (see §15) was active; no `xalia.exe` (h1
+  carries no Proton extensions)
+
+Kick signature, same as §13/§14 — client-only exit, no dump, and the three anti-cheat logs written inside the
+last five seconds:
+
+| file | size | mtime |
+|---|---|---|
+| `appdata/BlackCipher/BlackXchg.log` | 54 076 | 22:48:57 (the entry handshake) |
+| `appdata/BlackCipher/BlackCall64.log` | 532 576 | 23:12:10 |
+| `appdata/BlackCipher/NGClient64.log` | 141 996 | 23:12:10 |
+| `appdata/BlackCipher/BlackCipher64.log` | 563 712 | 23:12:12 |
+
+The launcher process tree (bootstrap, main, gpu-process, network service, renderer) was still up in the next
+sample after the client vanished, and no `.dmp` appeared under `appdata/`. Also note for future forensics: this
+prefix keeps the anti-cheat logs at `pfx/drive_c/Nexon/Library/mabinogi/appdata/BlackCipher/` — the
+`client/patch/NGS.log` path used in the earlier sections belongs to the old `mabi-t5` / lutris layout and does
+not exist here.
+
+All h1 sessions, so far: **22m44s (kicked, verdict burst)**, ~30m (ended at character select), 1h55m, 2h36m,
+4h49m28s (no verdict burst). Against wine 10 (27m58s, 43m21s, 95m30s) and wine 11 (5m56s, 10m41s, 12m29s,
+24m58s), h1's shortest now sits in the middle of the wine 11 cluster. The build separation recorded in §14 is
+gone: five h1 samples on one account with macros on span 22 minutes to 4h49m, and the account and the behaviour
+inside the session have still never been varied. The honest claim is "session length varies enormously on this
+account", not "h1 avoids the verdict".
+
+## 17. 2026-12-07 23:1x — auditing the runner we are about to publish
+
+The question was whether the installed runner is the one the repository now defines. It is not, and the reason
+is provenance, not correctness:
+
+- **It is a patched build.** The UTF-16 `Identity` marker that `core/install_mabi_debian.sh` and
+  `build/runner-tarball.sh` test for is present in `iphlpapi.dll` in **both** arch trees
+  (`strings -el` count 1 in `x86_64-windows` and in `i386-windows`). A wrong grep (`MABI` instead of the
+  UTF-16 key) reported zero first, which is the trap this test exists to avoid.
+- **The identity hunks are compiled in.** `strings -a ntdll.so` of the installed tree reports `smbios` x4,
+  `VolumeInformation` x8, `machine-id` x1 — consistent with the `dlls/ntdll/unix/system.c` and
+  `dlls/mountmgr.sys/device.c` hunks.
+- **But the record file is missing**: `~/Games/runners/wine-12.0rc1-h1/.mabi-build` does not exist, so the
+  tarball sha512 / patch md5 / flags / toolchain that identify *which* patched build this are unrecorded.
+- **And it predates the current patch.** `files/bin/wine` is dated **2026-12-06 10:11**, while
+  `build/wine-12.0rc1-identity.patch` was last committed **2026-12-07 07:42** in `39791c7`, with a clean working
+  tree. So the installed binaries are one patch revision behind what a fresh `build/wine12-h1.sh` run would
+  produce. The patch currently spans: `appwiz.cpl/addons.c`, `dbghelp/minidump.c`, `iphlpapi/iphlpapi_main.c`,
+  `mountmgr.sys/device.c`, `ntdll/ntdll.spec`, `ntdll/unix/system.c`, `ntdll/version.c`, `shell32/recyclebin.c`,
+  `shell32/shell32_main.c`, `user32/nonclient.c`, `wined3d/adapter_vk.c`, `loader/wine.inf.in`,
+  `programs/wineboot/wineboot.c`, `winecfg/about.c`, `winedbg/info.c`, `winetest/main.c`, `winver/winver.c`,
+  `wscript/main.c`.
+- **No game material in the runner.** `find` for `*nexon*`, `*mabinogi*`, `*blackcipher*`, `*NGS*`, `*.aes` under
+  the runner returns only substring false positives (`webdings.ttf`, `specstrings.h`, `bcp47langs.dll`). The
+  prefix, the launcher and the client all live outside the runner tree, where they belong.
+- **WMI claim, unresolved:** the prefix holds `wbemprox.dll`, `wbemdisp.dll`, `wmiutils.dll`, `wmic.exe`,
+  `mofcomp.exe` but **no repository** (no `wbem/FR/*.mdb`). Whatever "WMI repository + winmgmts bridge" was
+  recorded earlier is not present as files here; treat it as unverified until `wmic` is exercised in a session.
+
+Action taken: rebuilt from the committed recipe as a **new** runner so the playable h1 stays available as a
+fallback — `MABI_BUILDDIR=/var/tmp/mabi-build MABI_BUILD_PREFIX=/opt/mabinogi-runner build/wine12-h1.sh --name
+wine-12.0rc1-h2`. Both choices are for publishing, not for running: the build root and the baked `--prefix` must
+not carry this machine's home folder or username into the shipped bytes (measured in the recipe's notes:
+the build root survives into `.rdata` of `imm32.dll` and `ntoskrnl.exe` even with `-ffile-prefix-map`).
+
+Result, 2026-12-07 23:52: the build finished in 2239 s — `identity patch applied (18 files)`, configured,
+compiled `-j12 nice -n5`, staged under the build folder and moved into place because the baked prefix is not
+the install folder. `~/Games/runners/wine-12.0rc1-h2/.mabi-build` now reads:
+
+```
+built 2026-12-07T23:52:17-05:00 from wine-12.0-rc1.tar.xz sha512 11b39276…1fde8
+patch wine-12.0rc1-identity.patch md5 f36f6323ee045a7779f3677c91027c76
+flags CC=gcc CFLAGS=-O2 -g0 -fno-ident -ffile-prefix-map=.=. … LDFLAGS=-Wl,--build-id=none --enable-archs=i386,x86_64
+baked_prefix /opt/mabinogi-runner/files (a fallback only: wine loads from its own location, verified by strace)
+toolchain 13 Linux 7.2.6-76070206-generic x86_64
+```
+
+Marker check on the new tree: `strings -el …/iphlpapi.dll` reports `Software\Wine\Identity\Adapter\` in
+`x86_64-windows` **and** `i386-windows`, same as h1. (Second instance of the same trap as above: a hand-rolled
+grep for the UTF-16 key silently returns 0 because of backslash escaping. The scripts' own
+`grep -qaP 'W\0i\0n\0e\0\\\0I…'` is the version to trust, and `build/runner-tarball.sh` refuses to publish
+without it.)
+
+`wine-12.0rc1-h1` is left installed and saved as the pairing, so h2 can be tried against the existing prefix
+and rolled back without rebuilding anything.

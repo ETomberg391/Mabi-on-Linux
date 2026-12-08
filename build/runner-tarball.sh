@@ -46,7 +46,7 @@ ROOT=$(cd "$HERE/.." && pwd)
 HOME_DIR=${HOME:-/home/$(id -un)}
 
 RUNNERS=${MABI_RUNNERS:-$HOME_DIR/Games/runners}
-RUNNER=wine-12.0rc1-h1
+RUNNER=wine-12.0rc1-h2
 GPU=GE-Proton11-16-x86_64
 OUT=$ROOT/dist
 STRIP=1 KEEP_DEV=0 KEEP_GECKO=0 KEEP_STAGE=0
