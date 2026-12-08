@@ -230,10 +230,11 @@ and packs it with `appimagetool` under `APPIMAGE_EXTRACT_AND_RUN=1` (no FUSE or 
 
 The AppImage deliberately carries no wine build: the wine build is a download, not a payload. The first install
 fetches `wine-12.0rc1-h1.tar.xz` (105 MB, checked against the published `sha512sum`) from this repository's
-releases into `~/Games/runners`. If that asset is unreachable the installer offers to run `build/wine12-h1.sh`
-itself (30-60 minutes, ~12 GB of scratch, 1.7 GB installed) instead of doing it silently, and
-`--runner dwproton-10.0-26-x86_64` / `GE-Proton11-16-x86_64` download a vendor Proton build instead — which
-works, but carries no identity patch. `--check` only reports which is present; it downloads and builds nothing.
+releases into `~/Games/runners` — the newest release carries it alongside the AppImage, and `v1.0.3` is the one
+that does today. If that asset is unreachable the installer offers to run `build/wine12-h1.sh` itself (30-60
+minutes, ~12 GB of scratch, 1.7 GB installed) instead of doing it silently, and `--runner dwproton-10.0-26-x86_64`
+/ `GE-Proton11-16-x86_64` download a vendor Proton build instead — which works, but carries no identity patch.
+`--check` only reports which is present; it downloads and builds nothing.
 
 ## Status
 

@@ -217,11 +217,12 @@ RUNNER=${MABI_RUNNER:-}
 # --runner and the web picker both speak in bare names, and a bare name here used to turn $WINE into a
 # relative path that died deep inside step 4 with "No such file or directory".
 [[ $RUNNER == /* ]] || RUNNER="$RUNNERS/$RUNNER"
-# A recorded or saved build that is not on this box any more (uninstalled, or named by a run against another
-# runners folder) must not decide what this install does: say so and take the release default, instead of
-# dying deep inside step 4 over a path nothing downloaded.
-if [ ! -x "$RUNNER/files/bin/wine" ]; then
-  note "recorded build $RUNNER is not installed here -- using $RUNNERS/$RUNNER_NAME for this prefix"
+# A build named by the prefix's record or the saved setting that is not on this box any more (uninstalled, or
+# named by a run against a different runners folder) must not decide what this install does: say so and take
+# the release default, instead of dying deep inside step 4 over a path nothing downloaded. When the default
+# itself is missing that is not a mismatch - step 3 is about to download it - so stay quiet about it.
+if [ ! -x "$RUNNER/files/bin/wine" ] && [ "$RUNNER" != "$RUNNERS/$RUNNER_NAME" ]; then
+  note "recorded build $RUNNER is not installed here -- this prefix gets $RUNNERS/$RUNNER_NAME"
   RUNNER=$RUNNERS/$RUNNER_NAME
 fi
 # The GPU side resolves the same way, with --gpu-build none meaning "put the wine build's own DXVK copies
@@ -493,17 +494,27 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
       # The project's own build. build/runner-tarball.sh publishes it as a release asset: the same recipe
       # build/wine12-h1.sh runs, debug sections stripped (they are 1.3 GB of the 1.7 GB install), and
       # GE-Proton11-16's dxvk / vkd3d-proton / libvkd3d / nvapi / icu copies folded in, so this single
-      # download covers wine and graphics. If the asset is not published, fall back to compiling here:
-      # build/wine12-h1.sh fetches upstream wine-12.0-rc1, checks the sha512 it pins and applies
-      # build/wine-12.0rc1-identity.patch. That is 30-60 minutes and ~12 GB of scratch, so it is offered
-      # rather than run silently inside an install.
-      url=${MABI_RUNNER_URL:-https://github.com/ETomberg391/Mabi-on-Linux/releases/download/runner-$name/$name.tar.xz}
+      # download covers wine and graphics. Where that asset lives has more than one honest answer, so probe
+      # the candidates in order and report which one answered: MABI_RUNNER_URL if it is set, a dedicated
+      # runner-<name> tag (a pin that never moves), then this project's newest release - which is how the
+      # AppImage and the runner are actually shipped, v1.0.3 carries both. Only when nothing answers is the
+      # build compiled here: build/wine12-h1.sh fetches upstream wine-12.0-rc1, checks the sha512 it pins and
+      # applies build/wine-12.0rc1-identity.patch, which is 30-60 minutes and ~12 GB of scratch - offered,
+      # never run silently inside an install.
       target=$RUNNERS/$name.tar.xz
       size_hint='105 MB'
-      if curl -fsIL -m 30 -o /dev/null "$url"; then
+      base=https://github.com/ETomberg391/Mabi-on-Linux/releases
+      if [ -n "${MABI_RUNNER_URL:-}" ]; then urls=("$MABI_RUNNER_URL"); else
+        urls=("$base/download/runner-$name/$name.tar.xz" "$base/latest/download/$name.tar.xz")
+      fi
+      url=''
+      for probe in "${urls[@]}"; do
+        curl -fsIL -m 30 -o /dev/null "$probe" && { url=$probe; break; }
+      done
+      if [ -n "$url" ]; then
         ok "published asset: $url"
       else
-        note "no published $name asset at $url -- it has to be compiled instead"
+        note "no published $name asset at: ${urls[*]} -- it has to be compiled instead"
         [ -f "$REPO/build/wine12-h1.sh" ] ||
           die "$name is not on disk and $REPO/build/wine12-h1.sh is not in this checkout either -- pass --runner dwproton-10.0-26-x86_64 for a downloadable build"
         if ask_yn "build $name from source now (30-60 min, ~12 GB free, 1.7 GB installed)?" y; then

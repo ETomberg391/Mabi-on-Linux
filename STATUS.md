@@ -1,4 +1,4 @@
-# Status — 2026-12-06
+# Status — 2026-12-06 → 12-07
 
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
@@ -1403,3 +1403,17 @@ session length in play like every other build did.
 **Fetch test, valid run** (private `XDG_CONFIG_HOME`, scratch `MABI_RUNNERS`, `--skip-launcher --no-run`): 40 s total - `published asset` → `sha512 verified against the release asset` → extract → `the wine build ships its own DXVK (v3.2-11-ga541938e3): no second download` → `identity: … patched build` → `prefix up: #arch=win64, wine-12.0-rc1` → d3d set pinned into both trees → `VC++ runtime dlls already this build's copies`. The scratch prefix's records name the scratch tree and `syswow64\kernelbase.dll` symlinks into it; the live config came out untouched.
 
 **Still open before this is a release:** publish the two files (`gh release create runner-wine-12.0rc1-h1 … dist/wine-12.0rc1-h1.tar.xz{,.sha512sum}` - never commit the archive, `dist/` is gitignored), then run one from-nothing install against the real GitHub URL in a clean folder. The caveat from the last section stands: stripping `.debug_*` from the modules is unmeasured against BlackCipher's view of module bytes, so this runner has to earn its session length in play like every other build.
+
+## 21:0x - published, and a from-nothing install over the network works
+
+**What went live.** The push landed (`origin/main` = `2e57089`, 32 commits, 17 text files, 650 KB). Two releases now carry the runner: `v1.0.3` (AppImage + runner together, which is how they ship) and a dedicated tag **`runner-wine-12.0rc1-h1`** with the same two files. The published sidecar is byte-identical to the local one (`549866269fd2…d4e4af1`), and the archive answers `content-length: 109518572` ✓ our build exactly.
+
+**`VS Code Sync` nearly cost an afternoon.** Sync ran `pull --rebase`, which drops merge commits; our history contains `73b0d5e Merge remote-tracking branch 'origin/main'`, so replaying the 31 non-merge commits onto `ba6edee` re-created the old pre-merge line on top of the merged result and conflicted in 7 files on its very first pick. `git rebase --abort` restored `2e57089`; `origin/main` was already an ancestor, so a plain Push was a fast-forward with nothing to pull. `git config pull.rebase false` is set in this repo so a future pull merges instead of linearizing. Rule for this repository: **Push, never Sync**, while the history carries that merge.
+
+**Two installer bugs, found by running it.** (1) `[ -n "$MABI_RUNNER_URL" ]` under `set -u` killed the install with `MABI_RUNNER_URL: unbound variable` at the probe - the variable is optional, so it needs `${MABI_RUNNER_URL:-}`. (2) The new "recorded build is not installed here" note fired when the *default* was simply missing, printing the same path on both sides of the arrow; it now fires only when a recorded or saved build differs from the default, because a missing default is what step 3 is about to download.
+
+**Where the asset is looked for.** The `wine-12.0rc1-h*` branch probes in order and reports which answered: `$MABI_RUNNER_URL` → `releases/download/runner-<name>/<name>.tar.xz` → `releases/latest/download/<name>.tar.xz`. Measured after the tag was created: `ok published asset: https://github.com/ETomberg391/Mabi-on-Linux/releases/download/runner-wine-12.0rc1-h1/wine-12.0rc1-h1.tar.xz`, then `sha512 verified against the release asset`.
+
+**From-nothing install over the real network** (`--dir ~/Games/mabi-e2e`, private `XDG_CONFIG_HOME`, scratch `MABI_RUNNERS`, launcher bootstrap included): **53 s**. 105 MB download → `sha512sum -c` **OK** → `prefix up: #arch=win64, wine-12.0-rc1` → 6 fonts linked → d3d/vkd3d/nvapi/ICU pinned into `system32` **and** `syswow64` from the build's bundled DXVK (`syswow64\d3d9.dll` a regular 7,483,392-byte file) → `VC++ runtime dlls already this build's copies` → `NexonLauncherSetup.exe` 7,880,968 bytes from `download.nxfs.nexon.com` → bootstrap 4 files → `relinked 666 + 684 builtin dlls … to <the downloaded tree>` (`syswow64\kernelbase.dll` → `…/ftest/runners/wine-12.0rc1-h1/files/lib/wine/i386-windows/kernelbase.dll`) → `2071 registry values moved onto C:`, `0 host-path values left`. `.mabi-runner` and `.mabi-gpu` both name the downloaded tree. A second run over the same folder (repair path) exits 0 without re-downloading and without changing the outcome.
+
+**Not measured yet:** the launcher's first run out of that new prefix - `bin/` (~250 MB) download and the login window - so the published *stripped* build has still never shown a login page, only a working prefix, a 32-bit process and the identity marker. That is the next thing to test, and the `.debug_*` strip stays unmeasured against BlackCipher either way.
