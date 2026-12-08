@@ -961,3 +961,27 @@ timing spread needs re-running unless a decision rests on it.
 Breaks NGS: unknown for the capability measurements (they are observations, no change was made to the game or
 the runner). The h3 switch is the change that could matter, and it has no session behind it yet.
 
+
+## 22. 2026-12-08 16:34→ — the first in-game session on h3
+
+`mabi-shipped` was moved onto `wine-12.0rc1-h3` before the session (`runner wine-12.0rc1-h3`: marker written, 651 +
+667 builtin dll links relinked onto the h3 tree). Client started 16:35:06, pid 4023389, with `BlackCipher64.aes`
+(pid 4023553) running next to it. Duration is being stamped by a read-only watcher
+(`/var/tmp/mabi-winebuild/h3-watch.log`).
+
+**What the change actually is, measured rather than assumed.** Of 2370 runtime files the two builds share, exactly
+one differs in behaviour: `wine/x86_64-unix/ntdll.so`, 669 592 → 669 696 bytes — the SMBIOS override. The rest of
+the 340 size deltas are ±4096 page-alignment noise from the build directory name changing length, and the 1068
+header diffs are the widl banner line. Same source tarball sha512, same flags, same identity patch.
+
+**What the game now sees** (`smbscan32` and `smbscan64`, identical output in both bitnesses, against the live
+prefix): four RSMB tables, BIOS `GIGABYTE / FB11C / 07/15/2019`, system `AERO 15 X9` with UUID
+`74:bb:e7:b5:…:cf:2f`, board serial `74BBE7B55FF52645AFE7C2F35654CF2F` — every field equal to the drawn
+`identity.env`. Section 20's mismatch between the firmware table and the registry is gone.
+
+**What this session decides.** If h3 sessions land inside the h2 spread (22 m 44 s … 4 h 49 m 28 s) the firmware
+mask is neutral and the remaining hunt stays outside the runner. If they clear the top of that spread, or the kick
+changes shape, the firmware table was worth masking and the other firmware-shaped gaps (WMI, storage descriptors)
+move up the list.
+
+Breaks NGS: unknown until the duration lands; the run is being timed rather than guessed.
