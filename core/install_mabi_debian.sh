@@ -3,7 +3,7 @@
 #
 #   ./install_mabi_debian.sh                 ask where to put it (default ~/Games/mabinogi), install, launch
 #   ./install_mabi_debian.sh --dir DIR       the folder, without asking
-#   ./install_mabi_debian.sh --runner NAME   wine build to use (default wine-12.0rc1-h2, the build this
+#   ./install_mabi_debian.sh --runner NAME   wine build to use (default wine-12.0rc1-h3, the build this
 #                                            project is verified on: downloaded as a release asset when the
 #                                            project has published one, otherwise compiled from upstream by
 #                                            build/wine12-h1.sh. dwproton-10.0-26-x86_64 and
@@ -250,6 +250,13 @@ if [ ! -x "$RUNNER/files/bin/wine" ] && [ "$RUNNER" != "$RUNNERS/$RUNNER_NAME" ]
   note "recorded build $RUNNER is not installed here -- this prefix gets $RUNNERS/$RUNNER_NAME"
   RUNNER=$RUNNERS/$RUNNER_NAME
 fi
+# Every step-3 message names $RUNNER_NAME, so it has to be the build that was actually resolved. --check on an
+# existing prefix probes the build that prefix recorded in .mabi-runner, and printing the default's name next
+# to a verdict about a different build turns an accurate measurement into a false one: measured 2026-12-08,
+# --check printed "identity/smbios: wine-12.0rc1-h3 ..." while $RUNNER was h2 (the smbios verdict is true of h2
+# and false of h3). --runner still wins above, and an uninstalled recorded build is redirected above too, so
+# what lands here is what the install will use.
+RUNNER_NAME=${RUNNER##*/}
 # The GPU side resolves the same way, with --gpu-build none meaning "put the wine build's own DXVK copies
 # in" (what installs before the split did). start_mabi.sh reads the same GPUBUILD setting step 4 records.
 GPU=${MABI_GPU:-}
@@ -642,7 +649,16 @@ if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x8
   ok "identity: $RUNNER_NAME reads the HKLM\\Software\\Wine\\Identity keys (patched build)"
 else
   note "identity: $RUNNER_NAME has no identity patch, so the client sees this box's real hostname, MACs, disks and SMBIOS"
-  fix "build/wine12-h1.sh builds the patched wine-12.0rc1-h2; see STATUS.md for why it matters"
+  fix "build/wine12-h1.sh builds the patched wine-12.0rc1-h3; see STATUS.md for why it matters"
+fi
+# The firmware-table override is a second patch, in a different component: a build can carry one and not the
+# other, and from outside the only difference is what a probe answers, so check both markers. Measured: h2 has
+# the iphlpapi marker and not the ntdll one, and a client parsing GetSystemFirmwareTable('RSMD') read this
+# box's BIOS/board/UUID while the registry said GIGABYTE / AERO 15 X9.
+if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x86_64-unix/ntdll.so" 2>/dev/null; then
+  ok "smbios: $RUNNER_NAME answers GetSystemFirmwareTable from the prefix as well (h3 or newer)"
+else
+  note "smbios: $RUNNER_NAME builds the firmware table from /sys/class/dmi, so a client that parses the table itself still sees this machine's BIOS, board and type-1 UUID"
 fi
 ok "gpu dlls from ${GPU##*/} ($(cat "$GPU/files/lib/wine/dxvk/version" 2>/dev/null))"
 if [ -x "$WINETRICKS" ]; then

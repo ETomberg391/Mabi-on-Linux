@@ -1,4 +1,4 @@
-# Status — 2026-12-06 → 12-07
+# Status — 2026-12-06 → 12-08
 
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
@@ -1722,3 +1722,74 @@ h2 and h1 stay installed as fallbacks. Still open before this is shippable again
 publish it as `runner-wine-12.0rc1-h3`, run a fresh-prefix install against it, and get h3's first long in-game
 session next to the h1/h2 timing table — nothing here claims the SMBIOS half changes kick behaviour.
 
+
+## 16:00-17:15 (12-08) - h3 packaged, and a runner-selection bug that was moving prefixes under test
+
+**h3 is built and packaged.** `~/Games/runners/wine-12.0rc1-h3` (1.7 G), asset `dist/wine-12.0rc1-h3.tar.xz`
+105 M, sha512 `c5a6f7de1883…78fbab85`, sidecar written by the same run. The path-hygiene check that refused
+the earlier build now passes ("no machine paths, no game material in the tree"), which is the proof that
+`-ffile-prefix-map=$OBJ` was the missing half. Smoke test on the extracted asset: wineboot ok,
+`Microsoft Windows 10.0.19045`, wow64 AMD64, identity marker intact, 0 opens under the baked
+`/opt/mabinogi-runner` path.
+
+**Masking measured on the installed runner** with `build/probe/smbscan{32,64}.exe` against `mabi-shipped`:
+both bitnesses answer the same 497-byte table — BIOS `GIGABYTE / FB11C / 07/15/2019`, system
+`GIGABYTE / AERO 15 X9`, UUID `74:bb:e7:b5:5f:f5:26:45:af:e7:c2:f3:56:54:cf:2f` (the drawn identity's, printed
+form). Type 4 (CPU) is left real on purpose: it agrees with the `CentralProcessor\0` the prefix already
+publishes.
+
+**A bug the fresh install caught, and it invalidates some past A/Bs.** `start_mabi.sh` resolved wine as
+`$MABI_RUNNER` → the box-wide `RUNNER=` line in `~/.config/mabinogi-launcher/config` → `$pfx/.mabi-runner`. A
+prefix the installer had *just* built with h3 was launched with h2 because of an old
+`runner wine-12.0rc1-h2` line, and `play` then relinked that prefix's 658+675 builtin dll links onto h2 — the
+install under test stopped being the install the installer made, and a wine A/B stopped being one variable.
+Order is now `$MABI_RUNNER` → `$pfx/.mabi-runner` → saved setting → default, and the disagreement prints a note
+telling you how to switch on purpose. `ui/cgi-bin/mabi-api.sh` already resolved it in the fixed order (its
+comment gives the same reason); this file was the outlier. `runner NAME` writes marker and setting, so
+deliberate switches still land. Verified: `bash -n` clean, and the relaunch prints the note, links back to h3
+(658+675) and runs h3's wine.
+
+**Two report fixes in the installer.** Step 3's verdict lines named `$RUNNER_NAME` (the default) while probing
+`$RUNNER` (what the prefix recorded), so `--check` printed an h3 label over an h2 measurement; `RUNNER_NAME` is
+now taken from the resolved path. Step 3 also checks the *second* patch marker in `x86_64-unix/ntdll.so` —
+absent on h2, present on h3 — so `--check` now states whether a build masks the firmware table at all. Both
+verified across three prefixes.
+
+**New capability probe** (`build/probe/tlsprobe.c`, built 32- and 64-bit) for the surfaces Wine is weakest on:
+- SSP packages: h3 lists 4 (Schannel + Unified Security Protocol Provider, Negotiate, NTLM), GE-Proton11-16
+  lists 5 (adds Kerberos). A Windows client lists more again (Kerberos, WDigest, CredSSP, NEGOEX, .NET Digest),
+  so this is partial on every Wine build; both binaries carry the Kerberos strings, so it looks runtime-gated
+  rather than compile-gated. Left open, low priority.
+- winhttp HTTPS end to end: **HTTP 200** on h3 and on GE, with default proxy and with no proxy. The
+  "optional module absent: openssl" note from the configure log is not costing TLS in practice.
+- WMI: `CoCreateInstance(WbemLocator)` → `0x80040154` on both builds. Wine has no WMI at all, so this surface
+  answers "no such component" where Windows answers with data. The largest remaining "this is not Windows"
+  surface, and far bigger than the registry work.
+- PE-side name resolution is fine. An earlier `getaddrinfo` → 11001 / winhttp → 12007 pair was an honest
+  answer: the host I probed, `launcherauth.nexon.com`, does not exist. The launcher's real hosts
+  (`www.nexon.com`, `www.nexon.net`, `support.nexon.net`, `download2.nexon.net`) all resolve and answer.
+  Recorded so nobody chases a phantom.
+
+**The blank-login arms, closed one at a time on a from-nothing prefix** (`~/Games/mabi-e2a`, built by
+`install_mabi_debian.sh --no-skeleton` with the h3 asset pulled from a local HTTP mirror and sha512-verified):
+- launcher download — `bin/` 247 M, identical to the working prefix. Not it.
+- launch args — identical (`ARGS` default, same script, both routes). Not it.
+- Electron profile — fresh 6.4 M vs working 9.7 M; the working one's extras (`WebStorage`, `databases`,
+  `window-state.json`, `DevToolsActivePort`) are the results of use, not prerequisites. Not it.
+- `ProgramData/Nexon` and `ProgramData/mntemp` — present in the working prefix, absent in the fresh one, and
+  they hold **no files**: empty directories the launcher creates itself. This closes the "copy
+  ProgramData/Nexon plus AppData/Local/{Temp,dxvk}" arm the handoff list still carried.
+- registry hives — the variable left; swap test running now.
+
+`--vc-verbs` cannot be exercised on our runner at all: a vanilla build ships no `protonfixes/winetricks`. The
+installer already fails that combination loudly instead of half-applying it (measured on `mabi-e2b`).
+
+**Which prefixes are actually on h3:** only the two fresh ones (e2a, e2b). `mabinogi` and `mabi-shipped` —
+the ones with every long session and every timing sample — record **h2** in `pfx/.mabi-runner`, so all of that
+evidence was gathered with the firmware table unmasked. `core/start_mabi.sh runner wine-12.0rc1-h3` moves a
+prefix over and re-pins in the same step; deliberately not run mid-test.
+
+Still open: publish `runner-wine-12.0rc1-h3` (this box has no credential helper, token or ssh key, so the push
+and the release upload have to be the user's); the skeleton question — `dist/pfx-skeleton.tar.zst` is 627 M and
+carries Nexon's downloaded 247 M launcher runtime, so it is not a public release asset; the from-nothing blank
+login; and h3's first long in-game session.

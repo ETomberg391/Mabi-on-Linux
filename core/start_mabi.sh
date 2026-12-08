@@ -72,11 +72,18 @@ INSTALL="$PREFIX/drive_c/Nexon/Library/mabinogi"
 # ("kicked by Nexon Game Security for suspicious game or client behavior"), game and chat sockets cut within
 # ~3 s of each other, BlackCipher's helper and both in-process module mods intact before and after, no dump.
 # `runner NAME` moves wine, `gpupin NAME` holds the GPU side still so an A/B is one variable.
-# Precedence matches ui/cgi-bin/mabi-api.sh, mabi-launcher.sh and install_mabi_debian.sh: explicit
-# $MABI_RUNNER (a one-off A/B), then the saved choice (`runner NAME`, the web picker), then the build the
-# installer recorded for this prefix ($PREFIX/.mabi-runner), then the default. Driving a prefix with another
-# build re-pins its d3d and VC++ dlls to that build's copies -- `runner NAME` does it on the spot and `play`
-# re-checks every launch (dxvk_stale / runtime_stale) -- so the switch is complete rather than half-applied.
+# Precedence: explicit $MABI_RUNNER (a one-off A/B), then the build this prefix records as its own
+# ($PREFIX/.mabi-runner, written by the installer and by `runner NAME`), then the box-wide saved choice, then
+# the default. The prefix record has to outrank the saved line: the pairing belongs to one prefix, while that
+# line is one value for the whole box and $MABI_GAMEDIR (the web picker, the AppImage) points at a different
+# folder than the one that wrote it. Measured 2026-12-08: a prefix the installer had just built with
+# wine-12.0rc1-h3 was launched with wine-12.0rc1-h2 because an older `runner wine-12.0rc1-h2` line in
+# ~/.config/mabinogi-launcher/config won, and `play` then relinked that prefix's 1333 builtin dll links onto
+# h2 -- the fresh install was no longer the one the installer built, and a wine A/B stopped being one variable.
+# `runner NAME` writes the marker and the setting, so an intentional switch still lands on this prefix.
+# ui/cgi-bin/mabi-api.sh already resolved it in this order; this file was the outlier. Driving a prefix with
+# another build re-pins its d3d and VC++ dlls to that build's copies -- `runner NAME` does it on the spot and
+# `play` re-checks every launch (dxvk_stale / runtime_stale) -- so the switch is complete, not half-applied.
 RUNNER_DEFAULT=wine-12.0rc1-h3
 # The build whose DXVK / vkd3d-proton / nvapi / ICU copies go into the prefix when the wine build's own are
 # older (dwproton-10.0-26 ships DXVK v2.7.1), and the wine build to fall back to when RUNNER_DEFAULT is not
@@ -87,9 +94,14 @@ GPU_DEFAULT=GE-Proton11-16-x86_64
 # a live session is using -- the two scripts have to agree, or a prefix created by one gets its builtin dll
 # links pointed at a build the other never downloaded (measured when MABI_RUNNERS was honoured by only one).
 RUNNERS=${MABI_RUNNERS:-$HOME/Games/runners}
-RUNNER=${MABI_RUNNER:-$(setting_get RUNNER)}
-RUNNER=${RUNNER:-$(cat "$PREFIX/.mabi-runner" 2>/dev/null)}
-RUNNER=${RUNNER:-$RUNNERS/$RUNNER_DEFAULT}
+RUNNER_MARKER=$(cat "$PREFIX/.mabi-runner" 2>/dev/null)
+RUNNER_SETTING=$(setting_get RUNNER)
+RUNNER=${MABI_RUNNER:-${RUNNER_MARKER:-${RUNNER_SETTING:-$RUNNERS/$RUNNER_DEFAULT}}}
+if [[ -z ${MABI_RUNNER:-} && -n $RUNNER_SETTING && -n $RUNNER_MARKER && $RUNNER_SETTING != "$RUNNER_MARKER" ]]; then
+    echo "note  : this prefix records $(basename "$RUNNER_MARKER"), so wine is that build -- not the box-wide" \
+         "RUNNER=$(basename "$RUNNER_SETTING"), which belongs to whichever folder last ran \`runner\`." \
+         "Switch this prefix with: ${0##*/} runner $(basename "$RUNNER_SETTING")" >&2
+fi
 if [[ ! -x $RUNNER/files/bin/wine && $RUNNER == "$RUNNERS/$RUNNER_DEFAULT" ]] &&
    [[ -x $RUNNERS/$GPU_DEFAULT/files/bin/wine ]]; then
     # Only the *default* falls back: a build someone chose and did not install must stay an error, not

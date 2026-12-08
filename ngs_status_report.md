@@ -923,3 +923,41 @@ account, and the mouse macros off); and h3's first long session.
 
 Breaks NGS: unknown — the change is measured at the probe, not at the server. The first h3 session is the test.
 
+
+## 21. 2026-12-08 16:00-17:15 - the capability surfaces measured per runner, and the sessions so far ran h2
+
+`build/probe/tlsprobe.c` (built 32- and 64-bit) measures three things a client can ask, instead of inferring
+them from a configure log:
+
+| surface | wine-12.0rc1-h3 | GE-Proton11-16 | a real Windows 10/11 client |
+|---|---|---|---|
+| SSP packages | 4: Schannel + Unified Security Protocol Provider, Negotiate, NTLM | 5, adds Kerberos | more again: Kerberos, WDigest, CredSSP, NEGOEX, .NET Digest |
+| winhttp HTTPS (`https://example.com`) | HTTP 200, default proxy and no proxy | HTTP 200 | HTTP 200 |
+| WMI repository | `CoCreateInstance(WbemLocator)` → `0x80040154` | same | answers |
+
+What that says. TLS is not a gap in practice: the build log's "optional module absent: … openssl" note does not
+stop winhttp from completing a real handshake, so there is nothing to fix there. PE-side name resolution works;
+an apparent failure was an honest NXDOMAIN for a host that does not exist (`launcherauth.nexon.com` — the
+launcher's actual hosts are `www.nexon.com`, `www.nexon.net`, `support.nexon.net`, `download2.nexon.net`). The
+one surface where Wine answers "I have no such component" is **WMI**, and unlike the registry work that is not
+a few hundred lines: it is the WBEM object model. It is recorded here because it is the largest remaining
+shape a Windows machine does not make, not because there is a fix to run.
+
+**The h3 fix was not in any session measured so far.** `mabinogi` and `mabi-shipped` both record
+`wine-12.0rc1-h2` in `pfx/.mabi-runner`, so the 4 h 49 m 28 s census session and the ones before it ran with
+`GetSystemFirmwareTable('RSMD')` answering this laptop's BIOS (`QCCFL357.0140.2021.0812.1143`), board
+(`LAPQC71B`) and type-1 UUID (this install's machine-id) while the registry claimed a GIGABYTE AERO 15 X9.
+Move a prefix onto h3 with `core/start_mabi.sh runner wine-12.0rc1-h3` — it re-pins the GPU and runtime dlls in
+the same step — before the next timed session, so the timing table gets h3 rows.
+
+**A/B caveat for the older table.** `start_mabi.sh` let the box-wide `RUNNER=` setting outrank the prefix's own
+`.mabi-runner` marker, so a prefix could be launched with a build other than the one that created it, and
+`play` would then relink its ~1300 builtin dll links onto that build. Cells started with `runner NAME` wrote
+both lines and are unaffected; a prefix launched later, after some other folder's `runner` line was written,
+could have been run on a different wine than its cell claimed. The order is fixed (marker before setting) and
+the disagreement is printed, so a future table can be trusted. Nothing in the wine-10 vs wine-11 vs wine-12
+timing spread needs re-running unless a decision rests on it.
+
+Breaks NGS: unknown for the capability measurements (they are observations, no change was made to the game or
+the runner). The h3 switch is the change that could matter, and it has no session behind it yet.
+

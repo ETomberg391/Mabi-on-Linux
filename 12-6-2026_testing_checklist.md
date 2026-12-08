@@ -315,6 +315,34 @@ Breaks NGS:
 Verdict:
 
 
+## 10. The capability surfaces: SSP package list, TLS, WMI - measured, not A/B-ed yet
+
+**What it is.** Three questions a client can ask without touching the game: which security packages the LSA
+exposes (`EnumerateSecurityPackagesW`), whether the TLS stack completes a real HTTPS request
+(`WinHttpOpen`/`SendRequest`), and whether the WMI repository answers (`CoCreateInstance(CLSID_WbemLocator)`).
+`build/probe/tlsprobe.c`, built 32- and 64-bit, prints all three. A Windows client answers: several packages,
+HTTP 200, and a populated repository.
+
+**Measured 2026-12-08.** h3: 4 packages (Schannel + Unified Security Protocol Provider, Negotiate, NTLM),
+HTTP 200 through winhttp with and without a proxy, WMI `0x80040154`. GE-Proton11-16: 5 packages (adds
+Kerberos), HTTP 200, same WMI answer. So TLS and DNS are **not** gaps — an apparent `getaddrinfo` failure was
+an honest NXDOMAIN for a host that does not exist (`launcherauth.nexon.com`; the launcher's real hosts are
+`www.nexon.com`, `www.nexon.net`, `support.nexon.net`, `download2.nexon.net`, all answering 30x). WMI is the
+one surface where Wine reports "no such component" rather than wrong data, and closing it means the WBEM object
+model, not a registry key: not scheduled.
+
+**The one axis here worth a session** is the package list, if a client reads it: h3 has no `Kerberos`,
+GE-Proton's wine does, and both binaries carry the Kerberos strings - so it looks gated at run time, not at
+compile time. Flip: run the probe under each runner in a scratch prefix and diff; a fix would be the provider
+list under `HKLM\System\CurrentControlSet\Control\Lsa`, which `identity` could own like the other values.
+
+Breaks NGS:
+-
+-
+
+Verdict:
+
+
 ## Run log
 
 | run | date | start | variable flipped (command) | uptime | cut / exit | endpoints gone | census csv | dump folder | notes |
@@ -326,6 +354,7 @@ Verdict:
 | R04-identity | | | | | | | | | |
 | R05-control-d3dx9 | | | | | | | | | |
 | R06-h2 | | | | | | | | | |
+| R07-h3 | | | `start_mabi.sh runner wine-12.0rc1-h3` (SMBIOS table masked for both bitnesses) | | | | | | first h3 session; the h1/h2 rows above all ran with the firmware table unmasked |
 
 ## Suggested order and the build work that runs alongside it
 
