@@ -232,17 +232,24 @@ Breaks NGS:
 
 Verdict:
 
-## 8. The SMBIOS firmware table — `h1` → `h2` (runner built and measured 2026-12-07 00:05)
+## 8. The SMBIOS firmware table — the gap `h2` still has, closed in `h3` (measured 2026-12-08 15:2x)
 
 **What it is.** Wine does not read a firmware blob: `create_smbios_data()` in `dlls/ntdll/unix/system.c` builds
-the `GetSystemFirmwareTable("RSMB")` table out of `/sys/class/dmi/id/*`, and derives the type-1 UUID and the
-board serial from `/var/lib/dbus/machine-id`. `wine-12.0rc1-h2` is a `cp -al` copy of `h1` with **only**
-`files/lib/wine/x86_64-unix/ntdll.so` replaced (`6acbfd02…` → `b7a8e6ba…`); the shipped
-`x86_64-windows/ntdll.dll` stays byte-identical at 4 755 096 B. One variable.
+the `GetSystemFirmwareTable("RSMD")` table out of `/sys/class/dmi/id/*`, and derives the type-1 UUID and the
+board serial from `/var/lib/dbus/machine-id` — so the table is a property of the install, not of the machine.
 
-**Measured** with `build/probe/smbscan64.exe` against `~/Games/scratch/smbpfx`:
+**What closes it.**
+`wine-12.0rc1-h3` is h2's recipe plus `build/wine-12.0rc1-smbios.patch`, built by `build/wine12-h1.sh` (which
+applies identity.patch then smbios.patch, each proof-or-refuse). Its `x86_64-unix/ntdll.so` is the only
+difference that matters here (`8d34eed8…` patched, vs h2's `fd45a6e8…` unpatched). Do not compare md5s between a
+published tarball and an installed runner: `runner-tarball.sh` strips binaries, and the h2 asset's ntdll strips
+to `f0a9caab…`. Compare behaviour, with the probe below.
 
-| field | h1 (host) | h2 (drawn) |
+**Measured** (h3, `build/probe/smbscan{32,64}.exe` against `~/Games/mabi-shipped`; the 2026-12-07 00:05 table
+below was taken against a scratch-built `h2` that was never installed or published, so read it as a design
+sketch — the installed and published h2 answers the host's table, measured 2026-12-08 15:2x in both bitnesses):
+
+| field | host (what h1 and h2 answer today) | h3 (drawn) |
 |---|---|---|
 | BIOS | Intel Corp. / QCCFL357.0140.2021.0812.1143 / 08/12/2021 | GIGABYTE / FB11C / 07/15/2019 |
 | type-1 UUID | `d7:79:65:…:2e` = this install's machine-id (host part masked here) | the drawn UUID |
@@ -251,14 +258,15 @@ board serial from `/var/lib/dbus/machine-id`. `wine-12.0rc1-h2` is a `cp -al` co
 | board | Intel Corporation / LAPQC71B / K54900-303 / `<this board's real serial, masked>` | GIGABYTE / AERO 15 X9 / 1.0 / UUID-derived |
 | processor | Socket #0 / GenuineIntel / i7-9750H | unchanged, from `/proc/cpuinfo` — it agrees with `CentralProcessor\0`, leave it |
 
-**Flip on:** with no session and no census, `core/start_mabi.sh runner wine-12.0rc1-h2`, then `play`. The first
-`play` also re-imports the identity tree because `identity.env` gained 7 values (below) — those are inert on h1,
-live on h2. **Flip off:** `core/start_mabi.sh runner wine-12.0rc1-h1`.
+**Flip on:** with no session and no census, `core/start_mabi.sh runner wine-12.0rc1-h3`, then `play`. The first
+`play` also re-imports the identity tree, because the tree now has to exist in the 32-bit view as well (item 9) —
+those values are inert on h1/h2, live on h3. **Flip off:** `core/start_mabi.sh runner wine-12.0rc1-h2`.
 
-**Prove it (scratch prefix, no NGS involved):**
-`WINEPREFIX=~/Games/scratch/smbpfx ~/Games/runners/wine-12.0rc1-h2/files/bin/wine ~/Games/mabinogi/build/probe/smbscan64.exe | grep -E 'str\[|UUID'`
-→ GIGABYTE/AERO/drawn UUID; the same with `…/wine-12.0rc1-h1/…` → Intel/LAPQC71B/`d7:79:65:…`. There is no
-outside-visible read of the live prefix's answer, so the scratch check is the proof.
+**Prove it (no NGS involved):**
+`env MABI_GAMEDIR=~/Games/mabi-shipped MABI_RUNNER=wine-12.0rc1-h3 core/start_mabi.sh wine Z:\<repo>\build\probe\smbscan64.exe | grep -E 'str\[|UUID'`
+→ GIGABYTE / AERO 15 X9 / drawn UUID; the same call with `MABI_RUNNER=wine-12.0rc1-h2` → Intel / LAPQC71B /
+`d7:79:65:…`, and with `MABI_GAMEDIR=~/Games/mabi-fallback` (a prefix with no identity keys) the h3 runner also
+returns the host's table — that is the sysfs fallback, and it must stay.
 
 **Values the live prefix will answer** — hand-appended to `identity.env` at 00:09 (previous file:
 `identity.env.pre-smbios`); `identity reset` was deliberately **not** used, it would redraw the hostname, MACs,
@@ -271,6 +279,41 @@ Breaks NGS:
 -
 
 Verdict:
+
+## 9. The 32-bit (WOW6432Node) view of the Identity tree — registry level, no runner change
+
+**What it is.** A 32-bit process that opens `HKLM\Software\X` is answered from
+`HKLM\Software\WOW6432Node\X` when that key exists: wineserver decides this by the caller's bitness
+(`server/registry.c`, `is_wow6432node` / `OBJ_KEY_WOW64`), and `WINEDEBUG=+reg` prints the *unredirected* path
+in the trace, so a redirected miss looks like a successful read. The client and the launcher are 32-bit, so an
+Identity tree written only under `HKLM\Software\Wine\Identity` is invisible to the process NGS inspects.
+
+**Why it matters.** Measured on `mabi-shipped` with the h3 runner: with the tree written once, a 64-bit caller
+got the drawn machine (`GIGABYTE / AERO 15 X9`, drawn UUID) and a 32-bit caller got this host's
+(`Intel Corp. / QCCFL357…`, `d7:79:65:b9:…` = the machine-id). `core/start_mabi.sh` now writes the tree twice
+(`identity_reg_tree` for both views), deletes both on rebuild, re-runs when the second view is missing, and
+`identity show` prints `32-bit view: present|MISSING`.
+
+**Flip on:** `core/start_mabi.sh identity apply` (it re-writes when `wow64_view()` fails), then
+`core/start_mabi.sh identity show` → `32-bit view: present`. **Flip off:** there is no supported off; to test
+the off state, `wine reg delete HKLM\Software\WOW6432Node\Wine\Identity /f` in a scratch prefix and re-probe.
+
+**Prove it:** `env MABI_GAMEDIR=~/Games/mabi-shipped MABI_RUNNER=wine-12.0rc1-h3 core/start_mabi.sh wine
+Z:\<repo>\build\probe\smbscan32.exe | grep -E 'UUID|str\[1\]'` → drawn; delete the WOW6432Node tree in a scratch
+prefix and the same command returns the host's values while `smbscan64.exe` still returns drawn ones.
+
+**Also in this change, no extra axis to run:** `CX_SUPPORT_ID` is drawn per identity, because `CxSupportId` ships
+as one fixed 16-byte blob in Wine's default prefix — `mabi-shipped` and `mabinogi` answered the same
+`d1,04,cc,34,…` bytes, which no real fleet of Windows machines does. Existing prefixes keep the shipped value
+(their `identity.env` has no `CX_SUPPORT_ID`, and identity writing never re-draws a live identity); a fresh
+prefix draws its own, measured in `/tmp/idtest`: `CE7758012248469180A5FA4541754806`.
+
+Breaks NGS:
+-
+-
+
+Verdict:
+
 
 ## Run log
 

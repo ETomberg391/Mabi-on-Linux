@@ -3,11 +3,13 @@
 
 Mabinogi has no Linux build. This repository is a reproducible, script-only way to run the 32-bit Nexon
 launcher and the D3D9 client on Debian-family desktops (Debian, Ubuntu, Pop!_OS): a wine build compiled from
-upstream 12.0-rc1 with this repository's identity patch (`build/wine12-h1.sh` → `wine-12.0rc1-h1`) for the
-process tree; a separate pinned build for the GPU dlls (`GE-Proton11-16-x86_64`'s DXVK, vkd3d-proton,
+upstream 12.0-rc1 with this repository's two identity patches (`build/wine12-h1.sh` → `wine-12.0rc1-h3`) for
+the process tree; a separate pinned build for the GPU dlls (`GE-Proton11-16-x86_64`'s DXVK, vkd3d-proton,
 dxvk-nvapi and ICU), DXVK's five `d3d*` dlls `native` in the prefix and checked by md5 in both arch trees; the
 VC++ runtime taken from the wine build rather than from winetricks; a machine identity that the prefix answers
-with (hostname, MACs, disk and volume serials, SMBIOS) instead of the host's; NVIDIA PRIME pins for hybrid
+with instead of the host's — hostname, MACs and adapter names, disk and volume serials, and the SMBIOS firmware
+table (`GetSystemFirmwareTable`) down to the type-1 UUID, written into both the 64-bit and the WoW64 registry
+view so the 32-bit client reads it too; NVIDIA PRIME pins for hybrid
 laptops — and one launcher window that drives all of it: dependency check, install, wine-environment stats,
 frame cap and HUD toggles, GPU/GPU-driver reporting, and Run.
 
@@ -61,8 +63,8 @@ chmod +x Mabinogi-Launcher-x86_64.AppImage
 
 Either way the first run opens Nexon's own launcher window: log in there, and *Play* downloads the ~16 GB
 client. The AppImage contains the scripts, the page and the window host — **not** the wine build, not the
-client, and not your prefix. The wine build it wants, `wine-12.0rc1-h1` (upstream Wine 12.0-rc1 with this
-repository's identity patch, DXVK/vkd3d-proton/dxvk-nvapi folded in), is a **105 MB** download from this
+client, and not your prefix. The wine build it wants, `wine-12.0rc1-h3` (upstream Wine 12.0-rc1 with this
+repository's identity patches, DXVK/vkd3d-proton/dxvk-nvapi folded in), is a **105 MB** download from this
 repository's releases into `~/Games/runners`, verified against the published `sha512sum`; if that asset is not
 reachable it offers to compile the same recipe locally instead of doing it silently. Everything the install
 creates lives in `~/Games/mabinogi`, so replacing the AppImage never touches an installed game.
@@ -229,7 +231,7 @@ and packs it with `appimagetool` under `APPIMAGE_EXTRACT_AND_RUN=1` (no FUSE or 
 ~1 MB; attach it to a GitHub release rather than committing it.
 
 The AppImage deliberately carries no wine build: the wine build is a download, not a payload. The first install
-fetches `wine-12.0rc1-h1.tar.xz` (105 MB, checked against the published `sha512sum`) from this repository's
+fetches `wine-12.0rc1-h3.tar.xz` (105 MB, checked against the published `sha512sum`) from this repository's
 releases into `~/Games/runners` — the newest release carries it alongside the AppImage, and `v1.0.3` is the one
 that does today. If that asset is unreachable the installer offers to run `build/wine12-h1.sh` itself (30-60
 minutes, ~12 GB of scratch, 1.7 GB installed) instead of doing it silently, and `--runner dwproton-10.0-26-x86_64`
@@ -239,7 +241,7 @@ minutes, ~12 GB of scratch, 1.7 GB installed) instead of doing it silently, and 
 ## Status
 
 Working end to end on the development box (Pop!_OS 24.04, RTX 2070 Max-Q + UHD 630 hybrid, wine
-`wine-12.0rc1-h1` — upstream 12.0-rc1 plus this repository's identity patch — with `GE-Proton11-16-x86_64`'s
+`wine-12.0rc1-h3` — upstream 12.0-rc1 plus this repository's identity patches — with `GE-Proton11-16-x86_64`'s
 DXVK v3.2-11 pinned in both arch trees): dependency check, install (packages, the runner download, prefix, the
 wine build's own VC++ set, Nexon launcher bootstrap, host-path scrub), `status`/`probe` reporting the real
 prefix, login, character select, the world rendering textured with zero `wined3d` mappings, `watch` censuses,
@@ -247,15 +249,25 @@ and clean stop. `build/runner-tarball.sh` produces the archive the installer fet
 that fails its own checks: 1.7 GB installed → 542 MB staged → **105 MB** `tar.xz`, no machine paths, no game
 material, extracted and run (32-bit included) before it is published.
 
+**A from-scratch install now paints the login page (2026-12-08).** The prefix is no longer built from
+nothing: the installer unpacks a **verified prefix skeleton** (`core/golden_prefix.sh`, 599 MB, published as a
+release asset and sha256-checked against its manifest), which carries Windows state only — no game, no launcher
+payload, no login session, no `NGService.exe` — after which Nexon's own installer and the launcher's first run
+supply everything of their own. That change exists because a `wineboot`-built prefix starts the launcher and
+never finishes the login page, and seven transplant arms could not reproduce the difference; see
+`core/README.md`, "The verified prefix skeleton". `--no-skeleton` keeps the old path for A/B and the installer
+says out loud when it falls back to it.
+
 What the anti-cheat does is an open question. `NGS` cuts sessions on every build tried here — client uptime at
 the cut, one account, the same GPU pin throughout: wine 11 (GE-Proton11-16) at **5m56s, 10m41s, 12m29s,
 24m58s**; wine 10 (dwproton-10.0-26) at **27m58s, 43m21s, 95m30s**; unpatched wine-12.0-rc1 at **21m16s**;
-`wine-12.0rc1-h1` at **4h49m28s with no cut at all** (the census shows the client leaving the world on its own:
-character-select portrait written, sockets closing progressively over 8 s while it made new connections) and a
-30-minute session that also ended at character select. h1 is the default because it is the only build here that
-has run past an hour — two sessions is a correlation, not a cause, and nothing in this repository claims the
-kick is solved. Measurements, the fingerprint inventory and the failed hypotheses are in `STATUS.md` and
-`ngs_status_report.md`.
+`wine-12.0rc1-h1` / `-h2` at **22m44s, ~30m, 1h55m, 2h36m, 4h49m28s with no cut at all** (the census shows the
+client leaving the world on its own: character-select portrait written, sockets closing progressively over 8 s
+while it made new connections). Those long sessions are why h1/h2 are the only builds here with a measured
+record past an hour; **h3 is the default because it closes the firmware-table gap** (h1/h2 answered this box's
+real BIOS, board and machine-id UUID to a 32-bit caller), not because it has a longer session behind it. Two
+sessions is a correlation, not a cause, and nothing in this repository claims the kick is solved. Measurements,
+the fingerprint inventory and the failed hypotheses are in `STATUS.md` and `ngs_status_report.md`.
 
 Frame rate is a separate, understood problem: the engine's simulation is one thread, and in a crowded area that
 thread saturates a core while the GPU sits near idle. `core/start_mabi.sh load [SECONDS] [HUDFPS]` samples that
@@ -270,8 +282,9 @@ design and the failure table.
 
 ## Roadmap
 
-Publishing a prebuilt `wine-12.0rc1-h1` tarball with a checksum, so a fresh box does not have to compile Wine
-(the 30-60 minute build is now the long pole, where the ~340 MB Proton download used to be); versioned AppImage
+Publish the rebuilt `wine-12.0rc1-h3` tarball as a release asset (the recipe is in `build/wine12-h1.sh` and
+`build/runner-tarball.sh`; the 30-60 minute build is the long pole for a box that cannot fetch it), then run one
+from-scratch install and one long session against it. Versioned AppImage
 releases; and a render-test of the window on a clean Debian box — Debian 13 ships WebKitGTK under a different
 soname (`webkitgtk-6.0`), so the `--check`/fallback chain has to be seen to work there rather than assumed. On
 the anti-cheat side the next measurements are in `12-6-2026_testing_checklist.md`: alternate the patched and

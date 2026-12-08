@@ -820,3 +820,106 @@ from an earlier session), but it is small, so first-appearance shader compiles �
 loads" the user reports — are still expected on h2. Nothing about this session changes the §16 conclusion:
 h2's in-game record is one 21-minute session we ended ourselves, against h1's 22m44s / ~30m / 1h55m / 2h36m /
 4h49m28s.
+
+## 19. 2026-12-08 09:05-09:08 — what the lag spikes are: the client is CPU-bound, and DXVK is compiling on 12 threads
+
+Read-only census during an h2 session (no restart, no config change, nothing written to the prefix).
+
+90 samples at 1 Hz (`nvidia-smi` + `ps` + `ss`), client pid from `pgrep -x client.exe`:
+
+| metric | value |
+|---|---|
+| GPU utilization | **avg 26 %**, **44 of 90 samples under 25 %**, 486 MiB used |
+| client CPU | **avg 186 %**, **peak 250 %** (of 12 threads on an i7-9750H) |
+| client threads | moved **89 → 74** across the worst GPU samples |
+| sockets | 4-5 steady (game + chat + launcher) |
+
+Server lag would idle *both* CPU and GPU. Here the CPU stays pinned while the GPU goes idle, which is a
+client-side stall. The thread census names it: `ps -T` shows DXVK's program-compile pool steady at
+`dxvk-shader-h` x5, `dxvk-shader-n` x4, `dxvk-shader-l` x3 = **12 compiler threads**, and the 89 vs 74 delta
+is that pool coming and going. Twelve compile threads on a 12-thread box, competing with a 32-bit client that
+already wants ~2.5 cores, is what "spike when a new object appears" looks like from outside.
+
+Supporting: the DXVK pipeline cache is tiny — `AppData/Local/dxvk` holds only two program-cache pairs
+(121 126 B and 22 931 B), so every session starts cold and re-compiles. The cache does survive across
+sessions, so the earlier "a kicked client never flushes the cache" note is only partly right: files from both
+previous sessions are on disk.
+
+Knob, for the **next** launch (deliberately not applied to a live session, and DXVK-only — the same
+`DXVK_CONFIG` mechanism the HUD and frame cap already use): `strings` on this DXVK build
+(GE-Proton11-16, `v3.2-11-ga541938e3`) lists `dxvk.numCompilerThreads`, `dxvk.maxFrameRate`,
+`dxvk.tearFree`, `dxvk.enableNvLowLatency`, `dxvk.hideIntegratedGraphics`, `dxgi.maxFrameLatency`. Candidate:
+`dxvk.numCompilerThreads = 4` alongside the existing `dxvk.maxFrameRate = 48; dxgi.maxFrameLatency = 2`, to
+leave cores for the game thread instead of outlaying them on compiles. GPU has headroom (26 % at a 48 fps
+cap), so raising the cap is not the fix and would likely deepen the dips.
+
+## 20. 2026-12-08 14:40-15:30 — the firmware table was still this machine's, and the client could not see the fix
+
+`§15` listed what this box reports as a "Windows machine". Two things from that list were still open, and both
+are closed here. Neither one is a claim about kick timing.
+
+**1. `GetSystemFirmwareTable('RSMD')` answered this host's firmware, both bitnesses.** The identity patch covered
+`iphlpapi` (adapters, MACs), `mountmgr` (disk, volume serial) and `wineboot` (computer name, `HARDWARE\DESCRIPTION`),
+but the table itself is built by `create_smbios_data()` in `dlls/ntdll/unix/system.c` from `/sys/class/dmi/id/*`,
+which nothing touched. Measured with the new probes `build/probe/smbscan32.exe` / `smbscan64.exe` in
+`~/Games/mabi-shipped`:
+
+| runner | BIOS string | system string | type-1 UUID as a 32-bit caller reads it |
+|---|---|---|---|
+| h1 / h2 | `Intel Corp. / QCCFL357.0140.2021.0812.1143 / 08-12-2021` | `Intel(R) Client Systems / LAPQC71B` | `d7:79:65:b9:2a:ce:47:55:6a:f1:31:35:6a:d6:5c:2e` — this install's machine-id |
+| h3 (`build/wine-12.0rc1-smbios.patch`) | `GIGABYTE / FB11C / 07/15/2019` | `GIGABYTE / AERO 15 X9`, serial `MEQ33XS3YZBO` | `74:bb:e7:b5:…` = the drawn `b5e7bb74-f55f-4526-afe7-c2f35654cf2f` |
+
+The board serial follows the UUID (`74BBE7B55FF52645AFE7C2F35654CF2F`), the way upstream derives it, and
+`HARDWARE\DESCRIPTION\System\SystemBiosDate` answers `07/15/2019` — the volatile hive and the firmware table agree.
+The type-4 processor strings stay `/proc/cpuinfo`-derived (`GenuineIntel / i7-9750H`), which happens to be the CPU
+the drawn board model really ships with. The sysfs path remains the fallback: a prefix with no identity keys
+(`~/Games/mabi-fallback`) answers the host's real table on h3 too, in both bitnesses.
+
+**2. A 32-bit caller could not see *any* of the Identity tree until now.** wineserver answers a wow64 client that
+opens `HKLM\Software\X` from `HKLM\Software\WOW6432Node\X` if that key exists (`server/registry.c`
+`is_wow6432node`, `OBJ_KEY_WOW64`), and `WINEDEBUG=+reg` prints the **unredirected** path, so the trace looked
+healthy while the read missed. Until this change the tree was written once, under the 64-bit view — so the MAC,
+disk, hostname and SMBIOS identity reached a 64-bit process and silently did not reach the 32-bit launcher or
+client. `identity_write` now emits `identity_reg_tree` for both views and deletes both before importing; the
+"identity already applied" short-circuit re-runs when the second view is missing, so an existing prefix heals on
+the next `play` without redrawing its identity. `identity show` gained a `32-bit view: present|MISSING` line,
+answered by `wow64_view()` (a `reg query`) rather than by grepping `system.reg`, which lags a live wineserver.
+
+Re-measured with `build/probe/winesysprobe32.exe` in `mabi-shipped` on h3 — a 32-bit caller now gets drawn values
+for SMBIOS, `IOCTL_STORAGE_QUERY_PROPERTY` (`NVMe / INTEL SSDPEKNU020TZ / UOT1SZORD9ZTBJBH`), the C:\ serial
+(`0x16346F66`), adapter MACs (`B0:25:AA:E4:AC:14`, `5C:80:B6:5F:FA:81`) and `RtlGetVersion` (10.0 build 19045,
+`Windows 10 Pro`, `ProductId 00331-OEM-0034852-02715`). One value is still this box's: `d3d9 GetAdapterIdentifier`
+reports `NVIDIA GeForce RTX 2070 with Max-Q Design` (`0x10DE:0x1F10`) — a Windows install of the same laptop
+reports the same thing, so it is left alone.
+
+**3. `CxSupportId` was one constant across every prefix this build creates.** `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CxSupportId`
+ships in Wine's default prefix as a fixed 16-byte blob: `mabi-shipped` and `mabinogi` answered the same
+`d1,04,cc,34,96,8c,cb,4c,87,62,37,26,a3,e7,3b,d6`, and `mabi-fallback` has no value at all. That is not a leak of
+this host, it is a shared marker across installs — no real fleet of Windows machines shares one. `identity_gen`
+now draws `CX_SUPPORT_ID` and `identity_write` imports it as `REG_BINARY` into the view that already carries it
+(creating a `WOW6432Node\Microsoft\Windows\CurrentVersion` key just for one value would move every 32-bit reader
+of `CurrentVersion` onto a new path, so that is deliberately not done). Live prefixes keep the shipped value:
+their `identity.env` has no `CX_SUPPORT_ID`, and nothing about this rotates an identity an account is already
+known by. Measured on a scratch prefix (`/tmp/idtest`, wineboot from h3, `identity apply`): the registry answers
+`CE7758012248469180A5FA4541754806`, `identity show` says `32-bit view: present`, and `smbscan32/64` both answer
+the drawn UUID `86:64:75:cf:…` — that is the from-nothing path, without a skeleton or a launcher in sight.
+
+**Two bugs in the patch itself, both silent, both worth recording.** (a) GUID strings are 8-4-4-**4**-12: a fourth
+dash sits inside the tail, so a parser reading 16 continuous hex fails, and the symptom was that every string was
+masked while the UUID stayed the machine-id. (b) `strings -a | grep -c 'Identity'` proves nothing about a patch
+that passes UTF-16 key names to `NtOpenKey`; the honest checks are the probe's output and the registry itself.
+
+**Publishing consequence.** `build/runner-tarball.sh` refuses a staged tree containing `/home/$user`, and h3
+tripped it: builtin DLLs carry source paths baked by sub-builds that do not inherit the configure flags
+(`resampledmo.dll` → `…/wine-12.0-rc1/libs/ffmpeg/libavutil/buffer.c`). h2's published asset is clean, so this is
+a property of the tree, not of the patches. `build/wine12-h1.sh` now maps `$OBJ` as well as `$SRC` with
+`-ffile-prefix-map`, and `MABI_BUILDDIR` is documented as the way to keep a user name out of the paths that
+survive anyway; h3 is being rebuilt under `/var/tmp/mabi-winebuild` for the asset. Until that asset exists, a
+fresh install fetching h3 will fall back to compiling it locally.
+
+**Still unaccounted for, unchanged by this section:** no NGS kernel driver in the prefix and `NGService` not
+running as a service; whether the client uploads the firmware table at all; the two axes never varied (a second
+account, and the mouse macros off); and h3's first long session.
+
+Breaks NGS: unknown — the change is measured at the probe, not at the server. The first h3 session is the test.
+

@@ -19,6 +19,12 @@
 #   ./install_mabi_debian.sh --check         report what is missing, change nothing, exit non-zero
 #   ./install_mabi_debian.sh --no-run        set everything up but do not launch
 #   ./install_mabi_debian.sh --vc-verbs    apply the VC++/XAudio winetricks verbs (off by default)
+#   ./install_mabi_debian.sh --skeleton FILE
+#                                            build the prefix by unpacking this verified prefix
+#                                            skeleton (default: dist/pfx-skeleton.tar.zst, used when
+#                                            present) instead of bootstrapping Windows from nothing
+#                                            MABI_SKELETON_URL overrides where it is downloaded from
+#   ./install_mabi_debian.sh --no-skeleton   force the from-nothing prefix (A/B only: see below)
 #
 # The prefix is seeded from the wine build's own files/share/default_pfx and booted with that build's
 # wine: no Python anywhere, at install time or at play time. The d3d/vkd3d/nvapi dlls the seed inherits
@@ -35,14 +41,26 @@
 #  - wine-12.0rc1-h1 / -h2 (upstream 12.0-rc1 + build/wine-12.0rc1-identity.patch + the hardening flags):
 #    22m44s, ~30m (ended at character select), 1h55m, 2h36m, 4h49m28s with no revocation at all. Those
 #    sessions straddle the wine 10 and wine 11 ranges, so the build is a correlation and nothing here claims
-#    the kick is solved (report §16). h2 is h1's recipe recompiled against the patch revision committed today:
+#    the kick is solved (report §17). h2 is h1's recipe recompiled against the patch revision committed:
 #    h1's installed tree predates that commit and carries no `.mabi-build` record, so h1 cannot be reproduced
 #    from the repository as it stands (report §17).
-# h2 is the default because it is what build/wine12-h1.sh produces today and what the published
-# wine-12.0rc1-h2.tar.xz asset carries, and a build with no recorded provenance should not be the one a fresh
-# install gets. Verified for h2: it boots this prefix, re-links 651+668 builtin dlls, keeps DXVK v3.2-11
-# pinned, and reaches `did-finish-load main` on the login page (+1.7 s). Its first in-game session is still
-# ahead of it, which is why h1 stays installed as the fallback.
+# h3 is h2 plus build/wine-12.0rc1-smbios.patch, and it is the default because of what that patch closes.
+# GetSystemFirmwareTable('RSMD') is answered by create_smbios_data() in dlls/ntdll/unix/system.c, which in
+# h1/h2 reads /sys/class/dmi/id/* unconditionally: probed with build/probe/smbscan{32,64}.exe, h2 returned
+# this box's real BIOS (Intel Corp. / QCCFL357…), board (LAPQC71B) and type-1 UUID (the host machine-id) to
+# both bitnesses -- the identity patch never covered that path. h3 reads the same
+# HKLM\Software\Wine\Identity\SMBIOS keys the iphlpapi half uses, keeps the sysfs read as the fallback (a
+# prefix with no keys still answers the real table), and answers the drawn machine to a 64-bit and a 32-bit
+# caller alike. The bitness half is a registry matter, not a code one: wineserver redirects HKLM\Software\X to
+# WOW6432Node for a 32-bit caller (server/registry.c) while the +reg trace prints the unredirected path, so an
+# Identity tree written once is silently invisible to the 32-bit client. core/start_mabi.sh identity_write now
+# lays the tree down in both views and `identity show` says whether the 32-bit view is there.
+# Two build requirements follow: --build-prefix /opt/mabinogi-runner (the baked prefix) and a build root with
+# no user name in it (MABI_BUILDDIR=/var/tmp/mabi-winebuild) -- bundled sub-builds like libs/ffmpeg bake the
+# source path into builtin DLLs, and build/runner-tarball.sh refuses to publish an asset that names this box.
+# Verified for h3: it boots this prefix, re-links the builtin dlls, keeps DXVK v3.2-11 pinned, reaches
+# `did-finish-load main` on the login page, and masks SMBIOS in both bitnesses while a keyless prefix keeps
+# the host's real table. Its first long in-game session is still ahead of it, which is why h2 stays installed.
 # STATUS.md and ngs_status_report.md carry the measurements (report §6, §8, §11-§14, §16, §17).
 #  - the earlier claim that dwproton-11.0-17 "never got past the login page" was wrong: the window detector
 #    was looking for the old CEF window while the launcher was already running its Electron coreapp. Both wine
@@ -93,7 +111,7 @@ RUNNERS=${MABI_RUNNERS:-$HOME_DIR/Games/runners}
 # The build this project is verified on: a release asset when one is published, otherwise compiled by
 # build/wine12-h1.sh. --runner dwproton-10.0-26-x86_64 / GE-Proton11-16-x86_64 take the vendor route instead,
 # which has no identity patch (see the measurement notes above).
-RUNNER_NAME=wine-12.0rc1-h2
+RUNNER_NAME=wine-12.0rc1-h3
 RUNNER_GIVEN=0
 # The build whose DXVK / vkd3d-proton / dxvk-nvapi / ICU copies are placed in the prefix. It is a separate
 # name because the *source* build of wine-12.0rc1-h1 carries no DXVK at all, and the copies this client
@@ -163,6 +181,8 @@ while [ $# -gt 0 ]; do
     --launcher-setup) SETUP_FILE=$2; shift 2 ;;
     --client)         CLIENT_DIR=$2; shift 2 ;;
     --skip-launcher)  SKIP_LAUNCHER=1; shift ;;
+    --skeleton)       SKELETON=$2; shift 2 ;;
+    --no-skeleton)    NO_SKELETON=1; shift ;;
     --check)          CHECK_ONLY=1; RUN_AT_END=0; shift ;;
     --no-run)         RUN_AT_END=0; shift ;;
     --vc-verbs)       VC_VERBS=1; shift ;;
@@ -561,6 +581,43 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
   [ -x "$RUNNERS/$name/files/bin/wine" ] || return 1
   ok "$name installed"
 }
+
+fetch_skeleton() { # fetch_skeleton <path> - the verified prefix skeleton, published as a release asset.
+  # Same candidate order as the runner, same reason: MABI_SKELETON_URL for a mirror or a private host, then
+  # a dedicated pfx-skeleton tag (a pin that never moves), then this project's newest release. The manifest
+  # golden_prefix.sh export writes travels beside it, and restore reads it from <tarball minus .tar.zst>.manifest,
+  # so fetching both is what makes a downloaded skeleton sha256-checked instead of taken on trust.
+  local path=$1 name=pfx-skeleton.tar.zst base url probe
+  local urls=()
+  base=https://github.com/ETomberg391/Mabi-on-Linux/releases
+  if [ -n "${MABI_SKELETON_URL:-}" ]; then urls=("$MABI_SKELETON_URL"); else
+    urls=("$base/download/pfx-skeleton/$name" "$base/latest/download/$name")
+  fi
+  url=''
+  for probe in "${urls[@]}"; do
+    curl -fsIL -m 30 -o /dev/null "$probe" && { url=$probe; break; }
+  done
+  [ -n "$url" ] || { note "no published prefix skeleton at: ${urls[*]}"; return 1; }
+  ok "published asset: $url"
+  mkdir -p "${path%/*}"
+  note "downloading $url (602 MB)"
+  curl -fsSL --retry 3 -m 3600 -o "$path.part" "$url" && mv "$path.part" "$path" ||
+    { rm -f "$path.part"; bad "download failed: $url"; return 1; }
+  if curl -fsSL -m 60 -o "${path%.tar.zst}.manifest" "$url.manifest"; then
+    if grep -qs " $(basename "$path")\$" "${path%.tar.zst}.manifest"; then
+      (cd "${path%/*}" && sha256sum -c "$(basename "$path").manifest" >/dev/null 2>&1)
+    fi
+    want=$(sed -n 's/^sha256\t//p' "${path%.tar.zst}.manifest" 2>/dev/null)
+    if [ -n "$want" ] && [ "$want" = "$(sha256sum "$path" | cut -d' ' -f1)" ]; then
+      ok "sha256 verified against the release manifest"
+    else
+      bad "skeleton sha256 mismatch -- removing it"; rm -f "$path" "${path%.tar.zst}.manifest"; return 1
+    fi
+  else
+    note "no manifest asset reachable; size $(stat -c %s "$path") bytes"
+  fi
+  return 0
+}
 fetch_runner "$RUNNER_NAME" || die "could not install $RUNNER_NAME"
 # A published runner carries its own DXVK copies, which is what makes it one download instead of two. Resolve
 # the GPU build to the wine build itself when it ships them -- unless --gpu-build named something else, which
@@ -609,34 +666,57 @@ else
     printf '\n%d problem(s) found; fix them and re-run without --check\n' "$((PROBLEMS + 1))" >&2
     exit 1
   fi
-  # Seeded from the build's own prefix skeleton rather than by running its proton wrapper: that wrapper
-  # is a python3 program, and nothing here needs an interpreter. The skeleton carries the hives, so wine
-  # does not have to build a whole Windows tree from nothing. Every d3d dll inside it is Wine's builtin,
-  # which is why the pinning step further down (and start_mabi.sh on every launch) replaces them.
-  SEED=$RUNNER/files/share/default_pfx
-  if [ -d "$SEED" ]; then
-    # Proton's own prefix skeleton, hives included: the prefixes this project verified through the
-    # tarball's Proton tool started from this, and a from-scratch wineboot does not reproduce it.
-    note "seeding $PREFIX from $RUNNER_NAME's default_pfx, then booting it"
-    cp -a "$SEED/." "$PREFIX/" || die "could not seed $PREFIX from $SEED"
-    # The seed's Wine dlls are *relative* symlinks into the runner tree (../../../../../lib/wine/
-    # x86_64-windows/kernel32.dll). Relocated, all 1595 of them dangle and wine dies on kernel32
-    # (status c0000135), so rewrite each to the runner's absolute path - which is how the verified
-    # prefix stores them (1339 links, none dangling).
-    find "$PREFIX" -type l | while read -r link; do
-      target=$(readlink "$link")
-      case $target in /*) continue ;; esac
-      rel=$(printf '%s' "$target" | sed 's|^\(\.\./\)*||')
-      if [ -e "$RUNNER/files/$rel" ]; then ln -sfn "$RUNNER/files/$rel" "$link"; else rm -f "$link"; fi
-    done
-    # default_pfx ships an empty dosdevices/: wine only lays down the drive links when it creates a
-    # prefix itself, and a prefix that already has system.reg is left as it is - no C:, no Z:, and
-    # every later wine call fails to find its working directory or the file it was given.
-    mkdir -p "$PREFIX/dosdevices"
-    ln -sfn ../drive_c "$PREFIX/dosdevices/c:"
-    ln -sfn / "$PREFIX/dosdevices/z:"
+  # Two ways to get a prefix, and the default is no longer the from-nothing one.
+  #
+  # A prefix built by wineboot (or seeded from the build's default_pfx) boots, starts the launcher,
+  # creates the login window at the right geometry, and never paints the page: `create_window => main`
+  # fires, the local `nxl://` tooltip page finishes, `did-finish-load main` never does, and the coreapp
+  # then exits with code 0 -- no crash, no dump. Measured against a byte-identical launcher payload
+  # (309 files, md5-equal), identical argv and environment, and six transplant arms that all came back
+  # negative: GE's default hives; ProgramData/Nexon + AppData/Local/{Temp,dxvk}; Common Files/Microsoft
+  # Shared/VC + redist/; the Electron profile with cookies and Local Storage; the patch blob plus the
+  # MSI/DirectX residue; the whole 16 GB client tree by symlink. The anti-cheat service is STOPPED in
+  # the prefix that works (sc query NGS -> STATE 1), so it is not the gate either. What is left is the
+  # Windows state the working prefix's own hives and system tree carry, which wineboot does not produce.
+  #
+  # So the default unpacks a skeleton captured from a prefix whose login page does paint
+  # (core/golden_prefix.sh export), with the game content, the launcher runtime, the login session and
+  # every log stripped out -- Nexon's installer and the launcher's own first run still supply all of
+  # their bytes. --no-skeleton keeps the from-nothing path for A/B runs.
+  SKELETON=${SKELETON:-$REPO/dist/pfx-skeleton.tar.zst}
+  USE_SKELETON=0
+  if [ "${NO_SKELETON:-0}" != 1 ]; then
+    [ -f "$SKELETON" ] || fetch_skeleton "$SKELETON"
+    [ -f "$SKELETON" ] && USE_SKELETON=1
+  fi
+  if [ "$USE_SKELETON" = 1 ]; then
+    note "restoring $PREFIX from the verified prefix skeleton ${SKELETON##*/}"
+    GOLDEN_TARBALL=$SKELETON "$REPO/core/golden_prefix.sh" restore "$GAMEDIR" || die "skeleton restore failed"
   else
-    note "no default_pfx in $RUNNER_NAME: bootstrapping $PREFIX with its wine (~1 min)"
+    note "no prefix skeleton available, so this prefix is built from nothing -- measured seven times NOT to paint the login page: the launcher opens its frame, the HUD paints, and the page body stays empty"
+    SEED=$RUNNER/files/share/default_pfx
+    if [ -d "$SEED" ]; then
+      note "seeding $PREFIX from $RUNNER_NAME's default_pfx, then booting it"
+      cp -a "$SEED/." "$PREFIX/" || die "could not seed $PREFIX from $SEED"
+      # The seed's Wine dlls are *relative* symlinks into the runner tree (../../../../../lib/wine/
+      # x86_64-windows/kernel32.dll). Relocated, all 1595 of them dangle and wine dies on kernel32
+      # (status c0000135), so rewrite each to the runner's absolute path - which is how the verified
+      # prefix stores them (1339 links, none dangling).
+      find "$PREFIX" -type l | while read -r link; do
+        target=$(readlink "$link")
+        case $target in /*) continue ;; esac
+        rel=$(printf '%s' "$target" | sed 's|^\(\.\./\)*||')
+        if [ -e "$RUNNER/files/$rel" ]; then ln -sfn "$RUNNER/files/$rel" "$link"; else rm -f "$link"; fi
+      done
+      # default_pfx ships an empty dosdevices/: wine only lays down the drive links when it creates a
+      # prefix itself, and a prefix that already has system.reg is left as it is - no C:, no Z:, and
+      # every later wine call fails to find its working directory or the file it was given.
+      mkdir -p "$PREFIX/dosdevices"
+      ln -sfn ../drive_c "$PREFIX/dosdevices/c:"
+      ln -sfn / "$PREFIX/dosdevices/z:"
+    else
+      note "no default_pfx in $RUNNER_NAME: bootstrapping $PREFIX with its wine (~1 min)"
+    fi
   fi
   wine_run cmd /c ver >"$LOGS/pfx-create.log" 2>&1 ||
     { tail -12 "$LOGS/pfx-create.log"; die "prefix creation failed"; }
@@ -803,6 +883,9 @@ else
     fi
   fi
   [ -f "$setup" ] || die "no installer at $setup"
+  # winpath turns a relative --launcher-setup into "Z:cache\NexonLauncherSetup.exe", which wine
+  # cannot open ("wine: failed to open", and stage 5 ends with an empty launcher directory).
+  setup=$(realpath "$setup")
   ok "installer: $setup ($(stat -c %s "$setup") bytes)"
   note "running the NSIS installer silently (/S) - it also registers the NGS anti-cheat service"
   wine_run "$(winpath "$setup")" /S >"$LOGS/launcher-setup.log" 2>&1

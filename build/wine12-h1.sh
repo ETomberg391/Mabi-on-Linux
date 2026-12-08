@@ -12,7 +12,8 @@
 #   MABI_BUILD_JOBS=N MABI_BUILD_NICE=N       compile load; build while the game is running with 6/19
 #
 # Why this has to be compiled rather than downloaded: the pairing that plays Mabinogi on this box is
-# wine-12.0-rc1 with build/wine-12.0rc1-identity.patch applied, plus GE-Proton11-16's DXVK v3.2-11
+# wine-12.0-rc1 with build/wine-12.0rc1-identity.patch and build/wine-12.0rc1-smbios.patch applied,
+# plus GE-Proton11-16's DXVK v3.2-11
 # pinned into the prefix -- see "The configuration verified working on this box" in core/README.md.
 # No upstream release carries that patch. It changes what the Windows API says about the machine:
 # GetSystemFirmwareTable (SMBIOS), the storage-device identity behind IOCTL_STORAGE_QUERY_PROPERTY,
@@ -52,8 +53,13 @@ UPSTREAM=https://dl.winehq.org/wine/source/12.0/wine-$WINE_VERSION.tar.xz
 # pinned from the download this box was built from; `sha512sum` of the tarball
 UPSTREAM_SHA512=11b392765c1baccc1cd904f9fa5857bb25557c781ee23e51ef38a6022c7ad843f0609418dbc03fc5fee0b15185bd9b5913ac3eb84e82e352f1a71df22e01fde8
 PATCH=$HERE/wine-12.0rc1-identity.patch
+PATCH2=$HERE/wine-12.0rc1-smbios.patch
 
 RUNNERS=${MABI_RUNNERS:-$HOME_DIR/Games/runners}
+# MABI_BUILDDIR also picks *where* the tree lives, and that matters for publishing: the source path is
+# baked into builtin DLLs by bundled sub-builds (libs/ffmpeg inside resampledmo.dll) that do not take the
+# -ffile-prefix-map below, and build/runner-tarball.sh refuses an asset that names this machine. Build a
+# shippable runner with MABI_BUILDDIR=/var/tmp/mabi-winebuild, or any path with no user name in it.
 BUILDROOT=${MABI_BUILDDIR:-$HOME_DIR/Games/build}
 CACHE=$BUILDROOT/cache
 NAME=wine-12.0rc1-h2
@@ -149,9 +155,24 @@ else
   Move it aside and re-run; do not build a runner you cannot prove is patched."
 fi
 
+# The second patch is the SMBIOS half of the same job: create_smbios_data() in ntdll reads
+# /sys/class/dmi/id/*, which names the physical machine, and it has to answer out of the same
+# HKLM\Software\Wine\Identity\SMBIOS key that programs/wineboot/wineboot.c feeds into
+# HKLM\HARDWARE\DESCRIPTION\System\BIOS. Without it a prefix reports one machine to the registry and
+# another to GetSystemFirmwareTable, which is a sharper signal than telling the truth. It is a delta
+# over the identity patch, so the order below matters and the same proof applies to it.
+if patch -p1 --dry-run --forward --silent < "$PATCH2" >/dev/null 2>&1; then
+  patch -p1 --forward --silent < "$PATCH2" >/dev/null || die "smbios patch failed to apply"
+  note ok "smbios patch applied (ntdll/unix/system.c, 4 hunks)"
+elif patch -p1 --dry-run --reverse --silent < "$PATCH2" >/dev/null 2>&1; then
+  note ok "smbios patch already applied to $SRC"
+else
+  die "$SRC does not accept build/wine-12.0rc1-smbios.patch - it needs the identity patch applied first."
+fi
+
 FLAGS=(CC=gcc
-  "CFLAGS=-O2 -g0 -fno-ident -ffile-prefix-map=$SRC=."
-  "CXXFLAGS=-O2 -g0 -fno-ident -ffile-prefix-map=$SRC=."
+  "CFLAGS=-O2 -g0 -fno-ident -ffile-prefix-map=$SRC=. -ffile-prefix-map=$OBJ=."
+  "CXXFLAGS=-O2 -g0 -fno-ident -ffile-prefix-map=$SRC=. -ffile-prefix-map=$OBJ=."
   LDFLAGS=-Wl,--build-id=none)
 CFG=(--prefix="$BAKE/files" --enable-archs=i386,x86_64 "${FLAGS[@]}")
 

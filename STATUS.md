@@ -1502,3 +1502,223 @@ session length in play like every other build did.
 **From-nothing install over the real network** (`--dir ~/Games/mabi-e2e`, private `XDG_CONFIG_HOME`, scratch `MABI_RUNNERS`, launcher bootstrap included): **53 s**. 105 MB download → `sha512sum -c` **OK** → `prefix up: #arch=win64, wine-12.0-rc1` → 6 fonts linked → d3d/vkd3d/nvapi/ICU pinned into `system32` **and** `syswow64` from the build's bundled DXVK (`syswow64\d3d9.dll` a regular 7,483,392-byte file) → `VC++ runtime dlls already this build's copies` → `NexonLauncherSetup.exe` 7,880,968 bytes from `download.nxfs.nexon.com` → bootstrap 4 files → `relinked 666 + 684 builtin dlls … to <the downloaded tree>` (`syswow64\kernelbase.dll` → `…/ftest/runners/wine-12.0rc1-h1/files/lib/wine/i386-windows/kernelbase.dll`) → `2071 registry values moved onto C:`, `0 host-path values left`. `.mabi-runner` and `.mabi-gpu` both name the downloaded tree. A second run over the same folder (repair path) exits 0 without re-downloading and without changing the outcome.
 
 **Not measured yet:** the launcher's first run out of that new prefix - `bin/` (~250 MB) download and the login window - so the published *stripped* build has still never shown a login page, only a working prefix, a 32-bit process and the identity marker. That is the next thing to test, and the `.debug_*` strip stays unmeasured against BlackCipher either way.
+
+## 12:5x (12-08) - solved: a fresh prefix now paints the login page, by shipping a verified prefix skeleton
+
+**Supersedes "A *fresh* prefix still paints only the launcher frame" (12-07 21:40).** The from-scratch install now reaches the login page, and it is reproducible from a script. Not because the cause is understood - it is not - but because the state that carries it can be captured and unpacked.
+
+**The discriminator, which is what made this debuggable.** The launcher logs one line that decides everything, `windows-handler.js:161 - did-finish-load main`. A working prefix fires it ~1.3-3.4 s after `did-finish-load tooltip`; a fresh prefix never fires it, while `create_window => main <login URL>` and the local `nxl://file/template/electron-tooltip.html` page both complete. Chromium's network service is fine in the broken prefix (100 request jobs, 94 `HEADERS_RECEIVED`, QUIC carrying packets, the same page hosts fetched, the page's own tag-manager scripts running), so the main frame's load event is what never completes; the coreapp then exits with code 0 per `nexon_launcher_report.txt`. No crash, no dump.
+
+**What was excluded, each by a transplant run of ~60 s on a scratch prefix:**
+
+| arm | brought into the fresh prefix | result |
+|---|---|---|
+| 1 | GE-Proton's `default_pfx` hives | blank |
+| 2 | `ProgramData/Nexon` (incl. `NGS/NGService.exe`) + `AppData/Local/{Temp,dxvk}` | blank |
+| 3 | `Common Files/Microsoft Shared/VC` (`msdia100.dll` 799,568 B) + `redist/` | blank |
+| 4 | `Roaming/NexonLauncher` - cookies, `Local Storage`, 18 MB Electron profile | blank |
+| 5 | `patch/9f9210d2…` blob + MSI/DirectX residue + openxr/vrclient | blank |
+| 6 | the whole 16 GB client tree, by symlink | blank |
+| 7 | `C:\windows\NGService.exe` (4,299,144 B) + `[System\ControlSet001\Services\NGS]` | blank |
+
+Arm 7 was worth killing properly, because the service *looks* like the gate: `Start=3` (manual), `nexon_client.exe` is the only payload file containing `OpenSCManager`/`StartService`/`NGService`, and Nexon's own NSIS setup exe cannot create it - its entire payload is 4 files (`nexon_launcher.exe`, `logo.ico`, the legal docx, `uninstall.exe`), so the service arrives with the *game install*, which needs a login: chicken-and-egg. It is still **`STATE: 1 STOPPED`** in the prefix that logs in, and `pgrep NGService` is 0 there. Dead.
+
+**Payload equality, checked properly this time.** `bin/` in all three prefixes: 309 files, 247 MB, **zero md5 differences**. So the `patch/` blob that exists only in the live prefix is inert, and every "different launcher build" idea is gone.
+
+**The fix, and its honest status.** `core/golden_prefix.sh` captures the working prefix (`export`) and unpacks it elsewhere (`restore`). What ships is Windows state only - 602 MB compressed, 6,658 entries - with the game content (`drive_c/Nexon`, 15.8 GB), the whole launcher install, the login session (`Roaming/NexonLauncher`), run-time `Temp`, shader cache, `ProgramData/Nexon` and every log/dump stripped. Nexon's installer and the launcher's first run then supply all of their own bytes, so the tarball holds no game and no launcher payload. **The cause is still unidentified**: the necessity of that state is proven only by the fact that nothing else reproduces the page.
+
+**Two traps worth remembering.** (1) `tar -T list` **recurses into directories listed**, so pruning with `find` is not enough - the first export came out **16 GB with 52,984 entries** because `./drive_c` dragged the client tree back in. `--no-recursion` makes the list authoritative. (2) A captured skeleton carries the exporting machine's `MachineGuid` (`2e6340f2-…`); `restore` now rotates it (plus `HwProfileGuid`) in the text hives, with no wineserver live. MAC, disk serial, hostname and the C:\ volume serial do not need rotating - `start_mabi.sh` rewrites them from a per-folder `identity.env` on every launch, and the new install drew its own (`DESKTOP-SYY0PDV`, GUID `f046fc54-…`).
+
+**Installer changes.** `--skeleton FILE`, default `dist/pfx-skeleton.tar.zst` when present, now the preferred prefix source; `--no-skeleton` keeps the wineboot path for A/B. The stage-4 comment records the seven negative arms so nobody re-runs them. Fixed a real trap found by running it: `--launcher-setup cache/NexonLauncherSetup.exe` (relative) reached wine as `Z:cache\NexonLauncherSetup.exe` and stage 5 died with an empty launcher dir; the path is `realpath`-ed now.
+
+**End-to-end proof, one command chain, 12:57.** `export` → `install_mabi_debian.sh --dir ~/Games/mabi-shipped --launcher-setup … --runner wine-12.0rc1-h2 --gpu-build GE-Proton11-16-x86_64` (`restoring … from the verified prefix skeleton`, `rotated 1 identity GUID(s)`, `prefix up: #arch=win64, wine-12.0-rc1`, `launcher bootstrap installed: 315 files, 258M`) → `play` → `create_window => main` 12:57:10.736 → `did-finish-load tooltip` 12:57:11.240 → **`did-finish-load main` 12:57:14.388**, and the user confirmed the login page on screen. An earlier manual variant (`~/Games/mabi-golden`) reached the same line at 12:50:40.171.
+
+**Ship-side, done the same hour.** The skeleton is *fetched*, not bundled: `fetch_skeleton()` in
+`install_mabi_debian.sh` probes `$MABI_SKELETON_URL` → `releases/download/pfx-skeleton/…` →
+`releases/latest/download/…`, pulls the `.manifest` beside it, and `golden_prefix.sh restore` sha256-checks every
+member against it. When nothing answers, the installer states the consequence out loud ("built from nothing —
+measured seven times NOT to paint the login page") instead of letting the launcher open an empty frame; that
+fallback was exercised end to end (probe → warning → wineboot prefix → NSIS bootstrap → relink 658+675), and
+`bash -n` is clean on both scripts. `export` additionally strips `NGService.exe`, every `Mabinogi.lnk` and the
+`Nexon`/`Mabinogi` start-menu and Documents directories: re-exported at **599 MB / 6,617 entries**, `verify`
+reports 0 client and 0 session entries, and the only Nexon-named member left is one empty directory.
+`./build/appimage.sh 2026.12.08` (1,067,512 B) ships `core/golden_prefix.sh`; `cli deps` runs from the extracted
+image, and the 599 MB asset is deliberately outside it so the download path is what executes there.
+**One arm still owed:** the *trimmed* skeleton's restore has not been launched (the user's launcher was up), so
+the login re-check after stripping is pending. Arm 7 shows the NGS service is `STATE 1 STOPPED` in the prefix
+that works, which is why stripping `NGService.exe` is expected to be safe — inference, not measurement.
+Scratch prefixes `~/Games/mabi-{shipped,golden,nxonly,e2e,fallback}` total 6.5 GB and can go.
+
+## 13:4x (12-08) - correction: the firmware-table patch is NOT in the runner in use, and a session ended in a page fault
+
+A user session on the skeleton prefix (`~/Games/mabi-shipped`, runner `wine-12.0rc1-h2`, `MABI_GPU=GE-Proton11-16-x86_64`)
+was measured with both probes **inside that prefix**, with no Wine process live. `runners/wine-12.0rc1-h2` is the
+only h-build left besides `h1`; `h3` and `h4` no longer exist, and the Wine source tree is gone from
+`~/Games/build` (only `cache`, `ftest` remain), so no h-build can be rebuilt without re-fetching 12.0-rc1.
+`h2/files/lib/wine/x86_64-unix/ntdll.so` is `fd45a6e8`, mtime 2026-12-07 23:52 - **not** the `b7a8e6ba` recorded
+at 23:53 in the 12-07 note, so that note's claim that h2 carries the `GetSystemFirmwareTable` patch is wrong:
+the file that carries it is not on this box.
+
+**What the game actually sees in this configuration (drawn = per-folder `identity.env`, applied through
+`HKLM\Software\Wine\Identity`, 19 keys present in `system.reg`):**
+
+| vector | answer seen by a 32-bit probe | status |
+|---|---|---|
+| storage (`IOCTL_STORAGE_QUERY_PROPERTY`) | `NVMe / INTEL SSDPEKNU020TZ / serial UOT1SZORD9ZTBJBH / bus 17` | drawn |
+| volume serial | `C:\ = 0x16346F66` | drawn |
+| computer name | `DESKTOP-SYY0PDV` | drawn |
+| NIC MAC + descriptions | `B0:25:AA:E4:AC:14` (Realtek PCIe GbE), `5C:80:B6:5F:FA:81` (AX201) | drawn, matches `identity.env` |
+| `HKLM\HARDWARE\DESCRIPTION\System\BIOS` | `GIGABYTE / AERO 15 X9 / 1.0` | drawn |
+| `RtlGetVersion` | `10.0 build 19045 sp0 producttype=1` | Windows 10 22H2 |
+| **raw SMBIOS (`GetSystemFirmwareTable`)** | BIOS `Intel Corp. / QCCFL357.0140.2021.0812.1143 / 08-12-2021`; SYSTEM `Intel(R) Client Systems / LAPQC71B / K63036-304 / "System Serial Number" / BQC71BUBU6000`; CHASSIS `Intel Corporation`; **UUID `d7:79:65:b9:…:2e`** (this host's machine-id) | **REAL - not rotated** |
+
+The two BIOS sources now **disagree with each other**: the registry key says `GIGABYTE / AERO 15 X9`, the raw
+firmware table says `Intel Corp. / LAPQC71B` with a Lenovo-derived UUID. A real PC cannot do that, so this is a
+stronger signal than reporting the true table alone - if anything cross-checks the two it is a direct mismatch.
+Either the registry key must stop being rewritten, or the firmware table must be patched to agree. `identity_patched()`
+in `start_mabi.sh` gates the registry import on the runner reading those keys, which is why the gate should also
+check firmware-table agreement before letting the two diverge.
+
+**Session end was a crash, not a clean NGS close.** `mabi-shipped/logs/session.log` line 1547, at 13:29:52
+(client started 13:20:24 per `BlackXchg.log`/`NGClient64.log`, so **~9m28s** of play):
+
+```
+wine: Unhandled page fault on execute access to 000000000001BD88 at address 000000000001BD88 (thread 037c), starting debugger...
+0b04:fixme:dbghelp:elf_search_auxv can't find symbol in module
+```
+
+One fault in the whole log, no `.dmp` written, and it lands immediately after DXVK logs a new swapchain
+(`1920x1080 X8R8G8B8`, auto depth-stencil `D24X8`, windowed, swap effect 1). An execute fault at a tiny address is
+a bad function-pointer call, and ~9.5 min sits inside the wine-11 cut window (5m56s / 10m41s / 12m29s), so NGS
+terminating the process through a hook is the leading reading - inference, not established: no stack, no dump,
+no Wine exception record. To pin it next session: run with `WINEDEBUG=+timestamp,+seh,+pid` and keep the
+`winedbg` backtrace (`SET WINEDEBUG` without the debugger suppression), and diff `BlackCipher64.log` size at the
+fault (it was 18 528 B at 13:29:52, `BlackCall64.log` 12 224 B at 13:25:18).
+
+**Census missed this session, for two reasons.** It was started at 13:32:17 - 2m25s *after* the fault at 13:29:52 -
+and `watch` deliberately emits rows only while the prefix owns processes, so
+`logs/ngs-watch-20261208-133217.csv` holds just its header (`game=1` rows: 0). The process itself is fine and is
+now registered as the supervised service `ngswatch` (`o2ctl services add ngswatch <pid>`), so it will fill in on
+the next launch; start it **before** `play`, not after.
+
+**Trimmed skeleton proven, 13:44.** `rm -rf ~/Games/mabi-trim` → `install_mabi_debian.sh --dir ~/Games/mabi-trim
+--launcher-setup … --runner wine-12.0rc1-h2 --gpu-build GE-Proton11-16-x86_64` (`restoring … from the verified
+prefix skeleton`, `rotated 1 identity GUID(s) in system.reg`, `prefix up: #arch=win64, wine-12.0-rc1`, `launcher
+bootstrap installed: 4 files, 11M`) → `bin/` staged from the shipped prefix → `play` → `open_window => main login`
+13:44:12.711 → `create_window => main` 13:44:12.720 → **`did-finish-load main` 13:44:15.840** (+3.12 s), and the
+user saw the login page. So stripping `NGService.exe`, the start-menu shortcuts and the game droppings changes
+nothing - as arm 7 predicted. Second independent confirmation of the skeleton path (`mabi-shipped` 12:57,
+`mabi-trim` 13:44), the second one running the **post-strip** archive.
+
+**Still not measured: the download path.** Both confirmations used the local `dist/pfx-skeleton.tar.zst`. For a new
+machine the asset must answer at `releases/download/pfx-skeleton/pfx-skeleton.tar.zst` (or `releases/latest`), and
+it is not published - measured 13:4x: `no published prefix skeleton at: <both URLs>`. Until it is uploaded, a
+fresh install falls back to the from-nothing prefix and paints a blank page, so the repository is pushable but not
+yet shippable to a new user. Upload needs `dist/pfx-skeleton.manifest` renamed to `pfx-skeleton.tar.zst.manifest`.
+
+## 14:1x (12-08) - the firmware-table half of the identity patch; the download path verified
+
+**Answer to "can we fully mask the laptop": yes, but the last vector needed Wine code, not registry
+entries.** Six vectors were already answered from `HKLM\Software\Wine\Identity` (hostname, both MACs,
+disk vendor/product/serial/bus, volume serial, `MachineGuid`, and the `HKLM\HARDWARE\DESCRIPTION\System\BIOS`
+key). The seventh, `GetSystemFirmwareTable('RSMD')`, is built by Wine straight from sysfs: the probe in
+`mabi-shipped` returned `Intel Corp. / QCCFL357.0140.2021.0812.1143 / 08-12-2021`,
+`Intel(R) Client Systems / LAPQC71B / K63036-304 / BQC71BUBU6000` and UUID
+`d7:79:65:b9:…:2e`, and `cat /sys/class/dmi/id/{sys_vendor,product_name,bios_vendor,bios_version,bios_date}`
+returns exactly those strings. So the table was never touched, and it contradicted the GIGABYTE identity the
+registry half of the same prefix claims.
+
+**New patch: `build/wine-12.0rc1-smbios.patch`** (4 hunks, 8.3 KB, only `dlls/ntdll/unix/system.c`), a delta
+over the identity patch. It adds `get_identity_string()` (opens
+`HKLM\Software\Wine\Identity\SMBIOS` with `NtOpenKey`, reads with the file's existing `reg_query_value`),
+`identity_or_sysfs()`, and `hex_digit`/`read_hex`/`parse_guid` for the printed-UUID form. Every field of
+SMBIOS types 0/1/2/3 is routed through it - `BIOSVendor`, `BIOSVersion`, `BIOSReleaseDate`,
+`SystemManufacturer`, `SystemProductName`, `SystemVersion`, `SystemSKU`, `SystemFamily`, `SystemSerial`,
+`ChassisManufacturer`, `ChassisVersion`, `ChassisSerial`, `ChassisAssetTag`, `BaseBoardManufacturer`,
+`BaseBoardProduct`, `BaseBoardVersion`, `BaseBoardAssetTag`, `BaseBoardSerial`, `UUID` - and falls back to
+`/sys/class/dmi/id/*` for anything the prefix does not name, which is upstream behaviour.
+`build/wine12-h1.sh` now applies both patches, in order, each with proof-or-refuse (forward dry-run, else
+reverse dry-run, else die), because a silently unpatched runner looks identical from outside.
+
+**Two compile errors, both mine, both worth remembering.** (1) `L"…"` does not compile in this Wine: `WCHAR`
+is 16-bit and `wchar_t` is 32, so the literals must be C11 `u"…"` - the error is
+`cannot initialize array of 'short unsigned int' from ...`. (2) `NtOpenKey` wants `PHANDLE`; declaring the key
+as `HKEY` gives `struct HKEY__ **` vs `void **`. `HANDLE key;` is the fix, and `reg_query_value` accepts it
+since `HANDLE` is `void *`.
+
+**Never edit a script while it is running.** After a header edit to `build/wine12-h1.sh` mid-build, bash
+re-read the file at a stale byte offset and reported
+`line 223: syntax error near unexpected token '('` on a line that parses fine - `bash -n` on the same file is
+clean. The second run was launched after the edit and configured normally.
+
+**The skeleton download path is now measured, not assumed.** Served `dist/` over `python3 -m http.server 8099`
+and ran the installer with `MABI_SKELETON_URL=http://127.0.0.1:8099/pfx-skeleton.tar.zst` and
+`--skeleton /tmp/skeltest/pfx-skeleton.tar.zst` (absent, so it had to fetch):
+`published asset:` → `downloading … (602 MB)` → **`sha256 verified against the release manifest`** →
+`restoring … from the verified prefix skeleton` → `sha256 matches the manifest` → `rotated 1 identity GUID(s)`
+→ `prefix up: #arch=win64, wine-12.0-rc1` → `launcher bootstrap installed`. The downloaded file's sha256 is
+identical to `dist/`'s (`5cc5d9fb…`). Naming rule this pinned down: the fetch asks for `<url>.manifest` and
+stores it as `<tarball minus .tar.zst>.manifest`, so the **release asset must be
+`pfx-skeleton.tar.zst.manifest`** even though `golden_prefix.sh export` writes `pfx-skeleton.manifest`
+(that file is also kept beside it, which is what `restore` reads locally).
+
+**Runner state while writing:** `wine-12.0rc1-h3` is compiling in `~/Games/build/wine-12.0rc1-h3`
+(`--build-prefix /opt/mabinogi-runner`, matching h2's neutral baked path: 0 `/home/dundell` strings in h2,
+3 `/opt/mabinogi-runner`). `dlls/ntdll/ntdll.so` compiles clean with the patch. Not yet measured against the
+probe, and not yet run in the game - h2 stays the default until h3 is measured.
+
+## 15:00 (12-08) - SMBIOS masking measured end to end, and why the client never saw it
+
+`dlls/ntdll/unix/system.c create_smbios_data()` is what answers `GetSystemFirmwareTable('RSMD')`; nothing in
+identity.patch touched it, so the firmware table was still this machine's. Measured with
+`build/probe/smbscan{32,64}.exe` on `mabi-shipped` under h2: BIOS `Intel Corp. / QCCFL357… / 08-12-2021`,
+system `Intel(R) Client Systems / LAPQC71B`, chassis/board `Intel Corporation`, type-1 UUID
+`d7:79:65:b9:…` = this host's `/var/lib/dbus/machine-id`. h3 (`build/wine-12.0rc1-smbios.patch`, now applied
+by `build/wine12-h1.sh` after identity.patch) reads the same `HKLM\Software\Wine\Identity\SMBIOS` key the
+iphlpapi half uses and answers the drawn machine: `GIGABYTE / FB11C / 07/15/2019`,
+`GIGABYTE / AERO 15 X9`, serial `MEQ33XS3YZBO`, UUID `74:bb:e7:b5:…` = the drawn
+`b5e7bb74-f55f-4526-afe7-c2f35654cf2f` in SMBIOS byte order, board serial `74BBE7B55FF52645AFE7C2F35654CF2F`
+(UUID-derived, the way upstream derives it). The `/sys/class/dmi/id/*` read stays as the fallback: a prefix
+with no identity keys (`~/Games/mabi-fallback`) still answers the real table, both bitnesses.
+
+**Two bugs between "patch written" and "patch working", both silent.** (1) `parse_guid`'s tail: a GUID's
+printed form is 8-4-4-**4**-12, so a fourth dash sits in the middle of the tail; reading 16 continuous hex
+returns FALSE, and the effect was that every *string* was masked while only the UUID stayed the machine-id.
+Unit-tested the three helpers standalone (`/tmp/pg2.c`, prints the byte order the probe expects) before
+spending another compile on it. (2) The 32-bit caller saw nothing at all: wineserver redirects
+`HKLM\Software\X` to `WOW6432Node` for a wow64 client (`server/registry.c` `is_wow6432node`, `OBJ_KEY_WOW64`)
+and `WINEDEBUG=+reg` prints the *unredirected* path, so the trace looked like the key was being read fine.
+With the tree written once, a 64-bit caller got the drawn values and a 32-bit caller got the host's. The
+client is 32-bit, so under h1/h2 the whole firmware-table identity was invisible to the process that matters.
+`identity_write` now emits the tree twice (`identity_reg_tree` called for both views), deletes both on rebuild,
+and the "already applied" short-circuit re-runs when the second view is missing, so existing prefixes heal on
+the next `play`. `identity show` gained a `32-bit view: present|MISSING` line, asked through `wow64_view()`
+(`reg query HKLM\Software\WOW6432Node\Wine\Identity`) rather than by grepping `system.reg`, which only catches
+up when wineserver goes idle.
+
+**32-bit caller, measured after the fix (`build/probe/winesysprobe32.exe` in `mabi-shipped` under h3):**
+
+| what a 32-bit process asks | answer | drawn? |
+|---|---|---|
+| SMBIOS type 0/1/2/3 strings, type-1 UUID | `GIGABYTE / FB11C`, `AERO 15 X9`, `MEQ33XS3YZBO`, `74:bb:e7:b5:…` | yes |
+| `IOCTL_STORAGE_QUERY_PROPERTY` vendor/product/serial | `NVMe / INTEL SSDPEKNU020TZ / UOT1SZORD9ZTBJBH` | yes |
+| `GetVolumeInformationW("C:\\")` | `0x16346F66` | yes |
+| `GetAdaptersInfo` MAC + description | `B0:25:AA:E4:AC:14` Realtek, `5C:80:B6:5F:FA:81` AX201 | yes |
+| `d3d9 GetAdapterIdentifier` | `NVIDIA GeForce RTX 2070 with Max-Q Design` `0x10DE:0x1F10` | no (the GPU is this box's; a Windows install reports the same) |
+| `RtlGetVersion` | 10.0 build 19045, `Windows 10 Pro`, `ProductId 00331-OEM-0034852-02715` | yes |
+
+**Publishing h3 hit the hygiene check, and it caught something real.** `build/runner-tarball.sh` refuses a
+staged tree containing `/home/$user`; h3's staging tripped it on `imm32.dll`, `ntoskrnl.exe`,
+`resampledmo.dll`, `d3dx10_33.dll`, `msv1_0.dll`, `xactengine2_4.dll`. The strings are source paths baked by
+sub-builds that do not inherit the configure CFLAGS — `resampledmo.dll` carries
+`/home/dundell/Games/build/wine-12.0-rc1/libs/ffmpeg/libavutil/buffer.c` and friends. h2's published asset is
+clean (`imm32.dll` in `dist/wine-12.0rc1-h2.tar.xz`: 0 matches), so the leak is a property of how this tree was
+compiled, not of the patches. Fix, in `build/wine12-h1.sh`: `-ffile-prefix-map` now covers `$OBJ` as well as
+`$SRC`, and `MABI_BUILDDIR` is documented as the way to keep a user name out of the paths that survive anyway.
+h3 is being rebuilt in `/var/tmp/mabi-winebuild` for the asset.
+
+**Defaults moved to h3** (`core/start_mabi.sh RUNNER_DEFAULT`, `core/install_mabi_debian.sh RUNNER_NAME`);
+h2 and h1 stay installed as fallbacks. Still open before this is shippable again: package the rebuilt h3 and
+publish it as `runner-wine-12.0rc1-h3`, run a fresh-prefix install against it, and get h3's first long in-game
+session next to the h1/h2 timing table — nothing here claims the SMBIOS half changes kick behaviour.
+

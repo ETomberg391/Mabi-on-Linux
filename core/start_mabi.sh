@@ -77,7 +77,7 @@ INSTALL="$PREFIX/drive_c/Nexon/Library/mabinogi"
 # installer recorded for this prefix ($PREFIX/.mabi-runner), then the default. Driving a prefix with another
 # build re-pins its d3d and VC++ dlls to that build's copies -- `runner NAME` does it on the spot and `play`
 # re-checks every launch (dxvk_stale / runtime_stale) -- so the switch is complete rather than half-applied.
-RUNNER_DEFAULT=wine-12.0rc1-h2
+RUNNER_DEFAULT=wine-12.0rc1-h3
 # The build whose DXVK / vkd3d-proton / nvapi / ICU copies go into the prefix when the wine build's own are
 # older (dwproton-10.0-26 ships DXVK v2.7.1), and the wine build to fall back to when RUNNER_DEFAULT is not
 # installed at all.
@@ -328,6 +328,8 @@ identity_gen() { # identity_gen - draw a fresh $IDENTF: real hardware models, un
         # the world; draw one like a real formatted volume instead.
         while :; do vol=$(rand_str 8 '0-9A-F'); [[ $vol != 00000000 && $vol != 43000000 ]] && break; done
         printf 'VOLUME_SERIAL=%s\n' "$vol"
+        # The same argument as the volume serial: this is a constant of the build, not of a machine.
+        printf 'CX_SUPPORT_ID=%s\n' "$(rand_str 32 '0-9a-f')"
         # Wine answers SMBIOS from a table it builds into itself -- SystemManufacturer "Intel(R) Client
         # Systems", product and board LAPQC71B, BIOS QCCFL357.0140.2021.0812.1143. That blob is byte-identical
         # on every Wine install on the planet, so it is a marker rather than a machine. The patched wineboot
@@ -356,11 +358,14 @@ identity_gen() { # identity_gen - draw a fresh $IDENTF: real hardware models, un
         # epoch date from sitting next to a 2019 board.
         printf 'SMBIOS_SystemBiosDate=07/15/2019\n'
         printf 'SMBIOS_SystemBiosVersion=GIGABYTE - 20190715\n'
-        # The per-unit half of this table: Wine builds the type-1 UUID out of /var/lib/dbus/machine-id and
-        # leaves the serials as the vendor placeholders ("System Serial Number"), so a client reading
-        # GetSystemFirmwareTable("RSMB") gets this install's machine-id inside a table that claims a 2019
-        # AERO 15 X9. wine-12.0rc1-h2's ntdll reads these names from the same key; the board serial stays
-        # UUID-derived, the way upstream builds it. One serial for system and chassis, the way laptops ship.
+        # The per-unit half of this table: unpatched Wine builds the type-1 UUID out of
+        # /var/lib/dbus/machine-id and leaves the serials as the vendor placeholders ("System Serial
+        # Number"), so a client reading GetSystemFirmwareTable("RSMD") gets this install's machine-id inside
+        # a table that claims a 2019 AERO 15 X9 -- measured on h2 with build/probe/smbscan32.exe, which also
+        # showed the whole type-0/1/2/3 string set as this host's. wine-12.0rc1-h3's ntdll reads these names
+        # from the same key, and they reach a 32-bit caller because identity_write writes the tree into the
+        # WOW6432Node view too. The board serial stays UUID-derived, the way upstream builds it. One serial
+        # for system and chassis, the way laptops ship.
         uu=$(rand_str 32 '0-9a-f')
         uu="${uu:0:8}-${uu:8:4}-4${uu:13:3}-$(rand_str 1 '89ab')${uu:17:3}-${uu:20:12}"
         sys_ser=$(rand_str 12 '0-9A-Z')
@@ -400,8 +405,49 @@ identity_gen() { # identity_gen - draw a fresh $IDENTF: real hardware models, un
     } >"$IDENTF"
 }
 
+wow64_view() { # wow64_view -> 0 when this prefix carries the 32-bit view of the Identity tree.
+    # Asked of the registry, not of system.reg: the file only catches up when wineserver goes idle, and a
+    # session started right after an import reads a live wineserver.
+    wine_env "$WINE" reg query 'HKLM\Software\WOW6432Node\Wine\Identity' >/dev/null 2>&1
+}
+
+identity_reg_tree() { # identity_reg_tree <hklm view> - the whole Identity tree under one HKLM view.
+    # A 32-bit caller gets WOW6432Node when it opens HKLM\Software\X: wineserver redirects the open by
+    # the caller's bitness (server/registry.c is_wow6432node), and the +reg trace still prints the
+    # unredirected path, so the failure is invisible in the log. Measured on wine-12.0rc1-h3: with the
+    # tree written once, GetSystemFirmwareTable answered the drawn values to a 64-bit caller and the
+    # host's real BIOS/board/UUID to a 32-bit one. The client is 32-bit, so this tree goes in twice.
+    local root=$1 ifi v smbios=0
+    printf '[%s\\Wine\\Identity]\n' "$root"
+    [[ -n $(ident_get STORAGE_VENDOR) ]]  && printf '"StorageVendor"="%s"\n'  "$(ident_get STORAGE_VENDOR)"
+    [[ -n $(ident_get STORAGE_PRODUCT) ]] && printf '"StorageProduct"="%s"\n' "$(ident_get STORAGE_PRODUCT)"
+    [[ -n $(ident_get STORAGE_REVISION) ]] && printf '"StorageRevision"="%s"\n' "$(ident_get STORAGE_REVISION)"
+    [[ -n $(ident_get STORAGE_SERIAL) ]]  && printf '"StorageSerial"="%s"\n'  "$(ident_get STORAGE_SERIAL)"
+    [[ -n $(ident_get STORAGE_BUS) ]]     && printf '"StorageBusType"="%s"\n' "$(ident_get STORAGE_BUS)"
+    for ifi in $(sed -n 's/^ADAPTER=//p' "$IDENTF"); do
+        printf '\n[%s\\Wine\\Identity\\Adapter\\%s]\n' "$root" "$ifi"
+        [[ -n $(ident_get "ADAPTER_${ifi}_DESC") ]] &&
+            printf '"Description"="%s"\n' "$(ident_get "ADAPTER_${ifi}_DESC")"
+        [[ -n $(ident_get "ADAPTER_${ifi}_FRIENDLY") ]] &&
+            printf '"FriendlyName"="%s"\n' "$(ident_get "ADAPTER_${ifi}_FRIENDLY")"
+        [[ -n $(ident_get "ADAPTER_${ifi}_MAC") ]] &&
+            printf '"MacAddress"="%s"\n' "$(ident_get "ADAPTER_${ifi}_MAC")"
+    done
+    while IFS='=' read -r ifi v; do
+        [[ $ifi == SMBIOS_* ]] || continue
+        (( smbios = 1 ))
+    done <"$IDENTF"
+    if (( smbios )); then
+        printf '\n[%s\\Wine\\Identity\\SMBIOS]\n' "$root"
+        while IFS='=' read -r ifi v; do
+            [[ $ifi == SMBIOS_* ]] && printf '"%s"="%s"\n' "${ifi#SMBIOS_}" "$v"
+        done <"$IDENTF"
+    fi
+    printf '\n'
+}
+
 identity_write() { # identity_write - one reg import + one wineboot, then record what was written
-    local reg="$GAMEDIR/logs/identity.reg" sum ifi v smbios=0 vol
+    local reg="$GAMEDIR/logs/identity.reg" sum vol
     # `identity.env`'s own header promises "delete it and the next play draws a new one", and `identity
     # apply|reset` honour that -- `play` called this with no file at all: md5sum failed on the missing path,
     # sum came out empty, and the "already applied" test below then matched two empty strings, so the identity
@@ -417,33 +463,21 @@ identity_write() { # identity_write - one reg import + one wineboot, then record
     # keeps the old answer until it exits.
     vol=$(ident_get VOLUME_SERIAL)
     [[ -n $vol ]] && printf '%s\n' "$vol" >"$PREFIX/drive_c/.windows-serial"
-    [[ -n $sum && $(cat "$PREFIX/.mabi-identity" 2>/dev/null) == "$sum" ]] && return 0
+    # Re-write when the identity.env changed *or* when the WoW64 view of the tree is missing: prefixes
+    # written before the 32-bit fix carry only the 64-bit view, and the client is 32-bit.
+    [[ -n $sum && $(cat "$PREFIX/.mabi-identity" 2>/dev/null) == "$sum" ]] && wow64_view && return 0
     {
         printf 'Windows Registry Editor Version 5.00\n\n'
-        printf '[HKEY_LOCAL_MACHINE\\Software\\Wine\\Identity]\n'
-        [[ -n $(ident_get STORAGE_VENDOR) ]]  && printf '"StorageVendor"="%s"\n'  "$(ident_get STORAGE_VENDOR)"
-        [[ -n $(ident_get STORAGE_PRODUCT) ]] && printf '"StorageProduct"="%s"\n' "$(ident_get STORAGE_PRODUCT)"
-        [[ -n $(ident_get STORAGE_REVISION) ]] && printf '"StorageRevision"="%s"\n' "$(ident_get STORAGE_REVISION)"
-        [[ -n $(ident_get STORAGE_SERIAL) ]]  && printf '"StorageSerial"="%s"\n'  "$(ident_get STORAGE_SERIAL)"
-        [[ -n $(ident_get STORAGE_BUS) ]]     && printf '"StorageBusType"="%s"\n' "$(ident_get STORAGE_BUS)"
-        for ifi in $(sed -n 's/^ADAPTER=//p' "$IDENTF"); do
-            printf '\n[HKEY_LOCAL_MACHINE\\Software\\Wine\\Identity\\Adapter\\%s]\n' "$ifi"
-            [[ -n $(ident_get "ADAPTER_${ifi}_DESC") ]] &&
-                printf '"Description"="%s"\n' "$(ident_get "ADAPTER_${ifi}_DESC")"
-            [[ -n $(ident_get "ADAPTER_${ifi}_FRIENDLY") ]] &&
-                printf '"FriendlyName"="%s"\n' "$(ident_get "ADAPTER_${ifi}_FRIENDLY")"
-            [[ -n $(ident_get "ADAPTER_${ifi}_MAC") ]] &&
-                printf '"MacAddress"="%s"\n' "$(ident_get "ADAPTER_${ifi}_MAC")"
-        done
-        while IFS='=' read -r ifi v; do
-            [[ $ifi == SMBIOS_* ]] || continue
-            (( smbios = 1 ))
-        done <"$IDENTF"
-        if (( smbios )); then
-            printf '\n[HKEY_LOCAL_MACHINE\\Software\\Wine\\Identity\\SMBIOS]\n'
-            while IFS='=' read -r ifi v; do
-                [[ $ifi == SMBIOS_* ]] && printf '"%s"="%s"\n' "${ifi#SMBIOS_}" "$v"
-            done <"$IDENTF"
+        identity_reg_tree 'HKEY_LOCAL_MACHINE\Software'
+        identity_reg_tree 'HKEY_LOCAL_MACHINE\Software\WOW6432Node'
+        # CxSupportId ships as one fixed 16-byte blob in Wine's default prefix, so every prefix this build
+        # creates answers the same 16 bytes; Windows machines each have their own. Written into the view that
+        # already carries it -- this default prefix has no WOW6432Node\Microsoft\Windows\CurrentVersion, and
+        # creating one would move every 32-bit reader of CurrentVersion onto a new path for one value.
+        if [[ -n $(ident_get CX_SUPPORT_ID) ]]; then
+            printf '[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion]\n'
+            printf '"CxSupportId"=hex:%s\n' "$(ident_get CX_SUPPORT_ID | sed 's/../&,/g; s/,$//')"
+            printf '\n'
         fi
         printf '\n[HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName]\n'
         printf '"ComputerName"="%s"\n' "$(ident_get COMPUTERNAME)"
@@ -454,6 +488,7 @@ identity_write() { # identity_write - one reg import + one wineboot, then record
     # Start from an empty Identity tree: a value left over from an earlier identity.env (a disk revision
     # this file no longer sets, an adapter the host stopped having) is a stale answer, not a fallback.
     wine_env "$WINE" reg delete 'HKLM\Software\Wine\Identity' /f >/dev/null 2>&1
+    wine_env "$WINE" reg delete 'HKLM\Software\WOW6432Node\Wine\Identity' /f >/dev/null 2>&1
     out=$(wine_env "$WINE" reg import "Z:${reg//\//\\}" 2>&1)
     [[ $out != *'Unable to import'* ]] || { echo "identity    : reg import failed -- $out" >&2; return 1; }
     # wineboot is what copies ComputerName into ActiveComputerName and Hostname, and what re-reads the
@@ -470,9 +505,16 @@ identity_show() { # identity_show - what this prefix answers, and whether the ru
     [[ -f $IDENTF ]] || { echo "identity    : none yet -- '$0 play' draws one into $IDENTF"; return 0; }
     echo "identity    : $(ident_get COMPUTERNAME)  [$IDENTF]"
     echo "  runner    : $(identity_patched && echo "$RUNNER reads the Identity keys" || echo "$RUNNER is unpatched -- these keys stay unused")"
+    local view32
+    wow64_view && view32=present ||
+        view32="MISSING (a 32-bit client falls back to the values of this host; run: $0 identity apply)"
+    echo "  32-bit view: $view32"
     echo "  disk      : $(ident_get STORAGE_VENDOR) $(ident_get STORAGE_PRODUCT) rev $(ident_get STORAGE_REVISION) serial $(ident_get STORAGE_SERIAL) bus $(ident_get STORAGE_BUS)"
     vol=$(tr -dc '0-9A-Fa-f' <"$PREFIX/drive_c/.windows-serial" 2>/dev/null)
     echo "  C:\\ serial : ${vol:-none (Wine answers 0x43000000)} -- from $PREFIX/drive_c/.windows-serial"
+    [[ -n $(ident_get CX_SUPPORT_ID) ]] &&
+        echo "  CxSupportId: $(ident_get CX_SUPPORT_ID) (drawn)" ||
+        echo "  CxSupportId: Wine's shipped constant -- this identity predates the per-prefix value"
     for ifi in $(sed -n 's/^ADAPTER=//p' "$IDENTF"); do
         printf '  %-9s : %s\n' "$ifi" "$(ident_get "ADAPTER_${ifi}_DESC") (mac $(ident_get "ADAPTER_${ifi}_MAC"))"
     done
