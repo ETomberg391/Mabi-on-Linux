@@ -1789,10 +1789,13 @@ installer already fails that combination loudly instead of half-applying it (mea
 relinked 651 + 667 builtin dll links onto the h3 tree; later calls relink a handful more, idempotent for the same
 build). `mabinogi` still records h2.
 
-Still open: publish `runner-wine-12.0rc1-h3` (this box has no credential helper, token or ssh key, so the push
-and the release upload have to be the user's); the skeleton question — `dist/pfx-skeleton.tar.zst` is 627 M and
-carries Nexon's downloaded 247 M launcher runtime, so it is not a public release asset; the from-nothing blank
-login; h3's first long in-game session (running now, section below).
+**Published 2026-12-08 16:53:** release **`runner-wine-12.0rc1-h3`** carries `wine-12.0rc1-h3.tar.xz`
+(109 492 708 B) and its `.sha512sum`. Fetched without credentials the URL answers 200 with that content-length, the
+published hash is byte-equal to the local file, and `install_mabi_debian.sh`'s first fetch candidate
+(`<repo>/releases/download/runner-<name>/<name>.tar.xz`, `core/install_mabi_debian.sh:540`) is exactly that URL.
+`main` is pushed to `e1450f3`. Still open: the skeleton question — `dist/pfx-skeleton.tar.zst` is 599 M and carries
+Nexon's downloaded 247 M launcher runtime, so it is not a public release asset; the from-nothing blank login; and
+h3's first long in-game session (running now, section below).
 
 ## 16:35→ (12-08) — first in-game session on h3, and what h3 actually changes in the tree
 

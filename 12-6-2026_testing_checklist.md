@@ -274,8 +274,14 @@ disk serial and volume serial this account has been seen with for 4 h: UUID
 `02d580f8-72f9-4801-bc60-dbff2dd53a01`, system+chassis serial `SY0YDBT4K2VI`, chassis `GIGABYTE` / `1.0` /
 `To be filled by O.E.M.`, board asset tag `To be filled by O.E.M.`.
 
+**Superseded 2026-12-08 16:35:** those 00:09 values are no longer what the live prefix answers.
+`mabi-shipped/identity.env` now holds UUID `b5e7bb74-f55f-4526-afe7-c2f35654cf2f`, system+chassis serial
+`MEQ33XS3YZBO`, BIOS `GIGABYTE / FB11C / 07/15/2019`, board `AERO 15 X9 / 1.0`, and the probe on the running h3
+prefix returns exactly those in both bitnesses.
+
 Breaks NGS:
--
+- R07 (running) — `mabi-shipped` on h3 from 16:35:06, firmware table masked, nothing else flipped from the R00
+  configuration except the build; judged when the session ends.
 -
 
 Verdict:
@@ -353,8 +359,8 @@ Verdict:
 | R03-vk-layer | | | | | | | | | |
 | R04-identity | | | | | | | | | |
 | R05-control-d3dx9 | | | | | | | | | |
-| R06-h2 | | | | | | | | | |
-| R07-h3 | | | `start_mabi.sh runner wine-12.0rc1-h3` (SMBIOS table masked for both bitnesses) | | | | | | first h3 session; the h1/h2 rows above all ran with the firmware table unmasked |
+| R06-h2 | 2026-12-07 | 23:56 | `h1` → `h2` (rebuilt from a neutral path, same identity patch) | 21m | ended by us, no revocation | none | — | — | the build's clean record ends here: h1 had five sessions, this was h2's first and it was cut short by hand, so it is not a cut — see `ngs_status_report.md` §18 |
+| R07-h3 | 2026-12-08 | 16:35:06 | `start_mabi.sh runner wine-12.0rc1-h3` (SMBIOS table masked for both bitnesses) | running, watched by `h3-watch.log` | — | — | — | — | first h3 session; the h1/h2 rows above all ran with the firmware table unmasked. Only one functional file moved: `wine/x86_64-unix/ntdll.so` 669592 → 669696 |
 
 ## Suggested order and the build work that runs alongside it
 

@@ -282,11 +282,12 @@ design and the failure table.
 
 ## Roadmap
 
-Publish the built `wine-12.0rc1-h3` tarball with `./build/publish_runner.sh wine-12.0rc1-h3` (it uses a logged-in
-`gh` or `$GITHUB_TOKEN`, verifies the `sha512sum` first and tags the release `runner-wine-12.0rc1-h3`, which is the
-form the installer fetches from; `--print` shows the calls without making them). Rebuilding from source is
-`build/wine12-h1.sh` + `build/runner-tarball.sh`, 30-60 minutes on a box that cannot fetch the asset. Then run one
-from-scratch install against the published asset; the h3 long session itself is timed in `STATUS.md`. Versioned AppImage
+`wine-12.0rc1-h3` is published as release **`runner-wine-12.0rc1-h3`** (105 MB plus its `.sha512sum`): the
+installer's first download candidate is that release URL and `--check` verifies the hash. Publish a newer build the
+same way with `./build/publish_runner.sh <build>` — it checks the `sha512sum` first, uses a logged-in `gh` or
+`$GITHUB_TOKEN`, tags the release `runner-<build>`, and `--print` shows the calls without making them. Rebuilding
+from source is `build/wine12-h1.sh` + `build/runner-tarball.sh`, 30-60 minutes on a box that cannot fetch the asset.
+Next: one from-scratch install against the published asset; the h3 long session is timed in `STATUS.md`. Versioned AppImage
 releases; and a render-test of the window on a clean Debian box — Debian 13 ships WebKitGTK under a different
 soname (`webkitgtk-6.0`), so the `--check`/fallback chain has to be seen to work there rather than assumed. On
 the anti-cheat side the next measurements are in `12-6-2026_testing_checklist.md`: alternate the patched and
