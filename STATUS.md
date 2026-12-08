@@ -1902,3 +1902,14 @@ skeleton is now re-exported from **`mabi-shipped`** (the h3 prefix with a full l
 `install_mabi_debian.sh`'s `fetch_skeleton` downloads is named `pfx-skeleton.tar.zst.manifest`, and a stale copy of it
 sitting beside a new tarball makes every fresh install print `skeleton sha256 mismatch -- removing it` and fall back to
 the wineboot prefix. `export` now refreshes both forms from the same run.
+
+**End-to-end proof from the published asset (18:4x).** With `dist/pfx-skeleton.tar.zst` and both manifests moved out of
+the repo, private `XDG_CONFIG_HOME`, and one command: `install_mabi_debian.sh --dir ~/Games/mabi-c2 --client … --no-run`
+→ `published asset: …/releases/download/pfx-skeleton/pfx-skeleton.tar.zst` → `sha256 verified against the release
+manifest` → restore → Nexon's own `NexonLauncherSetup.exe` → `exit=0`. Then `play`: one `IsViewable` window titled
+`"Nexon Global Launcher"` (1024x698) from t=10 s through t=50 s, and `import -window 0x1400007` captures a **fully
+painted login page** — `LOG IN / CREATE AN ACCOUNT`, the email field, `CONTINUE`, Google/Facebook/Apple/X, the
+`© 2026 NEXON America` footer, with the DXVK FPS HUD live (`logs/c2-login.png`). A brand-new folder on this box now
+reaches the login screen with no manual step; `--no-skeleton` stays the only broken path, and the installer says out
+loud when it falls back to it. `import -window root` still fails on this desktop (`Resource temporarily unavailable`),
+so capture per-window ids, not the root.
