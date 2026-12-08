@@ -543,10 +543,11 @@ $('#dirBtn').onclick=async()=>{
   if(r.ok){ $('#dirInput').value=r.gamedir; pill($('#dirPill'),'',r.free+' free'); state(); }
 };
 dirShow();
-// `wine-12.0rc1-h1` is the build this project is verified on: build/wine12-h1.sh built it with
-// build/wine-12.0rc1-identity.patch, which is what lets a prefix answer with a machine identity of its own.
-// The label is the only thing here the page decides; every number beside it is core's.
-const VERIFIED={'wine-12.0rc1-h1':'patched (verified)'};
+// The patched builds this project runs on, and what each one masks. build/wine12-h1.sh builds them from upstream
+// 12.0-rc1 with build/wine-12.0rc1-identity.patch (registry / WMI-shaped machine identity) and
+// build/wine-12.0rc1-smbios.patch (the SMBIOS firmware table); h1 carries the first only. Kick timings live in
+// ngs_status_report.md, not on this page. The label is the only thing the page decides; every number beside it is core's.
+const VERIFIED={'wine-12.0rc1-h1':'identity patch (5 timed runs)','wine-12.0rc1-h2':'identity patch','wine-12.0rc1-h3':'identity + SMBIOS mask'};
 const rlabel=b=>`${b.name}${VERIFIED[b.name]?` · ${VERIFIED[b.name]}`:''} — ${b.wine||'wine ?'}${b.dxvk?', DXVK '+b.dxvk:', ships no DXVK'}`;
 async function runnerShow(){
   try{

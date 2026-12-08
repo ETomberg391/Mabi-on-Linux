@@ -175,7 +175,7 @@ nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi
 |---|---|---|
 | `MABI_CORE` | `<launcher dir>/core` (the AppImage sets it to the `core/` inside itself) | where the two core scripts live |
 | `MABI_GAMEDIR` | `~/Games/mabinogi` | the game folder: prefix, logs, toggles |
-| `MABI_RUNNER` | the saved `RUNNER=` setting, else `$GAMEDIR/pfx/.mabi-runner`, else `~/Games/runners/wine-12.0rc1-h1` | the wine build, for one command only — `start_mabi.sh runner NAME` or the Settings tab *saves* the choice |
+| `MABI_RUNNER` | `$GAMEDIR/pfx/.mabi-runner`, else the saved `RUNNER=` setting, else `~/Games/runners/wine-12.0rc1-h3` | the wine build, for one command only — the prefix's own marker wins, so a prefix is never driven by a build it was not created with; `start_mabi.sh runner NAME` or the Settings tab *saves* the choice |
 | `MABI_GPU` | the saved `GPUBUILD=` setting, else `~/Games/runners/GE-Proton11-16-x86_64` | which build's DXVK / vkd3d-proton / nvapi / ICU copies get pinned into the prefix; `start_mabi.sh gpupin NAME|default|follow` saves it |
 | `MABI_PORT` | `41777` | first port to try (+1…+3 after it) |
 | `MABI_VERSION` | `$PWD/version`, else `development` | header pill; `build/appimage.sh` writes that file |
@@ -282,9 +282,11 @@ design and the failure table.
 
 ## Roadmap
 
-Publish the rebuilt `wine-12.0rc1-h3` tarball as a release asset (the recipe is in `build/wine12-h1.sh` and
-`build/runner-tarball.sh`; the 30-60 minute build is the long pole for a box that cannot fetch it), then run one
-from-scratch install and one long session against it. Versioned AppImage
+Publish the built `wine-12.0rc1-h3` tarball with `./build/publish_runner.sh wine-12.0rc1-h3` (it uses a logged-in
+`gh` or `$GITHUB_TOKEN`, verifies the `sha512sum` first and tags the release `runner-wine-12.0rc1-h3`, which is the
+form the installer fetches from; `--print` shows the calls without making them). Rebuilding from source is
+`build/wine12-h1.sh` + `build/runner-tarball.sh`, 30-60 minutes on a box that cannot fetch the asset. Then run one
+from-scratch install against the published asset; the h3 long session itself is timed in `STATUS.md`. Versioned AppImage
 releases; and a render-test of the window on a clean Debian box — Debian 13 ships WebKitGTK under a different
 soname (`webkitgtk-6.0`), so the `--check`/fallback chain has to be seen to work there rather than assumed. On
 the anti-cheat side the next measurements are in `12-6-2026_testing_checklist.md`: alternate the patched and
