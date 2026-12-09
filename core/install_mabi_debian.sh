@@ -322,6 +322,16 @@ else
   [ -n "$GPU" ] || GPU=$RUNNERS/$GPU_NAME
 fi
 [[ $GPU == /* ]] || GPU="$RUNNERS/$GPU"
+# Two saved values can name a GPU build nothing is able to supply: an experiment build, or a path in a scratch
+# runners folder. Measured 2026-12-09: `GPUBUILD=…/ship-runners/wine-12.0rc1-h4t` (present on disk, never
+# published) sent a fresh install's step 3 looking for a `runner-wine-12.0rc1-h4t` asset that does not exist, and
+# the install died there on a box that needed no second download at all. The GPU build only has to provide dll
+# copies, so a saved name outside $RUNNERS, or one that carries no DXVK, is dropped: the first for the release's
+# own pairing, the second for the wine build. Only --gpu-build / $MABI_GPU named explicitly is honoured as given.
+if [[ $GPU != "$RUNNERS"/* ]] && [ $GPU_GIVEN = 0 ] && [ -z "${MABI_GPU:-}" ]; then
+  note "saved GPU build ${GPU##*/} is outside $RUNNERS -- this install uses $GPU_NAME's copies"
+  GPU=$RUNNERS/$GPU_NAME
+fi
 [ -d "$GPU/files/lib/wine/dxvk" ] || GPU=$RUNNER
 WINE=$RUNNER/files/bin/wine
 WINESERVER=$RUNNER/files/bin/wineserver
