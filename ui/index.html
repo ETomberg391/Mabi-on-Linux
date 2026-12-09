@@ -543,11 +543,17 @@ $('#dirBtn').onclick=async()=>{
   if(r.ok){ $('#dirInput').value=r.gamedir; pill($('#dirPill'),'',r.free+' free'); state(); }
 };
 dirShow();
-// The patched builds this project runs on, and what each one masks. build/wine12-h1.sh builds them from upstream
-// 12.0-rc1 with build/wine-12.0rc1-identity.patch (registry / WMI-shaped machine identity) and
-// build/wine-12.0rc1-smbios.patch (the SMBIOS firmware table); h1 carries the first only. Kick timings live in
-// ngs_status_report.md, not on this page. The label is the only thing the page decides; every number beside it is core's.
-const VERIFIED={'wine-12.0rc1-h1':'identity patch (5 timed runs)','wine-12.0rc1-h2':'identity patch','wine-12.0rc1-h3':'identity + SMBIOS mask'};
+// The patched builds this project runs on, and what each one masks. build/wine12-h1.sh builds them from
+// upstream 12.0-rc1 from three patches: wine-12.0rc1-identity.patch (registry / WMI-shaped machine identity),
+// wine-12.0rc1-smbios.patch (the SMBIOS firmware table) and wine-12.0rc1-env.patch (stop importing the Unix
+// environment into the block a Windows process is handed). h1 carries the first only; h3 adds the second; h4
+// adds the third and is what a fresh install gets. Measured with tools/envdump.c built 32-bit, one run per
+// prefix on this box: an h3 block holds 155 variables (DISPLAY, DBUS_SESSION_BUS_ADDRESS, LD_LIBRARY_PATH,
+// SSH_AUTH_SOCK, XAUTHORITY, USER, WINE_HOST_*), an h4 block holds 43. Not clean yet: 11 of those 43 are
+// Wine's own names (WINELOADER, WINEHOMEDIR, WINEUSERNAME …) whose values name the layer and the account, so
+// the honest label is what the patch does, not "invisible". Kick timings live in ngs_status_report.md, not on
+// this page. The label is the only thing the page decides; every number beside it is core's.
+const VERIFIED={'wine-12.0rc1-h1':'identity patch (5 timed runs)','wine-12.0rc1-h2':'identity patch','wine-12.0rc1-h3':'identity + SMBIOS mask','wine-12.0rc1-h4':'identity + SMBIOS + no Unix environment (43 vars vs 155)'};
 const rlabel=b=>`${b.name}${VERIFIED[b.name]?` · ${VERIFIED[b.name]}`:''} — ${b.wine||'wine ?'}${b.dxvk?', DXVK '+b.dxvk:', ships no DXVK'}`;
 async function runnerShow(){
   try{

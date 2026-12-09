@@ -22,7 +22,10 @@ HERE=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 APP=mabinogi
 ARCH=x86_64
-VERSION=${1:-$(date -u +%Y%m%d)}
+# The version has to be given, not defaulted. It is written to $APPDIR/version (line 76), which mabi-launcher.sh
+# reads into MABI_VERSION (line 47) and the launcher UI prints in its header and probe output. With a date
+# default, a build someone forgot to label shipped an About line saying 20261209 next to a release tagged v1.0.8.
+VERSION=${1:?usage: build/appimage.sh v1.0.9}
 APPDIR=$HERE/AppDir
 DIST=$ROOT/dist
 TOOL=$HERE/tools/appimagetool.AppImage
