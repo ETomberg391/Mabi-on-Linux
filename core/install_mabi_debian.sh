@@ -355,6 +355,18 @@ case " ${ID:-} ${ID_LIKE:-} " in
   *) die "${PRETTY_NAME:-unknown distro} is not Debian-family; this script only handles apt systems" ;;
 esac
 command -v apt-get >/dev/null || die "apt-get not found"
+# The published runner is an x86_64 build: files/lib/wine carries x86_64-unix .so files and
+# x86_64-windows / i386-windows PE images, nothing for arm64 or armhf. On such a kernel wine cannot
+# start at all, and if binfmt/Box64 gets a session up anyway, the launcher paints its own window frame
+# and never the page - the same symptom the prefix layer is blamed for, from a wall no prefix can fix.
+case $(uname -m) in
+  x86_64) ok "x86_64 - the architecture the published runner is built for" ;;
+  *)
+    bad "$(uname -m): the published runner (wine-12.0rc1-h3) is x86_64-only"
+    fix "run this on an x86_64 install; a translated session (Box64/FEX) is not covered by these scripts"
+    [ "$CHECK_ONLY" = 1 ] && PROBLEMS=$((PROBLEMS+1)) || die "wrong architecture for the published runner"
+    ;;
+esac
 # Three ways to get the administrator password, in this order. Everything privileged goes through
 # as_root, so this is the one place that decides how.
 #   terminal            started from a terminal: sudo prompts there, as always

@@ -133,6 +133,15 @@ esac
 case $GPU_BUILD in ''|"$RUNNER") GPU_BUILD=$RUNNER ;; *) [[ -d $GPU_BUILD/files/lib/wine/dxvk ]] || GPU_BUILD=$RUNNER ;; esac
 WINE="$RUNNER/files/bin/wine"
 WINESERVER="$RUNNER/files/bin/wineserver"
+
+# The runner holds x86_64 and i386 binaries only. Name the architecture wall here, because the symptom it
+# produces - the launcher's frame plus a DXVK HUD crawling at ~0.2 fps, the page body never arriving -
+# is otherwise indistinguishable from a prefix or d3d pin problem.
+if [[ $(uname -m) != x86_64 ]]; then
+  printf 'note  : this runner is x86_64-only and this kernel reports %s. If a translated session (binfmt,\n' "$(uname -m)"
+  printf '        Box64) started it anyway, expect exactly this: window frame and HUD paint, the page never\n'
+  printf '        loads. Nothing in the prefix changes that -- see README (Requirements).\n' >&2
+fi
 WT="$RUNNER/protonfixes/winetricks"
 EXE="$PREFIX/drive_c/Program Files (x86)/Nexon/Nexon Launcher/nexon_launcher.exe"
 # The set below is exactly what the installs verified working on this box run the launcher with
