@@ -302,15 +302,15 @@ design and the failure table.
 
 ## Roadmap
 
-`wine-12.0rc1-h3` is published twice — as its own release **`runner-wine-12.0rc1-h3`** and inside the current app
-release **v1.0.7** (105 MB plus its `.sha512sum`). The installer's first download candidate is that release URL
-and `--check` verifies the hash. Publish a newer build the same way with `./build/publish_runner.sh <build>` — it
+`wine-12.0rc1-h3` is published as its own release, **`runner-wine-12.0rc1-h3`** (105 MB plus its `.sha512sum`); the
+app releases carry the launcher only. The installer's first download candidate is that release URL, and `--check`
+verifies the hash. Publish a newer build the same way with `./build/publish_runner.sh <build>` — it
 checks the `sha512sum` first, uses a logged-in `gh` or
 `$GITHUB_TOKEN`, tags the release `runner-<build>`, and `--print` shows the calls without making them. Rebuilding
 from source is `build/wine12-h1.sh` + `build/runner-tarball.sh`, 30-60 minutes on a box that cannot fetch the asset.
 The from-scratch install against the published asset is measured (`tools/ship_test.sh`, 2026-12-09): it downloads
 `wine-12.0rc1-h3`, builds the prefix from nothing, fetches the core fonts, and paints at 16.9 % bright pixels in
-the page band. The h3 long session is timed in `STATUS.md`. The AppImage is out as **v1.0.7** (2026-12-09,
+the page band. The h3 long session is timed in `STATUS.md`. The AppImage is out as **v1.0.8** (2026-12-09,
 `releases/latest` points at it); what is left is a render-test of the window on a clean Debian box — Debian 13 ships
 WebKitGTK under a different
 soname (`webkitgtk-6.0`), so the `--check`/fallback chain has to be seen to work there rather than assumed. On
