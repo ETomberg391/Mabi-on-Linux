@@ -137,6 +137,40 @@ restore)
   rm -f "$PFX/dosdevices/y:" "$PFX/dosdevices/y::"
   ln -sfn ../drive_c "$PFX/dosdevices/c:"
   ln -sfn / "$PFX/dosdevices/z:"
+  # The captured prefix keeps most system dlls as *absolute* symlinks into the runner that exported it:
+  # /home/dundell/Games/runners/wine-12.0rc1-h3/files/lib/wine/x86_64-windows/kernel32.dll. On another box,
+  # another home directory or another runner name, every one of those targets is missing. Wine then either
+  # dies on kernel32 (c0000135) or falls back to its own builtin - for the d3d pair that means the 1749435 B
+  # i386 d3d9 instead of DXVK's 7483392 B, which is the launcher painting frame + HUD and never the page.
+  # Re-point each link by basename and arch tree, and drop what this runner cannot serve rather than leaving
+  # it dangling: the capture still carries dwproton-10.0-26 leftovers (system32 msvcr70.dll) that no
+  # published runner ships. The files that gate the login page - d3d9, dxgi, d3d11 in both trees, and
+  # system32/d3dx9_43.dll - are real bytes inside the tarball, so this pass never touches them.
+  RUN=${GOLDEN_RUNNER:-}
+  [[ -n $RUN || ! -f $DEST/.mabi-runner ]] || RUN=$(<"$DEST/.mabi-runner")
+  if [[ -n $RUN && -d $RUN/files/lib/wine ]]; then
+    repointed=0 dropped=0 kept=0
+    for tree in system32 syswow64; do
+      arch=x86_64-windows
+      [[ $tree == syswow64 ]] && arch=i386-windows
+      src=$RUN/files/lib/wine/$arch
+      while IFS= read -r link; do
+        name=${link##*/}
+        if [[ $(readlink "$link") == "$RUN"/files/* ]]; then kept=$((kept + 1)); continue; fi
+        if [[ -f $src/$name ]]; then
+          ln -sfn "$src/$name" "$link"; repointed=$((repointed + 1))
+        else
+          rm -f "$link"; dropped=$((dropped + 1))
+        fi
+      done < <(find "$PFX/drive_c/windows/$tree" -maxdepth 1 -type l 2>/dev/null)
+    done
+    ok "system-dll links: $repointed re-pointed at ${RUN##*/}, $kept already correct, $dropped not served by this runner"
+    if (( dropped > 0 )); then
+      note "dropped names fall back to Wine builtins; the installer's own pinning step re-adds the ones that matter as real files"
+    fi
+  else
+    note "no GOLDEN_RUNNER: the restored prefix keeps the exporting box's absolute dll links (broken on any other path)"
+  fi
   # MachineGuid is the one identity value baked into the captured hives: left alone, every restored
   # copy answers with the exporting machine's GUID (measured: the golden restore carried 2e6340f2-…
   # while a wineboot prefix makes its own). MAC, disk serial, hostname and the C:\ volume serial are

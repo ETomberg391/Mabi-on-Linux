@@ -111,6 +111,49 @@ today. Another writer had `core/start_mabi.sh` open mid-rewrite at 19:32 and the
 the half-written file. The current file parses and equals HEAD, but a long-running loop that re-invokes
 `start_mabi.sh` is broken by an in-place edit - keep the temp-file + `mv` discipline noted at 00:10.
 
+### 19:5x - the runner is complete, the skeleton is a second layer, and its dll links were box-local
+
+Asked whether `wine-12.0rc1-h3` was supposed to carry everything. Audited it rather than remembered it:
+
+| what h3 carries (measured) | evidence |
+|---|---|
+| the NGS-compliance masking | `.mabi-build` records `patch wine-12.0rc1-identity.patch md5 f36f6323…`, the upstream tarball sha512, and the hardened flags (`-fno-ident -g0 --build-id=none -ffile-prefix-map`); `ntdll.so` answers 8 hits for the identity/SMBIOS/`VolumeInformation` strings; `iphlpapi.dll` patched in both arch trees |
+| both arch trees of Wine | `i386-windows` 1088 files / 761 M, `x86_64-windows` 997 files / 780 M |
+| the GPU layer | DXVK `d3d9` `dxgi` `d3d11` `d3d10core` in both trees (i386 `d3d9` 1 749 435 B is Wine's builtin, not DXVK's - that number is the tell for a broken pin) |
+| the CRT and D3X9 set the game wants | `msvcr70/71` (i386), `vcruntime140`, `d3dx9_24/31/42/43`, `xaudio2_8`, `x3daudio1_7`, `xactengine3_7`, `d3dcompiler_43` - all present. Absent by design: `kerberos`, `nvcuda`, `opencv_*` (no CUDA on this stack) |
+
+What a runner cannot carry is the **prefix** layer, and that is the whole reason the blank page stayed open
+for so long. The login page is gated by bytes inside the prefix, not by the runner:
+`syswow64/d3d9.dll` 7 483 392 B and `syswow64/dxgi.dll` 5 566 464 B (DXVK i386, real files),
+`system32/d3d9.dll` 6 615 040 / `dxgi.dll` 4 911 104, and `system32/d3dx9_43.dll` 2 401 112 B (the client's
+own Windows copy). Those ship in `pfx-skeleton.tar.zst`, together with the hives that carry the state a
+from-nothing prefix never produces - the six failed transplant arms that proved it are above.
+
+The defect that hid in that design: the skeleton stores 1531 of its system dlls as **absolute symlinks into
+the runner that exported it** - `/home/dundell/Games/runners/wine-12.0rc1-h3/files/lib/wine/…`, and two into
+`dwproton-10.0-26-x86_64`, which no published runner ships. `restore` only rebuilt the `dosdevices` links, so
+on a box with a different path, home or runner name every one of those targets is missing: Wine either dies on
+`kernel32` (`c0000135`) or falls back to its own builtins - i386 `d3d9` 1 749 435 B instead of 7 483 392 B -
+which is precisely "frame + title bar + FPS HUD paint, `create_window => main`, no `did-finish-load main`".
+
+Fixed: `restore` now takes `GOLDEN_RUNNER` (the installer passes `$RUNNER`) and re-points every link by
+basename and arch tree (`system32`→`x86_64-windows`, `syswow64`→`i386-windows`), dropping the names the local
+runner cannot serve instead of leaving them dangling. A/B on this box, with the runner relocated to
+`/tmp/gt/runners/wine-12.0rc1-h3-moved`:
+
+| | no `GOLDEN_RUNNER` (what v1.0.6 does) | with `GOLDEN_RUNNER` |
+|---|---|---|
+| links pointing at the exporting box | 1531 of 1531 | 0 |
+| dangling after restore | 22 (this box's path happened to match; on another path it is all 1531) | **0** (1428 links, 103 unsupported names dropped) |
+| the four gate files | untouched real bytes | untouched real bytes - 6 615 040 / 7 483 392 / 5 566 464 / 2 401 112 |
+| `wine cmd /c ver` on the relocated runner | answers (path matched) | answers, `exit=0` |
+
+For a new box, the three numbers that decide whether it is the prefix layer or the GPU layer:
+`stat -Lc '%s %n' pfx/drive_c/windows/syswow64/{d3d9,dxgi}.dll` (7 483 392 / 5 566 464 = correct, 1 749 435 =
+Wine builtin = the blank page), `find pfx/drive_c/windows/{system32,syswow64} -xtype l | wc -l` (0 = links
+fine), and `uname -m` + a Vulkan probe: the published runner is **x86_64 only**, so on aarch64 the launcher's
+GPU process has nothing to render with, and the same symptom shows up no matter what the prefix holds.
+
 ## A *fresh* prefix still paints only the launcher frame — measured 2026-12-07 21:40→22:00
 
 A from-nothing install (`install_mabi_debian.sh --client …` into `~/Games/mabi-e2e`, runner drawn from the

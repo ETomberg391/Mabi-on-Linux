@@ -722,7 +722,7 @@ else
   fi
   if [ "$USE_SKELETON" = 1 ]; then
     note "restoring $PREFIX from the verified prefix skeleton ${SKELETON##*/}"
-    GOLDEN_TARBALL=$SKELETON "$REPO/core/golden_prefix.sh" restore "$GAMEDIR" || die "skeleton restore failed"
+    GOLDEN_TARBALL=$SKELETON GOLDEN_RUNNER=$RUNNER "$REPO/core/golden_prefix.sh" restore "$GAMEDIR" || die "skeleton restore failed"
   else
     note "no prefix skeleton available, so this prefix is built from nothing -- measured seven times NOT to paint the login page: the launcher opens its frame, the HUD paints, and the page body stays empty"
     SEED=$RUNNER/files/share/default_pfx
