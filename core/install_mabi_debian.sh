@@ -168,8 +168,31 @@ ask_yn() { # ask_yn <question> <default y|n> - the capital is the default; anyth
   printf '%s\n' "$reply" >&2
   printf '%s' "$reply"
 }
-winpath() { # winpath <host-path> - the same path as Wine sees it, Z: being the host root
-  printf 'Z:%s' "${1//\//\\}"
+winpath() { # winpath <host-path> - how a Windows process in this prefix addresses this folder
+  local p=$1 q
+  case $p in
+    "$PREFIX/drive_c"/*) q=${p#"$PREFIX/drive_c"}; printf 'C:%s' "${q//\//\\}"; return ;;
+  esac
+  if [ -L "$PREFIX/dosdevices/d:" ] && [ "$(readlink -f "$PREFIX/dosdevices/d:")" = "$p" ]; then
+    printf 'D:'; return
+  fi
+  printf 'Z:%s' "${p//\//\\}"
+}
+map_client_drive() { # map_client_drive <host-dir> - a client folder outside drive_c needs a drive letter
+  # of its own: with the unix root gone there is no Z:\home\... to spell it with, and a data drive on D:
+  # is an ordinary thing for a Windows machine to have.
+  local d=$1
+  case $d in "$PREFIX/drive_c"/*) return 0 ;; esac
+  [ "${ZDRIVE:-0}" = 1 ] && return 0
+  mkdir -p "$PREFIX/dosdevices"
+  # Both forms have to go. The verified skeleton carries a cdrom entry `d::` -> /dev/sda, and mountmgr reads
+  # one mapping per letter: with `d::` in place a fresh `d:` symlink is deleted at the next wineserver start and
+  # D: never appears (measured on mabi-h4e2e: the link vanished after `wine cmd /c ver`, and `if exist D:\`
+  # answered MISSING; with `d::` removed the same link survived, D: answered EXISTS, and a file written to D:\
+  # landed in the client folder). Deleting the entry also stops Wine auto-mounting this box's disk under another
+  # letter, which it did: after the delete a new `e::` -> /dev/sda showed up on its own.
+  rm -f "$PREFIX/dosdevices/d:" "$PREFIX/dosdevices/d::"
+  ln -s "$d" "$PREFIX/dosdevices/d:" || { bad "could not map $d as D:"; return 1; }
 }
 
 # ------------------------------------------------------------------ arguments
@@ -183,6 +206,7 @@ while [ $# -gt 0 ]; do
     --skip-launcher)  SKIP_LAUNCHER=1; shift ;;
     --skeleton)       SKELETON=$2; shift 2 ;;
     --no-skeleton)    NO_SKELETON=1; shift ;;
+    --zdrive)         ZDRIVE=1; shift ;;
     --check)          CHECK_ONLY=1; RUN_AT_END=0; shift ;;
     --no-run)         RUN_AT_END=0; shift ;;
     --vc-verbs)       VC_VERBS=1; shift ;;
@@ -700,6 +724,19 @@ if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x8
 else
   note "smbios: $RUNNER_NAME builds the firmware table from /sys/class/dmi, so a client that parses the table itself still sees this machine's BIOS, board and type-1 UUID"
 fi
+# The third patch sits in a component nothing greps: it stops Wine importing this box's Unix environment into
+# the application's environment block. The patch removes code, so there is no marker string to look for and the
+# only thing checkable from outside is the build's own record; the thing that decides it is tools/envdump.c,
+# built 32-bit. Measured in mabi-z with that probe: the h3 block carries **158 variables** (DISPLAY,
+# DBUS_SESSION_BUS_ADDRESS, GDK_BACKEND, GTK_MODULES, DRI_PRIME, CI, CARGO_*, the whole COSMIC_PANEL_* set) and
+# the h4 block carries **44**, all Windows-shaped. No Windows desktop session has a D-Bus address in a game.
+if grep -qs 'env\.patch' "$RUNNER/.mabi-build" 2>/dev/null; then
+  ok "env: $RUNNER_NAME's build record lists the environment patch"
+elif [ -f "$RUNNER/.mabi-build" ]; then
+  note "env: $RUNNER_NAME's build record lists no environment patch -- the game process inherits this box's Unix environment; confirm with build/probe/envdump32.exe (tools/envdump.c) and rebuild with build/wine-12.0rc1-env.patch"
+else
+  note "env: $RUNNER holds no .mabi-build record, so what it was compiled with cannot be checked from here"
+fi
 ok "gpu dlls from ${GPU##*/} ($(cat "$GPU/files/lib/wine/dxvk/version" 2>/dev/null))"
 if [ -x "$WINETRICKS" ]; then
   ok "winetricks: $WINETRICKS ($("$WINETRICKS" --version 2>/dev/null | head -1))"
@@ -787,6 +824,55 @@ fi
 # --runner switch keeps the record honest; --check reports and changes nothing, so it must not
 # rewrite it - a dependency check would otherwise move an existing prefix onto another build.
 [ "$CHECK_ONLY" = 1 ] || printf '%s\n' "$RUNNER" >"$PREFIX/.mabi-runner"
+# The unix-root drive is the loudest thing about a prefix. While dosdevices/z: -> / exists, a Windows
+# process can read `/etc/passwd`, read this prefix's own hives (47 `Software\Wine` entries in user.reg
+# alone), and list `C:` and `Z:` as the machine's drives - one `if exist z:\etc\passwd` answers
+# "Linux". Deleting the link is enough: mountmgr recreates the com ports and the raw `d::` disk link,
+# but not Z: (measured 2026-12-09). `--zdrive` keeps it for debugging or for a client folder that has
+# to sit outside drive_c, which is otherwise mapped to D: instead.
+if [ "$CHECK_ONLY" = 1 ]; then
+  if [ -L "$PREFIX/dosdevices/z:" ]; then
+    bad "the unix-root drive is mounted: a process in this prefix can read $PREFIX and the whole host tree"
+    fix "rm -f \"$PREFIX/dosdevices/z:\" -- core/start_mabi.sh does this on every play unless the prefix carries .mabi-zdrive"
+    PROBLEMS=$((PROBLEMS + 1))
+  else
+    ok "unix-root drive not mounted (a process here cannot reach the host filesystem)"
+  fi
+  # HKCU\Volatile Environment is per-session state that the hive keeps, and Wine replays it into the
+  # environment block of every process in the prefix. A name left there by an old session - this box has
+  # carried DXVK_ENABLE_NVAPI=1 there - is therefore visible to every process forever, and DXVK_ENABLE_NVAPI
+  # additionally changes what DXVK reports about the GPU. core/start_mabi.sh clears the key on play.
+  stale=$(awk '/^\[Volatile Environment\]/{f=1;next} f && /^\[/{f=0} f' "$PREFIX/user.reg" 2>/dev/null |
+          grep -oE '"(DXVK|VK_|PROTON|__NV|__GL|__VK|MESA|WINE)[A-Z_]*"=' | tr -d '"' | sort -u | tr '\n' ' ')
+  if [ -n "$stale" ]; then
+    bad "HKCU\\Volatile Environment replays compatibility-layer names into every process here: $stale"
+    fix "core/start_mabi.sh play clears the key, or: \"$RUNNER/files/bin/wine\" reg delete 'HKCU\\Volatile Environment' /f"
+    PROBLEMS=$((PROBLEMS + 1))
+  else
+    ok "HKCU\\Volatile Environment holds no compatibility-layer names"
+  fi
+elif [ "${ZDRIVE:-0}" = 1 ]; then
+  mkdir -p "$PREFIX/dosdevices"
+  [ -e "$PREFIX/dosdevices/z:" ] || ln -s / "$PREFIX/dosdevices/z:"
+  : >"$PREFIX/.mabi-zdrive"
+  ok "unix-root drive kept (--zdrive)"
+else
+  rm -f "$PREFIX/dosdevices/z:" "$PREFIX/.mabi-zdrive"
+  ok "unix-root drive removed from this prefix (no Z: for a process to walk the host with)"
+fi
+# A prefix also inherits device links, and Wine mounts any block device it can reach: the verified skeleton
+# carries `d::` -> /dev/sda, and after that one was deleted mabi-h4e2e grew an `e::` -> /dev/sda by itself on
+# the next wineserver start. A Windows process in the prefix can open those (`\\.\E:`), so this is a fact about
+# the machine and a path to the host's raw disk at once. Only `?:`-style device links go; a mapped data drive
+# is `d:`, which map_client_drive lays down and winpath reads.
+removed=''
+for dev in "$PREFIX"/dosdevices/*::; do
+  [ -L "$dev" ] || continue
+  case $(readlink -f "$dev") in
+      /dev/*) rm -f "$dev"; removed="$removed ${dev##*/}" ;;
+  esac
+done
+[ -n "$removed" ] && note "inherited block-device links removed:$removed -- clearing what the skeleton left in the way of D:. Wine re-mounts a block device it can see on its own (measured: an e:: -> /dev/sda came back on the next start), so a prefix is not closed against host devices from here."
 # The GPU pairing is a *setting*, not a prefix marker: core/start_mabi.sh and the web interface read the
 # GPUBUILD line, so recording it here is what makes this install and the next `play` pin the same dlls.
 if [ "$CHECK_ONLY" != 1 ] && ! setting_set GPUBUILD "$GPU"; then
@@ -1013,12 +1099,18 @@ else
     fi
   fi
   [ -f "$setup" ] || die "no installer at $setup"
-  # winpath turns a relative --launcher-setup into "Z:cache\NexonLauncherSetup.exe", which wine
-  # cannot open ("wine: failed to open", and stage 5 ends with an empty launcher directory).
   setup=$(realpath "$setup")
   ok "installer: $setup ($(stat -c %s "$setup") bytes)"
+  # A path outside drive_c is only reachable from inside the prefix through a drive letter, and these prefixes
+  # have no Z: -- stage 4 removes the unix-root drive on purpose, so nothing the game can run can walk the host.
+  # Handed a Z:\ path wine answers "wine: failed to open …", and stage 5 then ends with an empty launcher
+  # directory. Same rule as start_mabi.sh's registry imports: hand the Windows process a C:\ path, which means
+  # putting the file where C: ends.
+  mkdir -p "$PREFIX/drive_c/windows/tmp" || die "cannot create $PREFIX/drive_c/windows/tmp"
+  cp "$setup" "$PREFIX/drive_c/windows/tmp/NexonLauncherSetup.exe" ||
+      die "cannot stage the installer inside $PREFIX"
   note "running the NSIS installer silently (/S) - it also registers the NGS anti-cheat service"
-  wine_run "$(winpath "$setup")" /S >"$LOGS/launcher-setup.log" 2>&1
+  wine_run 'C:\windows\tmp\NexonLauncherSetup.exe' /S >"$LOGS/launcher-setup.log" 2>&1
   # What NSIS lays down is only the bootstrap: nexon_launcher.exe, Uninstall.exe, logo, notices --
   # 4 files, 11 MB, measured on a clean prefix that was left alone for 300 s afterwards. Everything
   # under bin/ (the launcher's runtime, nexon_client, ~250 MB in the verified prefix) is fetched by
@@ -1038,13 +1130,14 @@ else
   WINEPREFIX="$PREFIX" "$WINESERVER" -k >/dev/null 2>&1
   sleep 2
   pfx_settle
+  rm -f "$PREFIX/drive_c/windows/tmp/NexonLauncherSetup.exe"   # the staged copy; NSIS is done with it
   if [ -f "$LAUNCHER" ]; then
     ok "launcher bootstrap installed: $LAUNCH_DIR ($(find "$LAUNCH_DIR" -type f | wc -l) files, $(du -sh "$LAUNCH_DIR" | cut -f1))"
     note "core/start_mabi.sh play starts it; the first run downloads bin/ (launcher runtime + client, ~250 MB)"
   else
     tail -12 "$LOGS/launcher-setup.log"
     bad "no launcher at $LAUNCHER after the silent install ($(find "$LAUNCH_DIR" -type f 2>/dev/null | wc -l) file(s) in $LAUNCH_DIR)"
-    note "some NSIS builds need the wizard: ./core/start_mabi.sh wine 'Z:\\...\\NexonLauncherSetup.exe'"
+    note "some NSIS builds need the wizard: ./core/start_mabi.sh wine 'C:\\windows\\tmp\\NexonLauncherSetup.exe' (the installer is staged there by this step)"
     die "launcher install failed"
   fi
 fi
@@ -1092,6 +1185,12 @@ elif [ -n "$CLIENT_DIR" ]; then
   # An explicit --client is the answer to the question, so it wins over what happens to be on disk;
   # a client found somewhere else is reported, never moved.
   client=$CLIENT_DIR
+  # A client folder outside drive_c needs a drive letter, and Z: is gone from these prefixes on purpose: this
+  # is the branch a non-interactive install (the launcher UI, a script) takes, and without the mapping the
+  # instruction printed below names a Z:\ path that no process in the prefix can open. Measured on
+  # mabi-h4e2e: it printed `set the install path to Z:\home\dundell\Games\mabi-h4e2e\client` with no d: link in
+  # dosdevices at all, while the interactive branch maps the same folder as D:.
+  map_client_drive "$client"
   if [ -f "$client/appdata/Client.exe" ]; then
     ok "client folder: $client ($(du -sh "$client" 2>/dev/null | cut -f1)) -- the launcher verifies and patches it on Play"
   else
@@ -1119,6 +1218,7 @@ elif [ -t 0 ]; then
     client=$(ask "Download the client into which folder" "$INSTALL")
     client=${client/#\~/"$HOME"}
     mkdir -p "$client" || die "cannot create $client"
+    map_client_drive "$client"
     ok "client folder ready: $client"
     note "log in, click Install, and set the launcher's path to $(winpath "$client")"
   fi

@@ -1,4 +1,4 @@
-# Status — 2026-12-06 → 12-08
+# Status — 2026-12-06 → 12-09
 
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
@@ -15,6 +15,53 @@ and `core/README.md`.
 | 16 GB game client in the default folder | downloaded: `pfx/drive_c/Nexon/Library/mabinogi` (16 GB), launcher up and rendering on `GE-Proton11-16` |
 | 3D world once inside the game | **textured on `wine-12.0rc1` as well, 2026-12-06 01:09** — the untextured world is Wine's *builtin* `d3dx9_43` pulling `wined3d` into the client beside DXVK. The fix is **script state now** (`GAME_OWNED` + `link_game_dlls`, landed ~09:00): `status` reports `d3dx9_43 : 2401112 bytes, the client's own Windows copy, pinned native` and every route gets it |
 | wine build in use | `~/Games/runners/wine-12.0rc1-h1` (`wine-12.0-rc1`, built from `~/Games/build/wine-12.0rc1` with `build/wine-12.0rc1-identity.patch`, hardened flags: `-fno-ident`, no build-id, `-ffile-prefix-map`, `-O2 -g0`), GPU dlls from `GE-Proton11-16`'s DXVK 3.2-11. **The saved pair is now this one** — `runner wine-12.0rc1-h1` flipped it and re-pinned 651+668 links. Audited 2026-12-07 23:1x: the UTF-16 `Identity` marker is present in `iphlpapi.dll` in *both* arch trees and `ntdll.so` carries the `smbios` / `VolumeInformation` / `machine-id` strings, but `.mabi-build` is missing and the tree is dated **12-06 10:11** against a patch last committed **12-07 07:42** — one revision behind. Rebuilding as `wine-12.0rc1-h2` from a neutral build root/prefix (`MABI_BUILDDIR=/var/tmp/mabi-build MABI_BUILD_PREFIX=/opt/mabinogi-runner`) so nothing about this machine is baked into a published asset; h1 stays as the fallback. `ngs_status_report.md` §17 |
+
+## 2026-12-09 — the version surface needs no patch, two import bugs that could ship a prefix with no identity, and `h4`
+
+**The Windows version a process reports comes from the hive, not from a patch.** `ntdll`'s
+`version_init()` → `get_nt_registry_version()` reads
+`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` and writes `OSMajorVersion` / `OSBuildNumber` into the
+PEB, so the registry is the single source of truth — but `wine.inf` seeds that key in **both WoW64 views**,
+and the 32-bit copy is what a 32-bit caller reads. Measured on `mabi-z` with a 32-bit probe: after writing
+only the 64-bit view to 22631 the PEB still said `OS 10.0 build 19045`; writing the WOW6432Node copy moved
+it to 22631; `identity win10` moved it back to 19045. No h5 build is needed for this axis. `start_mabi.sh`
+now has `identity win10|win11` (22631/23H2 vs 19045/22H2, all of `CurrentBuild`, `CurrentBuildNumber`,
+`DisplayVersion`, `BuildLab`, `BuildLabEx`, `UBR`, `ReleaseId`, `EditionId`, `ProductName`, `ProductId`,
+plus the 10.0 major/minor pair), writes both views, and `MABI_WINDOWS=` picks what a fresh prefix draws.
+**The default stays win10**, because 19045 is what `wine.inf` writes itself and what every session in the
+run log ran at — the switch is available, not assumed.
+
+**`identity_write` could wipe a prefix's identity in silence.** It imported its `.reg` through a `Z:\`
+path, and in a prefix whose `dosdevices/z:` is gone `reg.exe` answers `The file … was not found` — a
+message the `*Unable to import*` check never matched — *after* the same function had deleted both views of
+the Identity tree. Measured on `mabi-z`: 5 identity keys in `system.reg` before the run, 0 after, live query
+`Unable to find the registry key`; the drawn disk serial was gone from what a client would read.
+`~/Games/mabinogi/pfx` and `mabi-z` have no `z:` (`~/Games/mabi-e2e` does), so this was waiting for the
+prefix layout a shipped install produces. Both `identity_write` and `scrub_host_paths` now stage the file
+inside `drive_c` and import a `C:\` path, treat any output at all as failure, and `identity_verified()`
+queries both views for the drawn disk serial before `.mabi-identity` is recorded — an identity that cannot
+be read back is reported and never marked applied.
+
+**A hive file is not a mirror.** After `identity win11` and `wineserver -w`, the live key answered 22631 in
+both views while `system.reg` still said 19045 and did not contain `22631` anywhere: Wine writes a dirty
+hive when wineserver *exits*, not when it goes idle. Any check that greps `system.reg` for a registry value
+can therefore report a value no process ever saw. `windows_hive_claim()` became `windows_live_claim()` and
+asks the registry; `identity show` prints `windows : win11 build 22631 23H2 -- the registry answers 64-bit
+22631 / 32-bit 22631`. Two smaller traps recorded with it: the hive spells the 32-bit copy `Wow6432Node`
+(mixed case, so a case-sensitive grep finds nothing), and under `set -uo pipefail` an optional-argument
+function that reads bare `$1` dies inside a `2>/dev/null` pipeline and looks like an empty result — that is
+why both views first read as `none`.
+
+**`wine-12.0rc1-h4` built clean** (`~/Games/ship-runners/wine-12.0rc1-h4`, 1.7 G, `build/wine12-h1.sh`,
+record lists all three patches: identity + smbios + env). Against the scratch `h4t`: same `ntdll.so` md5
+(`94462d7c…`), and `smbscan32` plus a 32-bit `cpuinfo` diff to nothing but free-RAM. What the env patch is
+worth, measured with `tools/envdump.c` (32-bit) in the same prefix: the app's own environment block holds
+**158 variables** under `h3` (`DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, `GDK_BACKEND`, `GTK_MODULES`,
+`DRI_PRIME`, `CI`, `CARGO_*`, `CLAUDECODE`, the whole `COSMIC_PANEL_*` set) and **44** under `h4`, all
+Windows-shaped. `~/Games/runners/wine-12.0rc1-h3/.mabi-build` — the runner the main prefix still uses —
+records only `identity.patch` although the tree that built it carried the smbios work too; `h4`'s record is
+the accurate one. Not flipped into `RUNNER_DEFAULT` yet: that needs a login window and an in-world session
+on `h4` first.
 
 ## 2026-12-08 18:5x-19:0x - launcher v1.0.6: two things that would break a new user's box, both measured
 
@@ -2327,3 +2374,271 @@ is the answer to the question the box in the other room kept asking: a brand-new
 the published assets alone and see the login page.
 
 Neither route puts a Microsoft font file into anything this repository publishes.
+
+## 12-09 (later) — the environment block was the loudest tell, and it is now off
+
+`tools/winesysprobe.c` now dumps the whole block a Windows process is handed
+(`GetEnvironmentStringsW`), not just the names we thought to ask for. The answer was worse than the
+Wine variables: **156 variables** in the live prefix, because `get_initial_environment()` in
+`dlls/ntdll/unix/env.c` imports the *invoking shell's entire environment*. What a client could read,
+verbatim from that prefix: `WINE_HOST_PATH` naming `/home/dundell/.local/bin:...`, `WINE_HOST_HOME`,
+`WINE_HOST_PWD`, `WINE_HOST_XDG_SESSION_TYPE=wayland`, `USER`, `LOGNAME`, `DISPLAY=:1`, `XAUTHORITY`,
+`DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `TERM`, `LANG`, `LD_LIBRARY_PATH`, the COSMIC desktop's
+session keys, and (for a session started from this tool's shell) `PI_*`, `OMP_*`, `CLAUDECODE=1`.
+Plus Wine's own: `WINEPREFIX`, `WINEDLLOVERRIDES`, `WINEDLLDIR0`, `WINEDATADIR`, `WINECONFIGDIR`.
+
+**Patch:** `build/wine-12.0rc1-env.patch` (md5 `ae6d26028b1a9b815b163d3271f9bef0`), one file,
+`dlls/ntdll/unix/env.c`: `get_initial_environment()` returns an empty block instead of importing, so
+the Windows shape comes only from `add_registry_environment()` and the dynamic additions. Proven to
+apply to a pristine `wine-12.0-rc1` tarball (`patch -p1 --dry-run` on a file extracted straight from
+the tarball). Wired into `build/wine12-h1.sh` as `PATCH3`, and its md5 now lands in `.mabi-build`
+alongside the other two patches, which until now recorded only `PATCH` — the smbios patch md5 was
+never recorded at all. `WINE_HIDE_ENV=0` restores the upstream import for a comparison run, and that
+variable is itself invisible to the application.
+
+| measurement | same prefix, same day |
+|---|---|
+| `wine-12.0rc1-h3` (installed, unpatched env) | **156** variables, host paths and desktop session in them |
+| `wine-12.0rc1-h4t` (h3 + this patch) | **46** variables, no host path at all |
+| same, after `HKCU\Volatile Environment` cleared | **35** variables |
+| 32-bit probe (`nexon_client.exe`'s arch) vs 64-bit | identical sets apart from `PROCESSOR_ARCHITEW6432` |
+| fresh prefix, control vs patched | control ok, patched ok (`wineboot` both, `kernel32.dll` 401 422 B both) |
+| login page, patched runner | `mabi-z` 1024×698 16.88 % PAINTED; `mabinogi` 802×526 31.04 % PAINTED |
+
+**What may not be removed, measured the hard way.** An earlier version of this patch also gated the
+dynamic `WINE*` additions out. That is not cosmetic: a brand-new prefix then died at once with
+`wine: could not load kernel32.dll, status c0000135`, because `dlls/ntdll/loader.c:4507` reads
+`WINESYSTEMDLLPATH` back *out of this same block* (`get_env_var`, the Windows-side reader) to find the
+builtin dlls. The rest have Windows-side consumers too — `WINEHOMEDIR` (shell32 `shellpath.c`,
+`recyclebin.c`), `WINEUSERNAME` (`advapi32/security.c`, `kernelbase/sync.c`), `WINEUNIXCP`
+(`kernelbase/locale.c`), `WINEUSERLOCALE` (`ntdll/locale.c`), the `WINEDLLDIR` series (`dbghelp/path.c`,
+`setupapi/fakedll.c`, `winecfg`). Gating them is therefore a separate experiment with its own A/B, not a
+line in this patch.
+
+**What the block still carries** (the next step, documented rather than half-done):
+`WINEDATADIR`, `WINEHOMEDIR`, `WINECONFIGDIR`, `WINELOADER`, `WINEDLLDIR0`, `WINEUSERNAME`,
+`WINEUSERLOCALE`. With `Z:` unmounted their values read `\??\unix\home\<user>\...` rather than
+`Z:\home\...` — the drive removal changes the *shape* of the value, it does not drop the name; only
+`WINESYSTEMDLLPATH` falls away (its conversion needs an openable path, and an initialized prefix loads
+builtins from `C:\windows\system32` anyway). `HKLM\SOFTWARE\Wine` and `HKCU\SOFTWARE\Wine` are still
+there as registry keys (the namespace rename is the untouched idea). `VKD3D_DEBUG`/`VKD3D_SHADER_DEBUG`
+appear at runtime: a plain `cmd.exe` in a fresh prefix does not have them, so vkd3d sets them in-process.
+
+**`HKCU\Volatile Environment` is a second, sneakier channel.** Wine replays that key into every
+process's block — it is where `CLIENTNAME`, `SESSIONNAME` and `LOGONSERVER` come from — and the hive
+keeps it after the session that wrote it. This box had `DXVK_ENABLE_NVAPI=1` sitting there from an old
+session, so the variable reached every process *even with the import patch in place*, and it is not only
+a name to read: it flips DXVK's own Auto rule for reporting an NVIDIA GPU. `start_mabi.sh play` now
+clears the key (`clean_volatile_env`, measured: `cleared HKCU\Volatile Environment:
+DXVK_ENABLE_NVAPI=`), and `--check` reports it as a FAIL with the manual command. Re-running a probe in
+the clone afterwards shows no repopulation of our own exports: `DXVK_CONFIG`, `VK_LOADER_*` and the PRIME
+pins stay out of the block.
+
+**The HUD moves to the file route.** DXVK reads its configuration from the environment *of the Windows
+process* (`strings` on the shipped `dxvk.dll`: `DXVK_CONFIG`, `DXVK_CONFIG_FILE`, `dxvk.conf`,
+`Found config env:`, `Found config file:`), and `DXVK_CONFIG` is exactly the kind of name this patch
+removes. So `start_mabi.sh` now also writes `dxvk.conf` — one line per `;`-separated entry — into the
+client folder, the client's `appdata`, the launcher folder and `bin/nexon_client`, which is where the
+relative lookup lands for each process that starts with its own folder as cwd. Verified written (75 B in
+`pfx/drive_c/Nexon/Library/mabinogi/{,appdata/}dxvk.conf`) with the fps HUD and the 144 cap restored from
+the 48 cap the lag experiment left behind.
+
+**Live state at the time of writing:** the main prefix is running on
+`~/Games/ship-runners/wine-12.0rc1-h4t` (the published `wine-12.0rc1-h3` tree with the rebuilt
+`x86_64-unix/ntdll.so` swapped in, recorded in its `.mabi-build`), builtins re-linked to it (651 system32
+/ 667 syswow64), `dosdevices/z:` gone, login page painting. To go back:
+`core/start_mabi.sh runner wine-12.0rc1-h3` after a stop. Two cautions found while working here, both
+real traps: a `MABI_GAMEDIR` left exported in the shell silently pointed `play` at the *clone* prefix,
+and running any subcommand (`hud`, `cap`, `wine`) without the runner override re-resolved the runner from
+the saved setting and re-linked 1318 builtins onto a *different* build while a session was live — the
+i386 `ntdll.dll` of those two builds does not match (`a18707bb…` vs `d1b3991c…`), which is the version
+skew we have been avoiding. Pin the runner in the setting before experimenting on a live prefix.
+
+## 12-09 (later) — what the raw SMBIOS table actually answers, structure by structure
+
+`tools/smbios_dump.c` (32-bit, the client's bitness) reads `GetSystemFirmwareTable('RSMB')` and decodes
+it. First, a correction to anything that claimed this call returns nothing: it does answer, and the
+`0 bytes` reading was **my own probe's bug** — `tools/winesysprobe.c` built the provider signature with
+`memcpy(&sig, "RSMB", 4)`, which on a little-endian machine is `0x424d5352`, while the SDK spells it
+`'RSMB'` = `0x52534D42` (first character in the high octet). Wine's `get_firmware_info()` switches on
+`case RSMB:` with `#define RSMB 0x52534D42` (`dlls/ntdll/unix/system.c:305`), so the reversed value fell
+into the `default: FIXME / STATUS_NOT_IMPLEMENTED` arm. Fixed with a real fourcc.
+
+Measured, h4t, both bitness paths:
+
+| prefix | answer | contents |
+|---|---|---|
+| `mabi-z` (identity key present) | 497 B, 7 structures | type 0 BIOS `GIGABYTE` / `FB11C` / `07/15/2019`; type 1 system `GIGABYTE` / `AERO 15 X9` / serial `BDQV66QOKDWT` / UUID `0092d9e1-91ab-4a4f-98b4-c539bb350adf`; type 3 chassis; type 2 baseboard (serial = the UUID in hex, by the patch's own `get_board_serial`); type 4 processor; type 32; type 127 |
+| `/tmp/fwt` (no identity key) | 489 B, 7 structures | the **host's real** DMI: `Intel Corp.` / `QCCFL357.0140.2021.0812.1143`, `Intel(R) Client Systems` / `LAPQC71B` / `K63036-304` |
+
+Both rows are consistent with their own hive, which is the important part: `get_system_uuid()` reads
+`HKLM\Software\Wine\Identity\SMBIOS\UUID` first and only then `/var/lib/dbus/machine-id`, and
+`get_system_serial()` / `get_chassis_serial()` go through `identity_or_sysfs()`. The serial and UUID in
+the table match the values in that prefix's `system.reg` byte for byte, so the registry consumers
+(`HKLM\HARDWARE\DESCRIPTION\System\BIOS`, WMI-style readers) and the raw table cannot disagree inside one
+prefix. A prefix with no key falls back to `/sys/class/dmi/id/*`, which is world-readable for everything
+except the serials — that is the row that names the host.
+
+What is still wrong, measured rather than assumed, in the order I would fix it:
+
+1. **Type 4 processor contradicts the CPU the same process is told about elsewhere**: socket `Socket #0`,
+   `type 255`, **2 cores**, **0 MHz**, while its own string area says `Intel(R) Core(TM) i7-9750H CPU @
+   2.60GHz` (6 cores / 12 threads / 2600 MHz) and the registry CPU keys report the full name. `create_smbios_processors()`
+   fills almost nothing; this is the cheapest inconsistency to close.
+2. **Only 7 structures, no memory devices at all.** No type 16/17 (physical memory), no type 7 (cache),
+   no type 8/9/10/11 (ports, slots), no type 13, no type 41. A real laptop of any of the claimed models
+   reports 40-60 structures; the count alone is a fingerprint, and the *absence* of type 16/17 is
+   something a firmware parser notices first.
+3. **The buffer is not shaped like Windows'.** Wine returns its own 8-byte prologue (`calling_method`,
+   `major`, `minor`, `revision`, `DWORD length`) followed by the structures. Windows hands back the
+   31-byte `_SM_` entry point area (and the 15-byte `_DMI_` intermediate anchor in the 32-bit case). A
+   caller that looks for `_SM_` at offset 0 sees `00 03 00 00 …`. Fixing this means changing the shape
+   `wineboot`'s own consumer parses too, so it needs its own A/B, not a bolt-on.
+4. **`GetSystemFirmwareTable('ACPI')`, `'RSDS'`, `'FACS'` → 0 bytes** (`STATUS_NOT_IMPLEMENTED`,
+   `system.c:2659 FIXME`): Wine implements only the `RSMB` provider. On Windows those give the RSDT/XSDT
+   and friends, which is exactly where firmware strings naming a hypervisor would appear, so an empty
+   answer is an answer. Synthesizing a checksummed ACPI set consistent with the identity is real work
+   (`/sys/firmware/acpi/tables` is root-only, so it cannot be mirrored from the host); flag it for the
+   coworker rather than half-doing it.
+
+`EnumSystemFirmwareTables('RSMB')` answers 4 tables (`0, 1, 2, 3`) — consistent with the provider, and
+also empty for ACPI. Nothing here claims any of this changes kick timing: the h1/h2 sessions that ran
+hours without a kick already carry this same table shape.
+
+## 12-09 (later) — CPU shape is self-consistent; SMBIOS type 4 is the only outlier
+
+New tool `tools/cpuinfo.c` (32- and 64-bit) prints every API that describes the machine, from one
+process, so a disagreement is visible in one screen. Measured on `mabi-z` with h4t, both bitnesses:
+
+| read | answer |
+|---|---|
+| `GetSystemInfo` / `GetNativeSystemInfo` | 12 logical; arch 0 (`INTEL`) for the 32-bit process, 9 (`AMD64`) for the 64-bit one — correct WoW64 answers |
+| `GetActiveProcessorGroupCount` / `Count(ALL)` | 1 / 12 |
+| `GetLogicalProcessorInformation` | 27 entries: 1 package, **6 cores** whose masks pair as `0x41`, `0x82`, `0x104`, `0x208`, `0x410`, `0x820` (hyperthread pairs CPU0+6, 1+7, …), 4 cache entries per core + 1 shared, 1 NUMA node |
+| `GlobalMemoryStatusEx` | 31 931 MB total, 52 411 MB page-file total |
+| PEB (`NtCurrentTeb()->ProcessEnvironmentBlock`) | `BeingDebugged 0`, `NtGlobalFlag 00000000`, `NumberOfProcessors 12`, `OS 10.0 build 19045 platform 2` |
+| host for reference | `i7-9750H`, 6 cores / 12 threads, 1 socket, 1 NUMA node |
+
+So the Win32/PEB story agrees with the host and with the registry CPU keys, and the debug flags are
+clean. The one number that disagrees with all of it is the SMBIOS **type 4** structure measured above:
+2 cores, 0 MHz, type 255. That is the cheapest thing to fix in the next runner revision, because a
+client that reads firmware and then `GetLogicalProcessorInformation` gets 2 and 6 for the same socket.
+
+Tool bugs found while measuring, recorded so nobody reads old output as findings:
+
+- `tools/winesysprobe.c` built the firmware provider with `memcpy` → reversed fourcc → the false
+  "RSMB returns 0 bytes". Fixed; its SMBIOS walk (which assumed a Windows `_SM_` layout) is replaced by
+  a 16-byte dump plus a pointer to `tools/smbios_dump.c`, which decodes Wine's own prologue correctly.
+- `tools/cpuinfo.c` hand-rolled `NtQuerySystemInformation` through a cast function pointer and got
+  `STATUS_INVALID_INFO_CLASS (c0000004)` for **every** class, including class 0, which the identical call
+  in `tools/winesysprobe.c` answers successfully. The calls are removed from that tool rather than
+  debugged: ntdll's own switch implements `SystemBasicInformation`,
+  `SystemLogicalProcessorInformation(Ex)` and `SystemFirmwareTableInformation`
+  (`grep 'case System' dlls/ntdll/unix/system.c`), so nothing in the project depends on the broken path.
+- Reading `KUSER_SHARED_DATA` at 0x7ffe0000 with PEB offsets (0x064, 0x0b8) printed zeros and looked like
+  a Wine gap; those offsets belong to the **PEB**, not the shared page (there `NumberOfPhysicalPages` is
+  0x2e8, `SystemCall` 0x308). The tool now reads the PEB through `NtCurrentTeb()`, which is both correct
+  and the field a guard actually inspects.
+
+## 12-09 (afternoon) — a from-scratch install paints the login page; the client drive letter was broken
+
+The open question from every "blank login" report was whether a brand-new prefix, built by
+`core/install_mabi_debian.sh` with nothing copied from a working one, reaches a *painted* login page.
+It does, on `wine-12.0rc1-h4`:
+
+```
+MABI_RUNNERS=$HOME/Games/ship-runners ./core/install_mabi_debian.sh \
+    --dir $HOME/Games/mabi-h4e2e --runner wine-12.0rc1-h4 \
+    --client $HOME/Games/mabi-h4e2e/client --no-run
+MABI_GAMEDIR=$HOME/Games/mabi-h4e2e MABI_RUNNERS=$HOME/Games/ship-runners ./core/start_mabi.sh play
+  window: 0x1400007
+  fresh-h4.png  1024x698  mean=45.4 peak=255  bright-in-content=70862 (16.88%)  -> PAINTED
+```
+
+16.88% is well past the painted reference (the login form measures >1%; a blank page measures ~0.1%,
+`tools/paint_check.py`). The launcher's first run pulled `bin/` (247 MB) by itself, and
+`identity show` on that prefix reports `DESKTOP-OMEZ4SJ`, a drawn `CxSupportId`, win10 build 19045 in
+both registry views, and the real host disk/NIC identities — i.e. the hardening is not something the
+copy-from-a-working-prefix route was supplying.
+
+One confound had to be removed first, and it is the one the notes have warned about for weeks: a
+launcher session from `~/Games/mabinogi/pfx` (`pid 809323`) was still up. The first fresh run
+downloaded `bin/`, rendered for ~30 s and exited with no app-side log lines. `stop` in that prefix,
+then the fresh prefix alone, gives the PAINTED measurement above.
+
+### The real bug the fresh run exposed: a client folder outside `drive_c` never got a drive letter
+
+`map_client_drive` linked `dosdevices/d:` and the installer printed the path as `D:\`, but the drive
+did not exist:
+
+```
+  link before: /home/dundell/Games/mabi-h4e2e/client
+  link after a wine run: GONE
+  first run: D-MISSING
+```
+
+Cause: the verified skeleton prefix carries a cdrom device entry `d::` -> `/dev/sda`, and mountmgr keeps
+one mapping per letter — `dlls/mountmgr.sys/device.c:create_drive_devices()` walks `a:`/`a::`, skips the
+letter when neither symlink resolves, and lets the existing device entry win. wineserver deleted the
+fresh `d:` at startup. Fix (`core/install_mabi_debian.sh:194`) removes both forms before linking:
+
+```
+  dosdevices: c: d: e::
+  D-EXISTS
+  wrote: -rw-r--r-- 1 dundell dundell 8 .../mabi-h4e2e/client/probe.txt
+  dosdevices after a wine run: c: d: e::
+```
+
+Two things learned on the way that contradict assumptions in the older notes:
+
+- `HKLM\Software\Wine\Drives` does **not** define a drive. Writing `"D:"="/home/.../client"` there left
+  `D-MISSING` and the symlink still deleted; in the source that key is read only to choose a
+  `drive_type` (floppy/harddisk/cdrom) for a letter that already has a `dosdevices` symlink. The symlink
+  is the supported mechanism, so `start_mabi.sh`'s removal of `dosdevices/z:` is the right lever for the
+  unix root too.
+- A prefix cannot be sealed against host block devices from the inside. The install step now deletes
+  inherited `?:` device links, but Wine re-mounts what it can see: after `d::` was deleted an `e::` ->
+  `/dev/sda` appeared on the next wineserver start, and `\\.\E:` is openable from a Windows process. The
+  install message says "inherited links removed … Wine re-mounts a block device it can see" instead of
+  claiming the prefix is closed; if that exposure ever matters it is a sandbox question (mount namespace),
+  not a prefix-setting one.
+
+Side effect worth knowing: `start_mabi.sh stop` re-links the prefix's builtin DLLs to the *box-wide*
+`RUNNER=` line, so stopping the main prefix rewired 667 `syswow64` files to
+`~/Games/runners/wine-12.0rc1-h3`. Harmless while each prefix records its own build (the next `play`
+re-links to the recorded one, as it did here: "relinked 42 … to wine-12.0rc1-h4"), but it means `stop` is
+not a read-only command.
+
+Still open for the from-scratch path: the client download through the patcher (in progress on this
+prefix while the game is played for kick timing), and whether the 16 GB client on `D:` behaves the same
+as one under `C:\Nexon\Library\mabinogi`, which is what the long h1/h2/h3 sessions used.
+
+### Two observations from playing on the fresh prefix, recorded not fixed
+
+**The "FPS counter going haywire" is the patcher's own HUD, not the game's.** `write_dxvk_conf`
+(`core/start_mabi.sh:813`) drops a `dxvk.conf` with `dxvk.hud = fps` next to *every* DXVK-using
+executable in the prefix — measured on `mabi-h4e2e`:
+
+```
+pfx/drive_c/Program Files (x86)/Nexon/Nexon Launcher/dxvk.conf
+pfx/drive_c/Program Files (x86)/Nexon/Nexon Launcher/bin/nexon_client/dxvk.conf
+pfx/drive_c/Nexon/Library/mabinogi/dxvk.conf
+pfx/drive_c/Nexon/Library/mabinogi/appdata/dxvk.conf
+```
+
+The patcher page draws only when it changes, so its HUD sits around 0.2 FPS; when the game is launched
+and the patcher minimized, that stale counter floats over the top-left of the screen and reads as a bug.
+Close the patcher and the only HUD left is the client's, which counts correctly (the in-game readings in
+the h1/h2/h3 sections are from that state). If the double HUD ever wants removing, the knob is to keep
+`dxvk.hud = fps` in the two client directories and write only `dxvk.maxFrameRate = 144` in the launcher
+directories — DXVK reads `dxvk.conf` from the executable's own directory, so it is per-app by
+construction. Not changed: the current behaviour matches what the fps-overshoot sessions were measured
+with, and one conf line is what `hud on|off` and `cap N` already manage.
+
+**The patcher installs to its own default regardless of the mapped drive.** The installer mapped the
+requested client folder as `D:` (verified `D-EXISTS`, write-through confirmed) and the summary printed
+`set the install path to D:`, but the download went to `C:\Nexon\Library\mabinogi` — 16 GB under
+`appdata/`, `patchdata/` created at 10:49 — and `~/Games/mabi-h4e2e/client` stayed at 4.0K. That is the
+launcher honouring its default, and it is the layout every long h1/h2/h3 session used, so nothing is
+wrong; it just means `--client DIR` is an *offer* the user has to type into the patcher, not something
+the scripts enforce. The `d::` fix still matters for anyone who does type it.

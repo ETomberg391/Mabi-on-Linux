@@ -350,6 +350,69 @@ Breaks NGS:
 
 Verdict:
 
+## 11. The Windows version surface — registry only, no runner change (measured 2026-12-09)
+
+**What it is.** The build a client reads from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`
+(`CurrentBuild`, `CurrentBuildNumber`, `DisplayVersion`, `BuildLab`, `BuildLabEx`, `UBR`,
+`CurrentMajorVersionNumber`) and from the PEB (`OSMajorVersion` / `OSBuildNumber`). ntdll's
+`version_init()` calls `get_nt_registry_version()` and feeds the PEB from that key
+(`dlls/ntdll/version.c`, the `got_win_ver` path into `NtCurrentTeb()->Peb->OSBuildNumber`), so the hive -
+not a patch - decides what a process reports. `wine.inf` writes this key into **both views** at prefix
+creation, and the hive file spells the 32-bit copy `Wow6432Node` (mixed case), which is why a
+case-sensitive grep of `system.reg` for it finds nothing.
+
+**Why it matters.** Everything logged so far answers 10.0 / build 19045 (Windows 10 22H2): a real,
+self-consistent surface. `identity win11` moves it to 22631 / 23H2, spelled the way a retail Windows 11
+install spells it - major and minor stay 10.0, `CurrentVersion` stays "6.3", `ProductName` stays
+"Windows 10 Pro", and only the build, display version and lab strings move. For NGS the risk is not the
+number, it is disagreement: a caller that reads the build from the registry and from the PEB has to get
+the same value, and it has to agree with `ReleaseId` / `DisplayVersion` / `BuildLabEx`.
+
+**Measured 2026-12-09 on `mabi-z` (h4t runner, 32-bit probe).** With only the 64-bit view written to
+22631, the PEB still answered `OS 10.0 build 19045` - a 32-bit caller reads the WOW6432Node copy, and
+`wine.inf` had left 19045 there. Writing the 32-bit copy moved the PEB to 22631; `identity win10` moved
+it back to 19045. So this axis needs both views written and nothing else. `identity show` now prints
+`windows : win11 build 22631 23H2 -- the registry answers 64-bit 22631 / 32-bit 22631`, and
+`windows_reg_tree` emits both views.
+
+**Flip on:** `MABI_GAMEDIR=~/Games/<dir> core/start_mabi.sh identity win11` (~25 s; it redraws no
+serials, only the version keys, then re-imports the identity). **Flip off:** `identity win10` - that is
+`wine.inf`'s own surface, and every session in the run log above ran at 19045, so win10 is both the
+default (`MABI_WINDOWS=` controls what a fresh prefix draws) and the control.
+
+**Also landed with this, no extra axis to run.** Two import bugs, found while measuring it, both capable
+of shipping a prefix that quietly has no machine identity:
+
+1. `identity_write` and `scrub_host_paths` imported their `.reg` through a `Z:\` path. A prefix whose
+   `dosdevices/z:` is gone answers `The file … was not found`, a message neither check looked for, and
+   `identity_write` **deletes the Identity tree before importing** - so the failed import left the prefix
+   with no identity at all. Measured on `mabi-z`: 5 identity keys in `system.reg` before the run, 0 after,
+   and a live `reg query HKLM\Software\Wine\Identity` said `Unable to find the registry key`. `~/Games/mabinogi/pfx`
+   and `~/Games/mabi-z` have no `z:`; `~/Games/mabi-e2e` does - which is why these imports used to work.
+   Both now stage the file inside `drive_c` and import a `C:\` path, treat *any* output as failure, and
+   `identity_verified()` refuses to record `.mabi-identity` until both views read back the drawn disk serial.
+2. `system.reg` is not a mirror of live state. After `identity win11` and a `wineserver -w`, the live key
+   answered 22631 in both views while `system.reg` still said 19045 and did not contain `22631` anywhere:
+   a dirty hive is written out when wineserver *exits*, not when it goes idle. So any `--check` that greps
+   the hive for a registry value can report a value no process ever saw - `windows_hive_claim()` became
+   `windows_live_claim()` and asks the registry.
+
+**New runner, and what the environment patch is worth.** `wine-12.0rc1-h4` (in `~/Games/ship-runners`,
+built by `build/wine12-h1.sh`, all three patches recorded: identity + smbios + env). Behaviour is
+identical to the scratch `h4t`: `smbscan32` and a 32-bit `cpuinfo` diff to nothing but free-RAM, and
+`ntdll.so` md5 matches (`94462d7c…`). Measured with `tools/envdump.c` (32-bit) in `mabi-z`: under `h3`
+the app's own environment block holds **158 variables** - `DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`,
+`GDK_BACKEND`, `GTK_MODULES`, `DRI_PRIME`, `CLAUDECODE`, `CI`, `CARGO_*`, the whole `COSMIC_PANEL_*` set -
+under `h4` it holds **44**, all Windows-shaped. No Windows desktop session has a D-Bus address or a
+Cosmic panel in its process environment, so this is the cheapest tell removed so far. Note also that
+`~/Games/runners/wine-12.0rc1-h3/.mabi-build` lists only `identity.patch` while the tree that built it
+carried the smbios work too: `h4`'s record is the accurate one.
+
+Breaks NGS:
+-
+-
+
+Verdict:
 
 ## Run log
 
@@ -364,6 +427,7 @@ Verdict:
 | R06-h2 | 2026-12-07 | 23:56 | `h1` → `h2` (rebuilt from a neutral path, same identity patch) | 21m | ended by us, no revocation | none | — | — | the build's clean record ends here: h1 had five sessions, this was h2's first and it was cut short by hand, so it is not a cut — see `ngs_status_report.md` §18 |
 | R07-h3 | 2026-12-08 | 16:35:06 | `start_mabi.sh runner wine-12.0rc1-h3` (SMBIOS table masked for both bitnesses) | **57m39s in world**, client gone 17:32:45 | chat `52.41.162.90:11023` gone between the 17:32:21 and 17:32:24 samples; game `54.214.176.167:8002` gone by 17:32:26; the client lived ~20 s, opened `34.208.111.89:80` and an extra `:443` in that window, then exited; the launcher stayed up | **both, ~4 s apart, while the process was still alive** | `ngs-watch-20261208-172227.csv` + `-sockets.txt` | `logs/bc-20261208-1732-cut/` | first h3 session. Only one functional file moved vs h2: `wine/x86_64-unix/ntdll.so` 669592 → 669696 |
 
+| R08-win11ver | 2026-12-09 | | `identity win11` then `identity win10` on `mabi-z` (registry only, both views) | n/a (launcher + probes, not in world) | PEB `OS 10.0 build 19045` → `22631` → `19045`, matching the hive in both views | n/a | n/a | n/a | mechanism proven; no in-world session yet, and the h3 runner the main prefix uses still answers 19045 |
 ## Suggested order and the build work that runs alongside it
 
 Priority: 1 → 2 → 3 on the **h1** baseline, then 8 (`h1` → `h2`) as its own session, then 4 if 1–3 survived;

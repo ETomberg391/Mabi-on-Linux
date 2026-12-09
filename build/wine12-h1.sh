@@ -12,8 +12,8 @@
 #   MABI_BUILD_JOBS=N MABI_BUILD_NICE=N       compile load; build while the game is running with 6/19
 #
 # Why this has to be compiled rather than downloaded: the pairing that plays Mabinogi on this box is
-# wine-12.0-rc1 with build/wine-12.0rc1-identity.patch and build/wine-12.0rc1-smbios.patch applied,
-# plus GE-Proton11-16's DXVK v3.2-11
+# wine-12.0-rc1 with build/wine-12.0rc1-identity.patch, build/wine-12.0rc1-smbios.patch and
+# build/wine-12.0rc1-env.patch applied, plus GE-Proton11-16's DXVK v3.2-11
 # pinned into the prefix -- see "The configuration verified working on this box" in core/README.md.
 # No upstream release carries that patch. It changes what the Windows API says about the machine:
 # GetSystemFirmwareTable (SMBIOS), the storage-device identity behind IOCTL_STORAGE_QUERY_PROPERTY,
@@ -54,6 +54,7 @@ UPSTREAM=https://dl.winehq.org/wine/source/12.0/wine-$WINE_VERSION.tar.xz
 UPSTREAM_SHA512=11b392765c1baccc1cd904f9fa5857bb25557c781ee23e51ef38a6022c7ad843f0609418dbc03fc5fee0b15185bd9b5913ac3eb84e82e352f1a71df22e01fde8
 PATCH=$HERE/wine-12.0rc1-identity.patch
 PATCH2=$HERE/wine-12.0rc1-smbios.patch
+PATCH3=$HERE/wine-12.0rc1-env.patch
 
 RUNNERS=${MABI_RUNNERS:-$HOME_DIR/Games/runners}
 # MABI_BUILDDIR also picks *where* the tree lives, and that matters for publishing: the source path is
@@ -62,7 +63,7 @@ RUNNERS=${MABI_RUNNERS:-$HOME_DIR/Games/runners}
 # shippable runner with MABI_BUILDDIR=/var/tmp/mabi-winebuild, or any path with no user name in it.
 BUILDROOT=${MABI_BUILDDIR:-$HOME_DIR/Games/build}
 CACHE=$BUILDROOT/cache
-NAME=wine-12.0rc1-h2
+NAME=wine-12.0rc1-h4
 MODE=build
 
 die() { printf 'wine12-h1.sh: %s\n' "$*" >&2; exit 1; }
@@ -170,6 +171,26 @@ else
   die "$SRC does not accept build/wine-12.0rc1-smbios.patch - it needs the identity patch applied first."
 fi
 
+# The third patch is the environment half. Measured with a probe inside a Windows process on this box
+# (GetEnvironmentStringsW, tools/winesysprobe.c), the environment block a process is handed held 155
+# variables: Wine's own names plus the invoking shell's whole set - HOME, PATH, PWD under WINE_HOST_,
+# USER, LOGNAME, DISPLAY, XAUTHORITY, DBUS_SESSION_BUS_ADDRESS, SSH_AUTH_SOCK, TERM, LANG, the desktop
+# session's keys. The patch stops importing the Unix environment at all; the Windows shape of the block
+# is synthesized from the registry, so the count drops to 45 with no host path, no username beyond the
+# prefix's own, and no DXVK_/VK_/__NV_ names in it. It is not just tidiness: an anti-cheat client that
+# enumerates its own environment reads all of that. What stays are Wine's channel variables
+# (WINEDATADIR, WINEHOMEDIR, WINECONFIGDIR, WINELOADER, WINEDLLDIR0, WINEUSERNAME, WINEUSERLOCALE) - they
+# have Windows-side consumers, and gating them out kills prefix creation outright (kernel32 not found).
+# WINE_HIDE_ENV=0 restores the upstream import for a comparison run.
+if patch -p1 --dry-run --forward --silent < "$PATCH3" >/dev/null 2>&1; then
+  patch -p1 --forward --silent < "$PATCH3" >/dev/null || die "env patch failed to apply"
+  note ok "env patch applied (ntdll/unix/env.c: no Unix environment imported into the app block)"
+elif patch -p1 --dry-run --reverse --silent < "$PATCH3" >/dev/null 2>&1; then
+  note ok "env patch already applied to $SRC"
+else
+  die "$SRC does not accept build/wine-12.0rc1-env.patch - it is not a pristine wine-$WINE_VERSION tree."
+fi
+
 FLAGS=(CC=gcc
   "CFLAGS=-O2 -g0 -fno-ident -ffile-prefix-map=$SRC=. -ffile-prefix-map=$OBJ=."
   "CXXFLAGS=-O2 -g0 -fno-ident -ffile-prefix-map=$SRC=. -ffile-prefix-map=$OBJ=."
@@ -223,6 +244,8 @@ fi
 [ -d "$DEST/files/lib/wine/i386-windows" ] || die "installed without the i386 tree: the 32-bit client will not run"
 printf '%s\n' "built $(date -Is) from $(basename "$UPSTREAM") sha512 $UPSTREAM_SHA512" \
               "patch $(basename "$PATCH") md5 $(md5sum "$PATCH" | cut -d' ' -f1)" \
+              "patch $(basename "$PATCH2") md5 $(md5sum "$PATCH2" | cut -d' ' -f1)" \
+              "patch $(basename "$PATCH3") md5 $(md5sum "$PATCH3" | cut -d' ' -f1)" \
               "flags ${FLAGS[*]//$SRC/.} --enable-archs=i386,x86_64" \
               "baked_prefix $BAKE/files (a fallback only: wine loads from its own location, verified by strace)" \
               "toolchain $(gcc -dumpversion) $(uname -srm)" > "$DEST/.mabi-build"

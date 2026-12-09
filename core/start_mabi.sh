@@ -17,7 +17,7 @@
 #   ./start_mabi.sh gpu show|hide|default  what GPU DXVK reports to the game (anti-cheat fingerprint A/B)
 #   ./start_mabi.sh gpucheck [SECS]  what GPU DXVK will report in this prefix, without playing
 #   ./start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi dlls
-#   ./start_mabi.sh identity [show|reset|apply]  the machine identity this prefix answers with
+#   ./start_mabi.sh identity [show|reset|apply|win10|win11]  the machine identity this prefix answers with
 #   ./start_mabi.sh scrub              rewrite registry values that name this host's filesystem
 #   MABI_DLLOVERRIDES='kerberos=;msv1_0='  extra WINEDLLOVERRIDES entries -- the anti-cheat surface A/B
 #                                          (report §12). `status` prints the whole set and `watch` counts
@@ -397,6 +397,14 @@ identity_gen() { # identity_gen - draw a fresh $IDENTF: real hardware models, un
         printf 'SMBIOS_ChassisVersion=1.0\n'
         printf 'SMBIOS_ChassisAssetTag=To be filled by O.E.M.\n'
         printf 'SMBIOS_BaseBoardAssetTag=To be filled by O.E.M.\n'
+        # The Windows version this prefix claims. The default is the 19045 / 22H2 surface because that is what
+        # wine.inf writes into a fresh prefix itself, and every long in-game session so far has run on it -- a
+        # drawn identity that agrees with the prefix's own defaults moves nothing that has not been tested.
+        # `identity win11` swaps in 22631 / 23H2, which is what a retail Windows 11 install really carries: the
+        # major and minor numbers stay 10.0, CurrentVersion stays "6.3" and ProductName stays "Windows 10 Pro";
+        # only the build number, the display version and the lab strings move, and they have to move together or
+        # the hive reads as a hand edit. MABI_WINDOWS=win11 makes that the default for a fresh prefix.
+        windows_lines "${MABI_WINDOWS:-win10}"
         for ifi in /sys/class/net/*; do
             ifi=${ifi##*/}
             cur=$(cat "/sys/class/net/$ifi/address" 2>/dev/null) || continue
@@ -426,10 +434,16 @@ identity_gen() { # identity_gen - draw a fresh $IDENTF: real hardware models, un
     } >"$IDENTF"
 }
 
-wow64_view() { # wow64_view -> 0 when this prefix carries the 32-bit view of the Identity tree.
-    # Asked of the registry, not of system.reg: the file only catches up when wineserver goes idle, and a
-    # session started right after an import reads a live wineserver.
-    wine_env "$WINE" reg query 'HKLM\Software\WOW6432Node\Wine\Identity' >/dev/null 2>&1
+wow64_view() { # wow64_view -> 0 when the 32-bit view of the Identity tree answers with *this* identity.
+    # Two reasons this asks for a value instead of for the key to exist. The hive on disk only catches up when
+    # wineserver goes idle, so a file grep right after an import reads a stale system.reg; and the key probe is
+    # not reliable either -- measured on wine-12.0rc1-h4t, a query of
+    # HKLM\Software\WOW6432Node\Wine\Identity succeeded in a prefix whose system.reg holds no such key at all.
+    # The drawn disk serial has to come back, from the view a 32-bit caller would read.
+    local want; want=$(ident_get STORAGE_SERIAL)
+    [[ -n $want ]] || return 1
+    wine_env "$WINE" reg query 'HKLM\Software\WOW6432Node\Wine\Identity' /v StorageSerial 2>/dev/null |
+        tr -d '\r' | grep -qE "REG_SZ[[:space:]]+$want"
 }
 
 identity_reg_tree() { # identity_reg_tree <hklm view> - the whole Identity tree under one HKLM view.
@@ -466,6 +480,93 @@ identity_reg_tree() { # identity_reg_tree <hklm view> - the whole Identity tree 
     fi
     printf '\n'
 }
+windows_lines() { # windows_lines win10|win11 - the WIN_* lines of one profile, in identity.env form.
+    # One table, used both when an identity is drawn and when it is switched, so the two can not drift.
+    local b dv lab ubr labex profile
+    case ${1:-win11} in
+        win11|11) b=22631; dv=23H2; lab=22621.ni_release.220506-1250; ubr=4317; profile=win11 ;;
+        win10|10) b=19045; dv=22H2; lab=19041.vb_release.191209-1206; ubr=5796; profile=win10 ;;
+        *) die "windows profile takes win10 or win11" ;;
+    esac
+    # BuildLabEx is "<build>.<update>.amd64fre.<branch>", the branch part shared with BuildLab.
+    labex="$b.$ubr.amd64fre.${lab#*.}"
+    printf 'WIN_PROFILE=%s\n'               "$profile"
+    printf 'WIN_BUILD=%s\n'                 "$b"
+    printf 'WIN_DISPLAY_VERSION=%s\n'       "$dv"
+    printf 'WIN_BUILDLAB=%s\n'              "$lab"
+    printf 'WIN_BUILDLAB_EX=%s\n'           "$labex"
+    printf 'WIN_UBR=%s\n'                   "$ubr"
+    printf 'WIN_RELEASE_ID=2009\n'
+    printf 'WIN_EDITION_ID=Professional\n'
+    printf 'WIN_PRODUCT_NAME=Windows 10 Pro\n'
+    printf 'WIN_PRODUCT_ID=00331-OEM-0034852-02715\n'
+}
+
+windows_set() { # windows_set win10|win11 - swap the version surface of an existing identity in place
+    [[ -f $IDENTF ]] || identity_gen
+    [[ -f $IDENTF ]] || { echo "identity    : cannot write $IDENTF" >&2; return 1; }
+    local tmp; tmp=$(mktemp)
+    grep -v '^WIN_' "$IDENTF" >"$tmp" && windows_lines "$1" >>"$tmp" && mv "$tmp" "$IDENTF" ||
+        { rm -f "$tmp"; echo "identity    : could not rewrite $IDENTF" >&2; return 1; }
+    # The import below is keyed on the md5 of the file, so the file itself is enough; the extra removal
+    # makes the intent explicit and survives someone editing identity.env by hand.
+    rm -f "$PREFIX/.mabi-identity"
+}
+
+windows_reg_tree() { # windows_reg_tree - claim that version surface in the hive, in both views.
+    # Both views, because a 32-bit caller is redirected, and wine.inf lays a copy of this key down in each one
+    # at prefix creation. Measured on wine-12.0rc1-h4t with a 32-bit probe: 64-bit view at 22631, the
+    # WOW6432Node copy still wine.inf's 19045, and the PEB reported build 19045; writing the 32-bit view as well
+    # moved the PEB to 22631 with no code change at all. ntdll's version_init() feeds the PEB from
+    # get_nt_registry_version(), which reads this key -- so the version surface needs the hive, not a patch.
+    local b mid
+    b=$(ident_get WIN_BUILD)
+    [[ -n $b ]] || return 0
+    for mid in '' 'WOW6432Node\'; do
+        printf '[HKEY_LOCAL_MACHINE\\SOFTWARE\\%sMicrosoft\\Windows NT\\CurrentVersion]\n' "$mid"
+        printf '"CurrentBuild"="%s"\n'          "$b"
+        printf '"CurrentBuildNumber"="%s"\n'    "$b"
+        printf '"DisplayVersion"="%s"\n'        "$(ident_get WIN_DISPLAY_VERSION)"
+        printf '"BuildLab"="%s"\n'              "$(ident_get WIN_BUILDLAB)"
+        printf '"BuildLabEx"="%s"\n'            "$(ident_get WIN_BUILDLAB_EX)"
+        printf '"UBR"=dword:%08x\n'             "$(( 10#$(ident_get WIN_UBR) ))"
+        printf '"ReleaseId"="%s"\n'             "$(ident_get WIN_RELEASE_ID)"
+        printf '"EditionId"="%s"\n'             "$(ident_get WIN_EDITION_ID)"
+        printf '"ProductName"="%s"\n'           "$(ident_get WIN_PRODUCT_NAME)"
+        printf '"ProductId"="%s"\n'             "$(ident_get WIN_PRODUCT_ID)"
+        printf '"CurrentVersion"="6.3"\n'
+        printf '"CurrentMajorVersionNumber"=dword:0000000a\n'
+        printf '"CurrentMinorVersionNumber"=dword:00000000\n'
+        printf '"InstallationType"="Client"\n'
+        printf '"CurrentType"="Multiprocessor Free"\n'
+        printf '\n'
+    done
+}
+
+windows_live_claim() { # windows_live_claim [wow64] - what the registry answers for the build, right now.
+    # Asked live, not off system.reg, and that is measured rather than assumed: after 'identity win11' on mabi-z,
+    # reg query answered 22631 in both views while system.reg still said 19045 and did not contain 22631
+    # anywhere -- even after 'wineserver -w'. A dirty hive is not written out on a wineserver idle, only when it
+    # exits, so anything that reads the file can report values no process has ever seen. The hive also spells the
+    # 32-bit copy 'Wow6432Node', so a case-sensitive grep of it finds nothing.
+    local view='HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    [[ ${1:-} = wow64 ]] && view='HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion'
+    wine_env "$WINE" reg query "$view" /v CurrentBuild 2>/dev/null |
+        tr -d '\r' | sed -n 's/.*REG_SZ[[:space:]]*//p' | head -1
+}
+
+identity_verified() { # identity_verified - both views answer with the drawn disk serial.
+    # identity_write deletes the tree before it re-imports it, so an import that fails silently leaves a prefix
+    # with no identity at all. Nothing is recorded as applied until this reads the values back.
+    local want view
+    want=$(ident_get STORAGE_SERIAL)
+    [[ -n $want ]] || return 0
+    for view in 'HKLM\Software\Wine\Identity' 'HKLM\Software\WOW6432Node\Wine\Identity'; do
+        wine_env "$WINE" reg query "$view" /v StorageSerial 2>/dev/null |
+            tr -d '\r' | grep -qE "REG_SZ[[:space:]]+$want" || return 1
+    done
+    return 0
+}
 
 identity_write() { # identity_write - one reg import + one wineboot, then record what was written
     local reg="$GAMEDIR/logs/identity.reg" sum vol
@@ -491,6 +592,7 @@ identity_write() { # identity_write - one reg import + one wineboot, then record
         printf 'Windows Registry Editor Version 5.00\n\n'
         identity_reg_tree 'HKEY_LOCAL_MACHINE\Software'
         identity_reg_tree 'HKEY_LOCAL_MACHINE\Software\WOW6432Node'
+        windows_reg_tree
         # CxSupportId ships as one fixed 16-byte blob in Wine's default prefix, so every prefix this build
         # creates answers the same 16 bytes; Windows machines each have their own. Written into the view that
         # already carries it -- this default prefix has no WOW6432Node\Microsoft\Windows\CurrentVersion, and
@@ -510,13 +612,34 @@ identity_write() { # identity_write - one reg import + one wineboot, then record
     # this file no longer sets, an adapter the host stopped having) is a stale answer, not a fallback.
     wine_env "$WINE" reg delete 'HKLM\Software\Wine\Identity' /f >/dev/null 2>&1
     wine_env "$WINE" reg delete 'HKLM\Software\WOW6432Node\Wine\Identity' /f >/dev/null 2>&1
-    out=$(wine_env "$WINE" reg import "Z:${reg//\//\\}" 2>&1)
-    [[ $out != *'Unable to import'* ]] || { echo "identity    : reg import failed -- $out" >&2; return 1; }
+    # reg.exe can only open a path the prefix can see, and Z: is unmounted in these prefixes on purpose. The
+    # Z:\ path used to be the way in; on a prefix without that drive the import answered "The file ... was not
+    # found" -- a message the check below never looked for -- while the deletes above had already emptied the
+    # tree. Measured on mabi-z with wine-12.0rc1-h4t: 5 identity keys in system.reg before the run, 0 after.
+    # Stage the file inside the prefix and hand reg a C:\ path; a good import prints nothing at all, so any
+    # output at all is a failure.
+    cp "$reg" "$PREFIX/drive_c/windows/tmp/mabi-identity.reg" ||
+        { echo "identity    : cannot stage the reg file inside $PREFIX" >&2; return 1; }
+    out=$(wine_env "$WINE" reg import 'C:\windows\tmp\mabi-identity.reg' 2>&1)
+    [[ -z $out ]] || { echo "identity    : reg import failed -- $out" >&2; return 1; }
     # wineboot is what copies ComputerName into ActiveComputerName and Hostname, and what re-reads the
     # SMBIOS overrides into the volatile HARDWARE hive; both are rebuilt at every boot. Neither one is
     # allowed to decide the outcome: wineserver -w exits non-zero when the prefix was already idle.
     wine_env "$WINE" wineboot -u >/dev/null 2>&1
+    # wineboot -u runs wine.inf, and wine.inf re-asserts the build it was compiled with (loader/wine.inf.in
+    # writes CurrentBuild, DisplayVersion, ProductName), so a version surface written before the boot can be
+    # gone again by the time the boot finishes. This block goes in a second time, after it.
+    if [[ -n $(ident_get WIN_BUILD) ]]; then
+        { printf 'Windows Registry Editor Version 5.00\n\n'; windows_reg_tree; } |
+            sed 's/$/\r/' | { printf '\377\376'; iconv -f utf-8 -t utf-16le; } \
+            >"$PREFIX/drive_c/windows/tmp/mabi-windows.reg" ||
+            { echo "identity    : cannot stage the version block" >&2; return 1; }
+        out=$(wine_env "$WINE" reg import 'C:\windows\tmp\mabi-windows.reg' 2>&1)
+        [[ -z $out ]] || { echo "identity    : version import failed -- $out" >&2; return 1; }
+    fi
     wine_env "$WINE" wineserver -w >/dev/null 2>&1
+    identity_verified || { echo "identity    : wrote the tree but cannot read it back -- not marking it applied" >&2
+                           return 1; }
     printf '%s' "$sum" >"$PREFIX/.mabi-identity"
     echo "identity    : $(ident_get COMPUTERNAME) -- written into $PREFIX"
 }
@@ -536,6 +659,11 @@ identity_show() { # identity_show - what this prefix answers, and whether the ru
     [[ -n $(ident_get CX_SUPPORT_ID) ]] &&
         echo "  CxSupportId: $(ident_get CX_SUPPORT_ID) (drawn)" ||
         echo "  CxSupportId: Wine's shipped constant -- this identity predates the per-prefix value"
+    local h64 h32; h64=$(windows_live_claim); h32=$(windows_live_claim wow64)
+    echo "  windows   : $(ident_get WIN_PROFILE) build $(ident_get WIN_BUILD) $(ident_get WIN_DISPLAY_VERSION)" \
+         "-- the registry answers 64-bit ${h64:-none} / 32-bit ${h32:-none}"
+    [[ $h64 == $(ident_get WIN_BUILD) && $h32 == $(ident_get WIN_BUILD) ]] ||
+        echo "              (a view does not match identity.env -- run: $0 identity apply)"
     for ifi in $(sed -n 's/^ADAPTER=//p' "$IDENTF"); do
         printf '  %-9s : %s\n' "$ifi" "$(ident_get "ADAPTER_${ifi}_DESC") (mac $(ident_get "ADAPTER_${ifi}_MAC"))"
     done
@@ -670,6 +798,28 @@ export_toggles() {
     while IFS='=' read -r k v; do
         case $k in DXVK_*|PROTON_*) export "$k=$v" ;; esac
     done <"$ENVF"
+    CFG=$(read_cfg)
+    write_dxvk_conf
+}
+
+# DXVK takes its configuration from the environment (DXVK_CONFIG) or from a file: `dxvk.conf` in the
+# working directory of the process, or wherever DXVK_CONFIG_FILE points. A hardened runner hides the
+# environment namespace from the application - DXVK_* is among what gets hidden, because a DXVK_CONFIG
+# line sitting in the block an anti-cheat client can read is itself an answer to "is this Wine?" - so
+# the same config has to reach DXVK through the file instead. It is written next to each executable
+# that starts with its own folder as cwd (the launcher's GPU process, the game client), which is where
+# the relative lookup lands. Both routes are kept: an unpatched runner still reads the env var, and the
+# file is what a patched one reads.
+write_dxvk_conf() {
+    local cfg=${CFG:-} d wrote='' cur
+    [[ -z $cfg ]] && return 0
+    cur=$(printf '%s\n' "$cfg" | tr ';' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    for d in "$(client_dir)" "$(client_dir)/appdata" "${EXE%/*}" "${EXE%/*}/bin/nexon_client"; do
+        [[ -d $d ]] || continue
+        [[ $(cat "$d/dxvk.conf" 2>/dev/null) == "$cur" ]] || { printf '%s\n' "$cur" >"$d/dxvk.conf"; wrote+="${wrote:+, }$(basename "$d")"; }
+    done
+    [[ -n $wrote ]] && echo "dxvk.conf written: $wrote (the file route; the env route needs the unhidden environment)"
+    return 0
 }
 
 set_toggle() { # set_toggle KEY VALUE; VALUE=__unset__ removes the key
@@ -826,6 +976,45 @@ link_fonts() { # link_fonts - link the Microsoft-named faces this box owns into 
              "  WINEPREFIX=$PREFIX '$(dirname "$0")/fetch_corefonts.sh' $RUNNER"
     return 0
 }
+# Wine's unix-root drive is a symlink inside the prefix: dosdevices/z: -> /. It is not recreated once
+# removed, and with it gone a Windows process cannot walk the host at all: `if exist z:\etc\passwd`
+# answers no, the drive list is C: alone, and the prefix's own hives - which hold Wine's registry
+# namespace, 47 hits in user.reg - are unreachable from inside. Measured 2026-12-09 on a clone of a
+# working prefix: delete the link, start a new process, `HIDDEN` + drives `C:` only. mountmgr still
+# recreates the com ports and the raw `d::` disk link; neither is a drive letter. Kept only when a
+# prefix carries a .mabi-zdrive marker or MABI_ZDRIVE=1 is set (debugging, or a client folder that has
+# to live outside drive_c - the installer maps that to D: instead).
+hide_unixroot() { # hide_unixroot - drop the unix-root drive unless this prefix opts out
+    [[ -L $PREFIX/dosdevices/z: ]] || return 0
+    [[ -f $PREFIX/.mabi-zdrive || ${MABI_ZDRIVE:-0} = 1 ]] && return 0
+    rm -f "$PREFIX/dosdevices/z:" && echo "  removed the unix-root drive (dosdevices/z:) from this prefix"
+}
+
+# Wine replays HKCU\Volatile Environment into the environment block of every process in a session; it is
+# where CLIENTNAME, SESSIONNAME and LOGONSERVER come from. It is per-session state that the hive keeps
+# after the session that wrote it, so anything an old launcher run happened to have exported is handed to
+# every process forever, patched runner or not. Measured in the live prefix on 2026-12-09: with the
+# runner's environment patch in place the block still carried `DXVK_ENABLE_NVAPI=1` from a session weeks
+# old - and that one is not merely a name to be read, it flips DXVK's own Auto rule for reporting an
+# NVIDIA GPU. Deleting the key is safe: the next logon repopulates it from that session's environment,
+# which this script keeps to WINEPREFIX/WINEDEBUG/WINEDLLOVERRIDES, the GPU pins and TEMP/TMP.
+clean_volatile_env() { # clean_volatile_env - drop a stale per-session environment key
+    local hits
+    [[ -f $PREFIX/user.reg ]] || return 0
+    hits=$(awk '/^\[Volatile Environment\]/{f=1;next} f && /^\[/{f=0} f' "$PREFIX/user.reg" 2>/dev/null |
+           grep -oE '"(DXVK|VK_|PROTON|__NV|__GL|__VK|MESA|WINE)[A-Z_]*"=' | sort -u | tr -d '"' | tr '\n' ' ')
+    [[ -z $hits ]] && return 0
+    if wine_env "$WINE" reg delete 'HKCU\Volatile Environment' /f >/dev/null 2>&1; then
+        echo "  cleared HKCU\\Volatile Environment: $hits(were replayed into every process in this prefix)"
+    fi
+    return 0
+}
+# Wine seeds TEMP from the hive's default user (`steamuser`) while USERPROFILE/APPDATA follow the real
+# Unix name, so the two disagree in every prefix: a tell of its own, and a folder that may not exist.
+ensure_profile_temp() { # ensure_profile_temp - one TEMP, under the profile the other vars name
+    local u=${USER:-$(id -un)}
+    mkdir -p "$PREFIX/drive_c/users/$u/AppData/Local/Temp" 2>/dev/null || true
+}
 
 # `d3dx9_43` is a Wine builtin, and which image answers for it depends on the wine build -- measured
 # 2026-12-06 on one prefix: dwproton's wine-10 resolves the client's import to `appdata\D3DX9_43.dll` (the
@@ -933,8 +1122,11 @@ scrub_host_paths() { # scrub_host_paths - move those values onto C: and hard-lin
         printf '\n\n' >>"$regf"
     done < <(host_path_entries)
     (( n )) || { rm -f "$regf"; return 0; }
-    out=$(wine_env "$WINE" reg import "Z:${regf//\//\\}" 2>&1)
-    if [[ $out == *'Unable to import'* ]]; then
+    # Same path rule as identity_write: Z: is not mounted, so this has to go in from inside drive_c.
+    cp "$regf" "$PREFIX/drive_c/windows/tmp/mabi-host-paths.reg" || return 1
+    out=$(wine_env "$WINE" reg import 'C:\windows\tmp\mabi-host-paths.reg' 2>&1)
+    rm -f "$PREFIX/drive_c/windows/tmp/mabi-host-paths.reg"
+    if [[ -n $out ]]; then
         echo "host paths  : import failed -- $out" >&2
         return 1
     fi
@@ -1001,6 +1193,8 @@ wine_env() { # wine_env - the environment every Wine process in this prefix gets
     VK_LOADER_DRIVERS_SELECT='*nvidia*' \
     VK_LOADER_LAYERS_DISABLE='~implicit~' \
     DXVK_FILTER_DEVICE_NAME=NVIDIA \
+    TEMP="C:\\users\\${USER:-$(id -un)}\\AppData\\Local\\Temp" \
+    TMP="C:\\users\\${USER:-$(id -un)}\\AppData\\Local\\Temp" \
     "$@"
 }
 
@@ -1196,6 +1390,9 @@ case $cmd in
                 }
             fi
         fi
+        hide_unixroot
+        clean_volatile_env
+        ensure_profile_temp
         # A recreated prefix is not a new machine to the anti-cheat client until the answers below change:
         # MAC, disk serial and hostname all come from this host unless the patched wine build answers them
         # out of the registry. Idempotent -- the write only happens when identity.env changed.
@@ -2082,7 +2279,12 @@ case $cmd in
                    if identity_patched; then identity_write
                    else echo "identity    : drew a new $IDENTF ($RUNNER is unpatched, so nothing was written)"
                    fi ;;
-            *)     die "identity takes show|apply|reset" ;;
+            win10|win11) identity_patched || echo "note: $RUNNER is unpatched; the version keys below are read by Wine itself"
+                   windows_set "${2/win/}"
+                   identity_write
+                   echo "windows     : $(ident_get WIN_PROFILE) build $(ident_get WIN_BUILD)" \
+                        "$(ident_get WIN_DISPLAY_VERSION) -- takes effect on the next '$0 play'" ;;
+            *)     die "identity takes show|reset|apply|win10|win11" ;;
         esac
         ;;
 

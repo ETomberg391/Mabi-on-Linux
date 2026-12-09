@@ -20,6 +20,7 @@
 #include <d3d9.h>
 #include <string.h>
 #include <winternl.h>
+#include <wchar.h>
 #include <wbemidl.h>
 
 #ifndef IOCTL_STORAGE_QUERY_PROPERTY
@@ -38,33 +39,28 @@ static const char *st(NTSTATUS s)
 
 static void hdr(const char *t) { printf("\n== %s\n", t); }
 
-/* --- firmware tables: the RSMD read --------------------------------------- */
+/* --- firmware tables: the RSMB read --------------------------------------- */
 static void firmware(void)
 {
     static const char *prov[] = { "RSMB", "RSDS", "FACS", "ACPI" };
     hdr("GetSystemFirmwareTable (SMBIOS etc.)");
     for (unsigned i = 0; i < sizeof prov / sizeof *prov; i++) {
-        DWORD sig;
-        memcpy(&sig, prov[i], 4);
+        /* The SDK spells these as multi-character constants: 'RSMB' == 0x52534D42, i.e. first byte in the
+         * high octet. Copying the string over a DWORD gives the reversed value, which no provider matches. */
+        DWORD sig = ((DWORD)(BYTE)prov[i][0] << 24) | ((DWORD)(BYTE)prov[i][1] << 16) |
+                    ((DWORD)(BYTE)prov[i][2] << 8) | (BYTE)prov[i][3];
         DWORD n = GetSystemFirmwareTable(sig, 0, NULL, 0);
         if (!n) { printf("  %-5s -> 0 bytes (last error %lu)\n", prov[i], GetLastError()); continue; }
         char *buf = malloc(n);
         DWORD got = buf ? GetSystemFirmwareTable(sig, 0, buf, n) : 0;
         printf("  %-5s -> %lu bytes\n", prov[i], (unsigned long)got);
-        if (got > 8 && sig == 0x52534D42) {   /* "RSMB": the API wrapper adds an 8-byte header */
-            const BYTE *p = (const BYTE *)buf + 8;
-            unsigned seen = 0, types[4] = { 0, 0, 0, 0 };
-            while (seen + 4 <= got - 8) {
-                const BYTE *s = p + seen;
-                unsigned t = s[0], len = s[1];
-                if (t < 4) types[t]++;
-                if (!len) break;
-                unsigned q = len;
-                while (q + 1 < got - 8 - seen && (s[q] || s[q + 1])) q++;
-                seen += q + 2;
-            }
-            printf("        SMBIOS %u.%u, %u structures seen: type0=%u type1=%u type2=%u\n",
-                   p[0], p[1], seen ? 1u : 0u, types[0], types[1], types[2]);
+        if (got > 8 && sig == 0x52534D42)
+        {
+            /* The answer is Wine's own prologue plus structures, not the _SM_ entry point Windows returns,
+             * so decoding it here as SMBIOS would be wrong. tools/smbios_dump.c is the tool that walks it. */
+            printf("        first bytes:");
+            for (unsigned b = 0; b < 16 && b < got; b++) printf(" %02x", (unsigned)(BYTE)buf[b]);
+            printf("   (Wine prologue, not a Windows _SM_ entry point - see tools/smbios_dump.c)\n");
         }
         free(buf);
     }
@@ -192,6 +188,23 @@ static void components(void)
         char v[512] = "";
         DWORD n = GetEnvironmentVariableA(vars[i], v, sizeof v);
         printf("  %-30s %s\n", vars[i], n ? v : "(unset)");
+    }
+    /* The list above only covers what we thought to ask for. This is the whole block, and it is what
+     * the environment-hiding patch gets measured against: every name in here is a name a client can
+     * ask for by hand. Do NOT FreeEnvironmentStringsW this pointer - under Wine it is not our heap
+     * allocation, and freeing it faults (measured: the first attempt died on a read of address 0). */
+    hdr("the whole environment block, as the process received it");
+    {
+        WCHAR *blk = GetEnvironmentStringsW(), *p = blk;
+        int n = 0;
+        while (p && *p)
+        {
+            char line[1024];
+            if (WideCharToMultiByte(CP_UTF8, 0, p, -1, line, sizeof line, NULL, NULL) > 0)
+                { printf("  %s\n", line); n++; }
+            p += wcslen(p) + 1;
+        }
+        printf("  (%d variables)\n", n);
     }
     hdr("OS identity as the process sees it");
     OSVERSIONINFOEXW ov;

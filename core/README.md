@@ -120,7 +120,7 @@ The skeleton is therefore kept as local tooling only.
 ./core/start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi/ICU dlls: a build name, this release's pairing, or the wine build's own copies
 ./core/start_mabi.sh gpu show|hide|default what GPU DXVK reports to the game (anti-cheat fingerprint A/B)
 ./core/start_mabi.sh gpucheck [SECS]       what GPU DXVK will report in this prefix, without playing
-./core/start_mabi.sh identity [show|reset|apply] what machine identity this prefix answers with
+./core/start_mabi.sh identity [show|reset|apply|win10|win11] what machine identity, and which Windows version, this prefix answers with
 ./core/start_mabi.sh scrub              move registry values that name this host's filesystem onto C:
 ./core/start_mabi.sh ngs [status|start|stop|run|keep|chain|dbg|install|stub|real] the Nexon Game Security Service
 ```
