@@ -2642,3 +2642,113 @@ requested client folder as `D:` (verified `D-EXISTS`, write-through confirmed) a
 launcher honouring its default, and it is the layout every long h1/h2/h3 session used, so nothing is
 wrong; it just means `--client DIR` is an *offer* the user has to type into the patcher, not something
 the scripts enforce. The `d::` fix still matters for anyone who does type it.
+
+### 12-09 11:34 — first timed h4 session on a from-scratch prefix: 38 min, no kick
+
+`client.exe` 1275183 + `BlackCipher64.*` 1275306 ran from **10:56:25** until the user closed the patcher
+at ~11:34:30 (`session.log` last write 11:34:30, `start_mabi.sh stop` found nothing 23 s later):
+**~38 min**, longer than h1's shortest cut (22 m 44 s) and the closest match to h1's ~30 m sample.
+Nothing was killed: the process set never changed while the watcher was live, no AC string appeared in
+any file, and the exit was the user's own. That is the first h4 session on a prefix built entirely by
+`core/install_mabi_debian.sh` (identity `DESKTOP-OMEZ4SJ`, client under `C:\Nexon\Library\mabinogi`), so
+the from-scratch path now has both a painted login page and a non-trivial no-kick runtime.
+
+Fixes to the instrumentation itself, because the first two watchers were wrong in ways that would have
+been read as evidence:
+
+- `pgrep -f 'Client.exe'` **never matches the game**: Wine reports it lowercase as
+  `C:\Nexon\Library\mabinogi\appdata\client.exe`. The watcher printed `PROCS ... none` at 10:57:02 while
+  the client and BlackCipher were both alive. Patterns must be case-insensitive
+  (`pgrep -if 'client\.exe|blackcipher|nexon_client|CrUtilityMain|xalia'`).
+- There is nothing for a log-grep to read: `appdata/` and `patchdata/` hold **no `*.log` files**. The only
+  text file is `appdata/errorlog.txt`, and its 180 bytes date to **2020-06-15** with three
+  `terminate process - __default_crash_handler` lines — shipped content, not this session. So a kick shows
+  up as `client.exe` disappearing, and a *crash* would show up as `errorlog.txt` growing. Watchers now
+  watch both.
+- The old notes said `gh` was unauthenticated. It isn't: `gh auth status` answers
+  `Logged in to github.com account ETomberg391`, so `build/publish_runner.sh` can make the runner release
+  without hand-off.
+
+## 12-09 11:40 — h4 packaged and published, and the packaging script had a hole worth the story
+
+`build/runner-tarball.sh --runner wine-12.0rc1-h4` was run against `~/Games/runners/wine-12.0rc1-h4`, which
+I had just made a symlink into `~/Games/ship-runners`. Output:
+
+```
+    ok     1510 images stripped
+    ok     staged size 0 MB -> 0 MB
+    ok     no machine paths, no game material in the tree
+    ok     4.0K asset, 93d2d397a485b75c8a37ab325be06743…
+    ok     extracted: wine-12.0-rc1 | wineboot ok | Microsoft Windows 10.0.19045 | wow64 AMD64 | identity marker intact
+```
+
+Every check green, and the asset was **216 bytes**. `cp -a` of a symlinked source copies the *link*, so the
+staging dir held a symlink; tar archived that link; and the smoke test then followed it back to the real
+runner on this machine, so `wine --version`, `wineboot -i -u`, 32-bit `cmd.exe` and the identity-marker grep
+all tested the tree the archive does not contain. Publishing that would have handed every user a 216-byte
+download that "verified".
+
+The worse part: with `TREE` a symlink, `find "$TREE/files"` descends into the **source**, so
+`strip --strip-all` ran against the live runner. Measured on the same path, before and after that run:
+
+```
+  live du -sh (audit, 11:2x):   1.7G   /home/dundell/Games/ship-runners/wine-12.0rc1-h4
+  live du -sh (after, 11:4x):    536M  … same path, 1818 files, 1510 of them ELF/PE images
+```
+
+So the h4 tree this project is verified on had its debug sections removed by a packaging run. That is the same
+operation the script already performs on staged copies, and PE `.debug_*` sections are never loaded (and the
+38-minute session above ran on a tree that had already gone through it), but h4 is no longer byte-identical to
+the h1/h2/h3 trees, and nothing in the run output said so.
+
+Three guards added, all on measured numbers rather than guesses (my first thresholds were guesses and fired
+wrong twice: I wrote ">3000 files" for a tree that is 1818 files):
+
+- `SRC=$(readlink -f …)` when the runner is a symlink, printed as `resolving symlinked runner …`.
+- after staging: `staged > 1000 files` **and** `before >= 300 MB`, with the shapes recorded — 536 MB / 1818
+  files stripped, ~1.7 GB unstripped, same file count.
+- after extracting the archive in the smoke test: `xfiles > 1000` (~1850 real). This is the one that catches a
+  symlink-packed archive, because everything downstream of it follows the link and passes.
+
+Repacked clean: `dist/wine-12.0rc1-h4.tar.xz` **134 066 420 bytes** (128 MB), sha512 `e7fbea5a…`,
+`extracted asset holds 1853 files`, wineboot ok, `cmd /c ver` = Microsoft Windows 10.0.19045, 32-bit wow64
+`cmd.exe` ok, identity marker intact after stripping, 0 opens under the baked prefix (fully relocatable).
+Published through `build/publish_runner.sh`: tag [`runner-wine-12.0rc1-h4`](https://github.com/ETomberg391/Mabi-on-Linux/releases/tag/runner-wine-12.0rc1-h4),
+and the installer's own two-fetch pattern was verified against it — the URL answers 200 with
+`content-length: 134066420`, and the published `.sha512sum` is byte-identical to the local sidecar.
+`RUNNER_NAME` in `core/install_mabi_debian.sh` is now `wine-12.0rc1-h4`.
+
+## 12-09 11:45 — the env patch works, and h4 still tells the client it is Wine
+
+`tools/envdump.c` built 32-bit (probe mtime 10:17), one run per prefix, same box:
+
+| prefix | wine | variables in the block | what is in it |
+|---|---|---|---|
+| `mabinogi` | h3 | **155** | `DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, `LD_LIBRARY_PATH`, `SSH_AUTH_SOCK`, `XAUTHORITY`, `USER`, `LOGNAME`, `HOME`/`PATH`/`PWD` as `WINE_HOST_*` — the invoking shell replayed into a Windows process |
+| `mabi-h4e2e` | h4 | **43** | no Unix environment imported at all |
+
+So `wine-12.0rc1-env.patch` does what it claims. But the 43 are not clean: 11 of them are Wine's own names,
+and their values name the layer, the prefix and the host account outright —
+
+```
+WINELOADER=\??\unix\home\dundell\Games\ship-runners\wine-12.0rc1-h4\files\lib\wine\x86_64-unix\wine
+WINECONFIGDIR=\??\unix\home\dundell\Games\mabi-h4e2e\pfx
+WINEDATADIR=\??\unix\home\dundell\Games\ship-runners\wine-12.0rc1-h4\files\share\wine
+WINEDLLDIR0=\??\unix\home\dundell\Games\ship-runners\wine-12.0rc1-h4\files\lib\wine
+WINEHOMEDIR=\??\unix\home\dundell
+WINEUSERNAME=dundell     WINEUSERLOCALE=C
+```
+
+These are put in the block by ntdll itself (`dlls/ntdll/unix/env.c`), not imported from the Unix environment,
+which is why the env patch left them. A guard does not need SMBIOS or firmware tables to identify this
+environment: `GetEnvironmentVariableW(L"WINEHOMEDIR")` answers a unix path containing the username, and
+`GetEnvironmentVariableW(L"WINELOADER")` names the compatibility layer. Nothing else in the block of a real
+Windows 10.0.19045 machine looks like that. This is the next runner revision's work (h5): stop publishing the
+`WINE*` names into the application's environment block, the same way the env patch stopped importing the Unix
+one — a real Windows process never sees them, and Wine's own internals read them from the Unix side, so the
+change is removing them from the block, not faking values.
+
+Also standing: `--check` on the main prefix now reports `FAIL prefix d3d dlls are not wine-12.0rc1-h3's copies`
+for the vkd3d set. That is churn from today's stop/relink runs on a prefix that records h3 while its GPU dlls
+came from `wine-12.0rc1-h4t`; the next `play` re-links them, so it is self-healing rather than a shipping
+problem.

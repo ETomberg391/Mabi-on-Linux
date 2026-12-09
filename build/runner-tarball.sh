@@ -71,6 +71,18 @@ done
 
 SRC=$RUNNERS/$RUNNER
 [ -x "$SRC/files/bin/wine" ] || die "no runner at $SRC (build one with build/wine12-h1.sh)"
+# Resolve a linked runner before anything copies it. Measured with wine-12.0rc1-h4 linked from
+# ~/Games/runners into ~/Games/ship-runners: `cp -a` copied the *link*, so the stage was a symlink,
+# `du -sm` read 0 MB ("staged size 0 MB -> 0 MB"), tar wrote a 216-byte asset, and every later check still
+# passed -- the extracted link pointed back at the real tree on this machine, so wine --version, wineboot and
+# the 32-bit cmd.exe smoke test all ran from the source the asset does not contain. A publish off that run
+# would have handed users a 216-byte download.
+if [ -L "$SRC" ]; then
+  real=$(readlink -f "$SRC")
+  [ -d "$real" ] || die "$SRC is a dangling symlink"
+  printf '  ..     resolving symlinked runner %s -> %s\n' "$SRC" "$real"
+  SRC=$real
+fi
 GPU_DIR=$([ "${GPU:0:1}" = / ] && printf '%s' "$GPU" || printf '%s/%s' "$RUNNERS" "$GPU")
 if [ "$GPU" != none ]; then
   [ -f "$GPU_DIR/files/lib/wine/dxvk/version" ] ||
@@ -98,6 +110,18 @@ printf '  ..     staging %s\n' "$SRC"
 cp -a "$SRC" "$STAGE/$RUNNER" || die "staging copy failed"
 TREE=$STAGE/$RUNNER
 before=$(du -sm "$TREE" | cut -f1)
+# The stage has to be a real tree, in files and in bytes, before anything is folded in, stripped or packed.
+# Measured shapes for one both-arch build: the stripped h4 install is 536 MB / 1818 files (1510 of them ELF or
+# PE images); the same build before stripping is ~1.7 GB in the same file count, because the two *-windows
+# trees are mostly PE debug sections. So the file count is the stable bound and the byte count is only a
+# floor. A symlinked stage shows up as ~0 MB in ~0 files.
+# Why the symlink case is not just a bad asset: with TREE a symlink, `find "$TREE/files"` descends into the
+# *source*, so the strip step edited the runner in place. Measured on wine-12.0rc1-h4: the live tree went
+# 1.7 GB -> 536 MB across a run whose stage was a symlink, while "1510 images stripped" looked normal.
+staged=$(find "$TREE" -type f | wc -l)
+[ "$staged" -gt 1000 ] && [ "$before" -ge 300 ] ||
+  die "staged tree is $before MB in $staged files -- a both-arch wine build is 1818 files / 536 MB stripped, ~1.7 GB unstripped. A symlinked, empty or half-copied source looks like this, and past this point the strip step would follow the link and rewrite the runner this prefix is verified on."
+note ok "staged $staged files, $before MB"
 
 # ---- 3. fold in the GPU copies so one download is enough -------------------
 if [ "$GPU" != none ]; then
@@ -216,6 +240,15 @@ tar -xJf "$asset" -C "$V" || die "the asset does not extract"
 VW=$V/$RUNNER/files/bin
 VP=$STAGE/verify-pfx
 [ -x "$VW/wine" ] || die "extracted asset has no files/bin/wine"
+# The archive itself has to hold the tree. This is the check that would have caught the 216-byte h4 asset:
+# everything after it (wine --version, wineboot, 32-bit cmd.exe, the strace relocatability probe) follows the
+# extracted symlink back to the runner on this machine, so a symlink-packed asset is green all the way down.
+xfiles=$(find "$V" -type f | wc -l)
+# Measured shape: 1818 staged files plus the ~35 GPU files folded in, so ~1850; the bound is 1000, far above
+# what a symlink-packed archive extracts (1 file).
+[ "$xfiles" -gt 1000 ] ||
+  die "the extracted asset holds only $xfiles files at $(du -h "$asset" | cut -f1): the archive does not contain the tree (a real one extracts ~1850 files at ~128 MB). Every later check would still pass here, because the extracted entry points at the runner on this machine."
+note ok "extracted asset holds $xfiles files"
 vver=$("$VW/wine" --version 2>&1 | tail -1)
 WINEPREFIX=$VP WINEDEBUG=-all "$VW/wineboot" -i -u >/dev/null 2>&1 || die "extracted runner cannot build a prefix (wineboot)"
 v1=$(WINEPREFIX=$VP WINEDEBUG=-all "$VW/wine" cmd /c ver 2>/dev/null | tr -d '\r' | tail -1)

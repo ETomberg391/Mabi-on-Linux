@@ -3,7 +3,7 @@
 #
 #   ./install_mabi_debian.sh                 ask where to put it (default ~/Games/mabinogi), install, launch
 #   ./install_mabi_debian.sh --dir DIR       the folder, without asking
-#   ./install_mabi_debian.sh --runner NAME   wine build to use (default wine-12.0rc1-h3, the build this
+#   ./install_mabi_debian.sh --runner NAME   wine build to use (default wine-12.0rc1-h4, the build this
 #                                            project is verified on: downloaded as a release asset when the
 #                                            project has published one, otherwise compiled from upstream by
 #                                            build/wine12-h1.sh. dwproton-10.0-26-x86_64 and
@@ -61,6 +61,29 @@
 # Verified for h3: it boots this prefix, re-links the builtin dlls, keeps DXVK v3.2-11 pinned, reaches
 # `did-finish-load main` on the login page, and masks SMBIOS in both bitnesses while a keyless prefix keeps
 # the host's real table. Its first long in-game session is still ahead of it, which is why h2 stays installed.
+# h4 is h3 plus build/wine-12.0rc1-env.patch, and it is the default because that patch closes the widest leak
+# left in the block a Windows process is handed. Measured on this box with tools/envdump.c built 32-bit (probe
+# mtime 12-09 10:17), one run per prefix, same probe, same box:
+#
+#   prefix            wine    variables in the block   what is in them
+#   mabinogi          h3      155                      DISPLAY, DBUS_SESSION_BUS_ADDRESS, LD_LIBRARY_PATH,
+#                                                      SSH_AUTH_SOCK, XAUTHORITY, USER/LOGNAME, HOME/PATH/PWD
+#                                                      under WINE_HOST_* -- the invoking shell, replayed
+#   mabi-h4e2e        h4       43                      no Unix environment imported at all
+#
+# Verified for h4 on a prefix built from nothing by this script (mabi-h4e2e, 12-09): the login page paints
+# (16.88% bright in the content band; a blank page measures ~0.1%), the client ran 38 minutes with no
+# revocation, and the published asset for it extracts and smoke-tests clean (wineboot, `cmd /c ver` =
+# Microsoft Windows 10.0.19045, 32-bit wow64 cmd.exe, identity marker intact). The h4 tree is published as the
+# release asset runner-wine-12.0rc1-h4.
+#
+# What h4 still gives the client, and the next patch's target: the 43 variables are Windows-shaped but 11 of
+# them are Wine's own, and their values name the layer, the prefix and the host user outright --
+# WINELOADER, WINECONFIGDIR, WINEDATADIR, WINEDLLDIR0, WINEHOMEDIR (=\??\unix\home\dundell), WINEUSERNAME,
+# WINEUSERLOCALE. Those are not the imported Unix environment (the env patch removed that); they are names
+# ntdll puts into the block itself, so a guard only has to call GetEnvironmentVariableW(L"WINEHOMEDIR") to
+# learn what it is running on and whose account it is. Recording it here because the count of 43 makes the
+# patch look finished, and it is not.
 # STATUS.md and ngs_status_report.md carry the measurements (report §6, §8, §11-§14, §16, §17).
 #  - the earlier claim that dwproton-11.0-17 "never got past the login page" was wrong: the window detector
 #    was looking for the old CEF window while the launcher was already running its Electron coreapp. Both wine
@@ -111,7 +134,11 @@ RUNNERS=${MABI_RUNNERS:-$HOME_DIR/Games/runners}
 # The build this project is verified on: a release asset when one is published, otherwise compiled by
 # build/wine12-h1.sh. --runner dwproton-10.0-26-x86_64 / GE-Proton11-16-x86_64 take the vendor route instead,
 # which has no identity patch (see the measurement notes above).
-RUNNER_NAME=wine-12.0rc1-h3
+# The h4 asset is published (runner-wine-12.0rc1-h4, 134 066 420 bytes, sha512 e7fbea5a…), so a fresh box
+# downloads a both-arch patched build with GE's DXVK v3.2-11 folded in rather than compiling for 40 minutes.
+# h3 stays installed on this box as the control: it is the same tree without the env patch, which is the pair
+# the 155-vs-43 environment-block measurement above was taken from.
+RUNNER_NAME=wine-12.0rc1-h4
 RUNNER_GIVEN=0
 # The build whose DXVK / vkd3d-proton / dxvk-nvapi / ICU copies are placed in the prefix. It is a separate
 # name because the *source* build of wine-12.0rc1-h1 carries no DXVK at all, and the copies this client
@@ -386,7 +413,7 @@ command -v apt-get >/dev/null || die "apt-get not found"
 case $(uname -m) in
   x86_64) ok "x86_64 - the architecture the published runner is built for" ;;
   *)
-    bad "$(uname -m): the published runner (wine-12.0rc1-h3) is x86_64-only"
+    bad "$(uname -m): the published runner (wine-12.0rc1-h4) is x86_64-only"
     fix "run this on an x86_64 install; a translated session (Box64/FEX) is not covered by these scripts"
     [ "$CHECK_ONLY" = 1 ] && PROBLEMS=$((PROBLEMS+1)) || die "wrong architecture for the published runner"
     ;;
@@ -713,7 +740,7 @@ if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x8
   ok "identity: $RUNNER_NAME reads the HKLM\\Software\\Wine\\Identity keys (patched build)"
 else
   note "identity: $RUNNER_NAME has no identity patch, so the client sees this box's real hostname, MACs, disks and SMBIOS"
-  fix "build/wine12-h1.sh builds the patched wine-12.0rc1-h3; see STATUS.md for why it matters"
+  fix "build/wine12-h1.sh builds the patched default (wine-12.0rc1-h4); see STATUS.md for why it matters"
 fi
 # The firmware-table override is a second patch, in a different component: a build can carry one and not the
 # other, and from outside the only difference is what a probe answers, so check both markers. Measured: h2 has
