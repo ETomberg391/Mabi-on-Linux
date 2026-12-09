@@ -208,6 +208,7 @@ set an override that cannot outlive the command.
 | `the interface needs busybox` | `sudo apt-get install -y busybox`, or use `cli` |
 | the page says *launcher not answering* | the server already went down with the window or the Close button; start it again |
 | `Run` starts wine and nothing paints | the session-keys handoff did not happen (launcher started from a headless session, e.g. ssh): check that `$GAMEDIR/logs/web/env` has `DISPLAY` or `WAYLAND_DISPLAY` |
+| the window maps, the HUD paints, but the page body stays empty and nothing in it is clickable | the prefix has no font whose **family** is `Arial` / `Times New Roman` / `Courier New` / `Georgia`. `install` fetches them from Microsoft (`core/fetch_corefonts.sh`, on your machine, under Microsoft's EULA) and `play` prints the exact command; renaming Liberation or Noto files to those names does **not** fix it, because matching reads the family inside the file |
 
 ## Repository layout
 
@@ -219,10 +220,14 @@ ui/index.html           the page: HTML/CSS/JS, no framework, no build step
 ui/cgi-bin/mabi-api.sh  the API: bash, one endpoint per button
 ui/icon.svg             window and taskbar icon
 core/                   the installer and the play command - and the deep reference (core/README.md)
+core/fetch_corefonts.sh the Microsoft core fonts, fetched on your machine - what makes the login page paint
 build/appimage.sh       this tree → one AppImage; also AppRun, mabinogi.desktop, mabinogi.svg
 build/wine12-h1.sh      compiles the wine build the project is verified on (upstream 12.0-rc1 + the patch)
 build/wine-12.0rc1-identity.patch   18 files: what the Windows API reports about the machine
 build/probe/            winesysprobe.c, dxvkcfg.c, smbscan.c - the stand-alone probes the findings came from
+tools/                  the measurement harness: paint_check.py (pixels, not eyes), paint_bisect.sh (one
+                        suspect per run, on reflink clones), ship_test.sh (install from published assets only),
+                        prep_fonts.sh, prep_corefonts.sh, cdp_probe.py, node_probe.py
 ```
 
 The AppImage payload mirrors this tree, with `AppRun` as its entry point. The AppImage itself is a **release
@@ -259,16 +264,19 @@ and clean stop. `build/runner-tarball.sh` produces the archive the installer fet
 that fails its own checks: 1.7 GB installed → 542 MB staged → **105 MB** `tar.xz`, no machine paths, no game
 material, extracted and run (32-bit included) before it is published.
 
-**A from-scratch install now paints the login page (2026-12-08).** The prefix is no longer built from
-nothing: the installer unpacks a **verified prefix skeleton** (`core/golden_prefix.sh`, 599 MB, published as the
-`pfx-skeleton` release asset and sha256-checked against its manifest — pre-release on purpose, so
-`releases/latest/download/Mabinogi-Launcher-x86_64.AppImage` keeps resolving to the app release), which carries
-Windows state only — no game, no launcher payload, no login session, no `NGService.exe` — after which Nexon's own
-installer and the launcher's first run supply everything of their own.
-That change exists because a `wineboot`-built prefix starts the launcher and
-never finishes the login page, and ten transplant arms could not reproduce the difference; see
-`core/README.md`, "The verified prefix skeleton". `--no-skeleton` keeps the old path for A/B and the installer
-says out loud when it falls back to it.
+**A from-scratch install paints the login page (2026-12-09).** The blank page was a font, found by prefix
+bisection (`tools/paint_bisect.sh` scores the launcher window in pixels instead of by eye): the login page names
+`Arial`, `Times New Roman`, `Courier New` and `Georgia`, Wine matches on the family name *stored inside* the font
+file, and a prefix that cannot answer them composites a dark background with no glyphs — 0 bright pixels in the
+page band, frame stuck at its minimum height (648 px where a painted page measures 698). Delete those faces from
+a prefix that paints and it goes blank; put them back into a prefix that has been blank for a week and it paints
+again. The installer therefore (1) links the faces from any Proton build already on the box, and (2) otherwise
+fetches them from Microsoft through `core/fetch_corefonts.sh` (winetricks' `corefonts` verb, on your machine,
+under Microsoft's EULA). Published assets stay clean either way: the runner tarball is 1887 entries of Wine's own
+files, the AppImage 31 entries of ours, and no Microsoft font or Nexon file is in either.
+
+`core/golden_prefix.sh` remains for local work — export a prefix that works, restore it into another folder — but
+a skeleton is **not published**: the one this box produced carries the launcher payload and a login session.
 
 What the anti-cheat does is an open question. `NGS` cuts sessions on every build tried here — client uptime at
 the cut, one account, the same GPU pin throughout: wine 11 (GE-Proton11-16) at **5m56s, 10m41s, 12m29s,
@@ -294,15 +302,17 @@ design and the failure table.
 
 ## Roadmap
 
-`wine-12.0rc1-h3` is published twice — as its own release **`runner-wine-12.0rc1-h3`** and inside **v1.0.4** (105 MB
-plus its `.sha512sum`): the
-installer's first download candidate is that release URL and `--check` verifies the hash. Publish a newer build the
-same way with `./build/publish_runner.sh <build>` — it checks the `sha512sum` first, uses a logged-in `gh` or
+`wine-12.0rc1-h3` is published twice — as its own release **`runner-wine-12.0rc1-h3`** and inside the current app
+release **v1.0.7** (105 MB plus its `.sha512sum`). The installer's first download candidate is that release URL
+and `--check` verifies the hash. Publish a newer build the same way with `./build/publish_runner.sh <build>` — it
+checks the `sha512sum` first, uses a logged-in `gh` or
 `$GITHUB_TOKEN`, tags the release `runner-<build>`, and `--print` shows the calls without making them. Rebuilding
 from source is `build/wine12-h1.sh` + `build/runner-tarball.sh`, 30-60 minutes on a box that cannot fetch the asset.
-Next: one from-scratch install against the published asset; the h3 long session is timed in `STATUS.md`. The AppImage
-is out as **v1.0.4** (2026-12-08, `releases/latest` points at it); what is left here is a render-test of the window on
-a clean Debian box — Debian 13 ships WebKitGTK under a different
+The from-scratch install against the published asset is measured (`tools/ship_test.sh`, 2026-12-09): it downloads
+`wine-12.0rc1-h3`, builds the prefix from nothing, fetches the core fonts, and paints at 16.9 % bright pixels in
+the page band. The h3 long session is timed in `STATUS.md`. The AppImage is out as **v1.0.7** (2026-12-09,
+`releases/latest` points at it); what is left is a render-test of the window on a clean Debian box — Debian 13 ships
+WebKitGTK under a different
 soname (`webkitgtk-6.0`), so the `--check`/fallback chain has to be seen to work there rather than assumed. On
 the anti-cheat side the next measurements are in `12-6-2026_testing_checklist.md`: alternate the patched and
 unpatched runners in a known order with one census each, and separate the identity series from the build

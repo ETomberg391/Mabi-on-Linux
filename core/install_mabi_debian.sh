@@ -749,7 +749,8 @@ else
     note "restoring $PREFIX from the verified prefix skeleton ${SKELETON##*/}"
     GOLDEN_TARBALL=$SKELETON GOLDEN_RUNNER=$RUNNER "$REPO/core/golden_prefix.sh" restore "$GAMEDIR" || die "skeleton restore failed"
   else
-    note "no prefix skeleton available, so this prefix is built from nothing -- measured seven times NOT to paint the login page: the launcher opens its frame, the HUD paints, and the page body stays empty"
+    note "no prefix skeleton available, so this prefix is built from nothing -- what makes its login page paint is"
+    note "the Microsoft-named font faces installed in step 4/6 (see core/README.md), not the skeleton"
     SEED=$RUNNER/files/share/default_pfx
     if [ -d "$SEED" ]; then
       note "seeding $PREFIX from $RUNNER_NAME's default_pfx, then booting it"
@@ -797,29 +798,102 @@ fi
 # Proton's tool links its bundled fonts into the prefix (proton's create_fonts_symlinks, and its
 # default_pfx carries none), so seeding a prefix is not enough: a fresh prefix here had an empty
 # drive_c/windows/Fonts while the verified prefix holds 20 symlinks into the build's
-# files/share/{fonts,wine/fonts}. The launcher is an Electron UI, so an unregistered font set is a
-# difference on its text/measurement path, and reproducing Proton's layout is what parity asks for.
+# files/share/{fonts,wine/fonts}. For the launcher that is not cosmetic. Measured 2026-12-09 by
+# prefix bisection (STATUS.md, 12-09): delete 14 font links from a prefix whose login page paints and
+# it renders nothing (mean 29, peak 255, 0 bright pixels in the page band, frame stuck at its 648 px
+# minimum); put exactly those links back and the dead prefix paints again. Two things follow.
+# (1) Both builds have to be searched: our hardened runner ships 6 TTFs under
+# files/share/wine/fonts and no files/share/fonts at all, while the GE-Proton build the GPU side comes
+# from carries the Microsoft-named faces the login page asks for. Searching only $RUNNER was the bug.
+# (2) The face has to *be* the family the page names - renaming Liberation/Noto files to arial.ttf or
+# malgun.ttf does nothing, because matching reads the family name stored inside the font file. So link
+# what the box already has, and never bundle Microsoft's fonts ourselves.
+# The families the login page must be able to answer, from the measurements: arm T in STATUS.md paints with
+# the first list present and the second absent, and the clean-room install paints with exactly the first
+# list installed by winetricks corefonts. The second list is what a Korean-locale page would want, so its
+# absence is a note and never a failure.
+MS_FACES='arial.ttf arialbd.ttf cour.ttf courbd.ttf georgia.ttf times.ttf'
+CJK_FACES='lucon.ttf micross.ttf malgun.ttf msgothic.ttc msyh.ttf msyhbd.ttf nirmala.ttf simsun.ttc'
 fonts_linked=0
+missing_faces() { # missing_faces - the required Microsoft-named families this prefix cannot satisfy
+  local f miss=''
+  for f in $MS_FACES; do
+    { [ -e "$PREFIX/drive_c/windows/Fonts/$f" ] || [ -L "$PREFIX/drive_c/windows/Fonts/$f" ]; } || miss+=" $f"
+  done
+  printf '%s' "$miss"
+}
+missing_cjk() { # missing_cjk - the optional CJK/Korean faces, reported but never required
+  local f miss=''
+  for f in $CJK_FACES; do
+    { [ -e "$PREFIX/drive_c/windows/Fonts/$f" ] || [ -L "$PREFIX/drive_c/windows/Fonts/$f" ]; } || miss+=" $f"
+  done
+  printf '%s' "$miss"
+}
 if [ "$CHECK_ONLY" = 1 ]; then
   n=$(ls -A "$PREFIX/drive_c/windows/Fonts" 2>/dev/null | wc -l)
-  if [ "$n" -gt 0 ]; then ok "drive_c/windows/Fonts already populated ($n entries)"
-  else bad "drive_c/windows/Fonts is empty -- --check does not link fonts, run without --check"
-       PROBLEMS=$((PROBLEMS + 1)); fi
+  miss=$(missing_faces)
+  cjk=$(missing_cjk)
+  if [ -n "$miss" ]; then
+    bad "no face in the prefix for the families the login page needs:$miss"
+    fix "WINEPREFIX=$PREFIX $REPO/core/fetch_corefonts.sh <wine-build> fetches them from Microsoft -- a prefix without them opens the login window and draws no text"
+    PROBLEMS=$((PROBLEMS + 1))
+  elif [ "$n" = 0 ]; then bad "drive_c/windows/Fonts is empty -- --check does not link fonts, run without --check"
+       PROBLEMS=$((PROBLEMS + 1))
+  elif [ -n "$cjk" ]; then ok "drive_c/windows/Fonts populated ($n entries, required faces present; no CJK face:$cjk)"
+  else ok "drive_c/windows/Fonts populated ($n entries, every Microsoft-named face present)"; fi
 else
-  for fdir in "$RUNNER/files/share/fonts" "$RUNNER/files/share/wine/fonts"; do
-    [ -d "$fdir" ] || continue
-    mkdir -p "$PREFIX/drive_c/windows/Fonts"
-    for f in "$fdir"/* "$fdir/alt"/*; do
-      case ${f##*.} in ttf|ttc|otf) ;; *) continue ;; esac
-      dst="$PREFIX/drive_c/windows/Fonts/${f##*/}"
-      if [ -e "$dst" ] || [ -L "$dst" ]; then continue; fi
-      ln -s "$f" "$dst" && fonts_linked=$((fonts_linked + 1))
+  mkdir -p "$PREFIX/drive_c/windows/Fonts"
+  link_font_tree() { # link_font_tree <build-dir> - symlink every face that build ships, never overwriting
+    local bdir=$1 f
+    local d
+    for d in "$bdir/files/share/fonts" "$bdir/files/share/fonts/alt" "$bdir/files/share/wine/fonts"; do
+      [ -d "$d" ] || continue
+      for f in "$d"/*; do
+        case ${f##*.} in ttf|ttc|otf) ;; *) continue ;; esac
+        dst="$PREFIX/drive_c/windows/Fonts/${f##*/}"
+        if [ -e "$dst" ] || [ -L "$dst" ]; then continue; fi
+        ln -s "$f" "$dst" && fonts_linked=$((fonts_linked + 1))
+      done
     done
-  done
+  }
+  link_font_tree "$RUNNER"
+  if [ -n "${GPU:-}" ] && [ "$GPU" != "$RUNNER" ]; then link_font_tree "$GPU"; fi
   if [ "$fonts_linked" -gt 0 ]; then ok "linked $fonts_linked fonts into drive_c/windows/Fonts"
   elif [ -n "$(ls -A "$PREFIX/drive_c/windows/Fonts" 2>/dev/null)" ]; then
     ok "drive_c/windows/Fonts already populated ($(ls "$PREFIX/drive_c/windows/Fonts" | wc -l) entries)"
-  else bad "no fonts linked into the prefix ($RUNNER ships none in files/share/fonts)"; PROBLEMS=$((PROBLEMS + 1)); fi
+  else bad "no fonts linked into the prefix (neither $RUNNER_NAME nor the GPU build ships any)"; PROBLEMS=$((PROBLEMS + 1)); fi
+  miss=$(missing_faces)
+  # A prefix that cannot answer Arial / Times New Roman / Courier New / Georgia by family name draws a blank
+  # login page: 0 bright pixels in the page band, a frame stuck at its minimum height. Put those faces back
+  # into the very same prefix and it paints again (measured 2026-12-09, arms M/P/S/T/V3 in STATUS.md). Our
+  # runner folds DXVK in, so no second build is normally downloaded here, and our runner ships none of those
+  # faces. Recourse, least invasive first: (1) link from any build already sitting in the runners folder
+  # that carries them; (2) winetricks' corefonts verb, which downloads Microsoft's own packages on this
+  # machine under the user's EULA. No Microsoft font file goes into anything this project publishes.
+  if [ -n "$miss" ]; then
+    for b in "$RUNNERS"/*/; do
+      [ -f "$b/files/share/fonts/arial.ttf" ] || [ -f "$b/files/share/wine/fonts/arial.ttf" ] || continue
+      link_font_tree "$b"
+    done
+    miss=$(missing_faces)
+    [ -z "$miss" ] && ok "took the Microsoft-named faces from a build already in $RUNNERS"
+  fi
+  if [ -n "$miss" ]; then
+    note "no build on this box carries:$miss -- fetching the core fonts from Microsoft (winetricks corefonts, on this machine, under Microsoft's EULA)"
+    if WINEPREFIX="$PREFIX" "$REPO/core/fetch_corefonts.sh" "$RUNNER" >"$LOGS/corefonts.log" 2>&1; then
+      ok "Microsoft core fonts installed into the prefix"
+    else
+      bad "the core-font download failed -- $LOGS/corefonts.log ends:"; tail -4 "$LOGS/corefonts.log" | sed 's/^/    /'
+    fi
+    miss=$(missing_faces)
+  fi
+  if [ -n "$miss" ]; then
+    bad "still no face for:$miss"
+    fix "WINEPREFIX=$PREFIX $REPO/core/fetch_corefonts.sh $RUNNER   -- the login page names those families and draws no text without them"
+    PROBLEMS=$((PROBLEMS + 1))
+  fi
+  cjk=$(missing_cjk)
+  [ -n "$cjk" ] && note "no CJK face yet:$cjk -- the page paints without them, but Korean text falls back to them"
 fi
 # Wine's own prefix creation drops *builtin* stub files named d3d9/dxgi/d3d11/d3d12... into system32 and
 # syswow64 alike, so an existence check proves nothing - the fresh prefix on this box had seven of them

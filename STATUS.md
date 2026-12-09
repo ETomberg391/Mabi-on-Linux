@@ -2071,3 +2071,259 @@ painted login page** — `LOG IN / CREATE AN ACCOUNT`, the email field, `CONTINU
 reaches the login screen with no manual step; `--no-skeleton` stays the only broken path, and the installer says out
 loud when it falls back to it. `import -window root` still fails on this desktop (`Resource temporarily unavailable`),
 so capture per-window ids, not the root.
+
+## 12-09 — the A/B was invalid all along; the control is `mabi-c2`
+
+**The control that settles it.** `~/Games/mabi-c2` (the folder whose painted login page was captured at 12-08
+18:34, `logs/c2-login.png`) has not been run since. Started today it **paints the login page** — confirmed by the
+user's eyes. `mabi-e2e`, `mabi-scratch`, `mabi-shipped` all show the blank shell. So the box, the runner and the
+page are fine; the difference lives in the prefixes, and every earlier A/B compared **two prefixes that had both
+already been through failing runs**, which is exactly why each of those comparisons came back identical.
+
+**Instruments added** (all read-only, no repackaging):
+- `tools/cdp_probe.py` — page-level DevTools: DOM shape + `Page.captureScreenshot` for one target.
+- `tools/cdp_browser.py` — browser endpoint with flat sessions: per-target `Runtime.evaluate`, `Page.getFrameTree`,
+  `--reload`. Distinguishes "renderer parked" from "renderer wedged".
+- `tools/node_probe.py` — Electron's **Node main process** over `--inspect=9229`: `process._getActiveRequests()`,
+  `_getActiveHandles()`, and `Debugger.pause` for the stack.
+- `tools/paint_check.py` — one number for "did it paint": bright pixels in the form band of a per-window
+  `import -window <id>` capture. Reference points on this box: 22032 B fully blank, 43664 B shell+footer-text
+  (footer images missing, no form), 83089 B login painted. Blank ≈ 0.1 % bright, painted > 1 %.
+
+**Measured in the frozen state** (e2e / scratch, both broken):
+- DevTools: the login target exists in `Target.getTargets` with the right URL, but `Runtime.evaluate` and
+  `Page.getFrameTree` for it **never answer**; the tooltip and tray-menu renderers answer in milliseconds. That is
+  a wedged renderer main thread, and it is why the window takes no input — Chromium routes clicks through it.
+- Main process is alive and **idle**: `activeRequests: []`, handles = 2 `Server` + 3 `Socket fd-1`, argv as
+  expected, Electron 22.3.27 / Node 16.17.1 / `arch ia32`. No login fetch is outstanding.
+- The page's own scripts contain **no synchronous XHR** (`open(...,false)` = 0 hits in `arena-sid.js`,
+  `bundle.js`, `main.4fdf3eb4.chunk.js`, `19.8855d26b.chunk.js`). `arena-sid.js` is a UUID + `/api/nxlog/no-auth/web`
+  beacon. The launcher does use 13 `ipcRenderer.sendSync` sites (`winMethodSync` isDestroyed/isFocused/isVisible…,
+  `getGlobal`, `webContentsMethodSync`) with 5 `event.returnValue` handlers — a live deadlock candidate, but the
+  main process answers instantly, so it is not currently stuck there.
+- Netlogs of the two broken prefixes are the same: 23 vs 24 resolver jobs, the only errors being 4 × `wpad` with
+  `net_error -137 / os_error 11003` (`WSANO_RECOVERY`) — WPAD noise. `public.api.nexon.com` (the IAS auth API the
+  bundle references) is never contacted in a frozen capture.
+- The page did **not** change: `main.4fdf3eb4.chunk.js` is what the server serves today and it is already in the
+  caches of the prefixes that painted yesterday.
+- DXVK is identical everywhere: `DXVK v3.2-11-ga541938e36e0587-GE-Proton(dirty)` in `syswow64`, `DXVK v3.H` in
+  `system32`, same md5 in c2 and e2e. No registry `DllOverrides` in any prefix, `mabi.env` identical, no
+  `.mabi-runner` pin files.
+- The DirectComposition theory from WineHQ 58921 / 59370 (Chromium uses DComp when Wine reports ≥ 8.1; vanilla
+  Wine answers `E_NOTIMPL`; staging's dcomp patchset fixes it) is **not evidenced**: the `+fixme` capture produced a
+  byte-identical log to the untraced run, so `WINEDEBUG` never reached the process and that test was invalid. Redo
+  it by checking the log actually contains `fixme:` lines before believing the result.
+
+**Strongest lead so far.** Comparing the painting prefix against the blank ones, `d3d9.dll`, `d3d11.dll`, `dxgi.dll`
+are byte-identical, but **`winevulkan.dll` and `dwrite.dll` differ in both `syswow64` and `system32`**:
+
+| file | `mabi-c2` (paints) | `mabi-e2e` (blank) |
+|---|---|---|
+| `syswow64/winevulkan.dll` | `ad4a365bfc3d` | `bea2d47bc172` |
+| `system32/winevulkan.dll` | `28ba9a3a9025` | `d0bead98115e` |
+| `syswow64/dwrite.dll` | `b365b9830ae5` | `c84034f9c8e2` |
+| `system32/dwrite.dll` | `f4eb8f1e2df5` | `b775c2aa1d30` |
+
+`winevulkan.dll` is the bridge DXVK uses for Vulkan — `logs/session.log` prints `Vulkan: Found vkGetInstanceProcAddr
+in winevulkan.dll` — and Chromium 108's ANGLE renders through D3D11 → DXVK → Vulkan. A Vulkan bridge from a
+different Wine build is exactly the kind of difference that kills the compositor while leaving the game's own
+d3d9 path working. Test in flight: copy `mabi-c2`'s `winevulkan.dll` + `dwrite.dll` (both arches) into
+`mabi-scratch` and re-measure with `tools/paint_check.py`.
+
+**Bisection from the good side** (`tools/paint_bisect.sh`: reflink-clone `mabi-c2`, apply one suspect, launch,
+capture, score with `tools/paint_check.py`). Painted measures 16-18 % bright pixels in the form band; blank ~0.1 %.
+
+| arm | what was changed on the clone | verdict |
+|---|---|---|
+| A | nothing (clone only) | PAINTED 16.85 % — cloning a folder is safe, path and identity GUID don't matter |
+| B | clone + the broken prefix's entire launcher profile (18.7 MB: `Network/Cookies`, `Local State`, `Session Storage`, `Cache`, both `.db`s) | PAINTED 17.83 % — profile state is not causal |
+| C | clone + all 651 builtin links re-pointed to the **old h1** build, and `MABI_RUNNER` = h1 for the run | PAINTED 16.85 % — runner build h1/h2/h3 is not causal |
+| D | clone + the broken prefix's whole `Program Files (x86)/Nexon` payload (326 files, 289 MB) | PAINTED 16.85 % — launcher payload not causal |
+| E | clone + the broken prefix's `user.reg` / `system.reg` | PAINTED 16.85 % (all four frames) — hives not causal |
+| H | `c2` folder + the broken prefix's **entire `pfx`** | **blank 0.00 %**, window 1024x648 |
+| G | `e2e` folder + `c2`'s **entire `pfx`** | **PAINTED 16.85 %**, window 1024x698 |
+
+So a clone of the working prefix painted with the broken prefix's profile, with the broken build of Wine, and with
+the broken prefix's launcher payload. The difference between `mabi-c2` and `mabi-e2e` is not in any of: profile,
+hives, launcher payload, runner build, DXVK copies, caches, cookies.
+
+Arms G and H cut the search in one: the *folder* is irrelevant (`e2e`'s folder paints as soon as `c2`'s prefix is
+put in it; `c2`'s folder goes blank as soon as `e2e`'s prefix is put in it). Everything causal is inside `pfx`, and
+it travels with a file-level copy — so it is state on disk, not a lock, not a path, not the GPU pins, not `mabi.env`,
+not the marker. The blank window is also 50 px shorter (648 vs 698): the coreapp creates the frame at its minimum
+height and never grows it, which is what a page that never finishes loading looks like.
+
+Next arms swap one `pfx` subtree at a time onto the good prefix: `drive_c/windows` (system tree, distinct from the
+hives), `drive_c/users` (every profile, not just the launcher's), `drive_c/ProgramData`.
+
+**Ship audit (what a user actually downloads).**
+- Published releases (`v1.0.3`, `v1.0.4`, `v1.0.6`, `v1.0.7`, `runner-wine-12.0rc1-h1`, `runner-wine-12.0rc1-h3`)
+  carry only the AppImage (31 entries — the only Nexon-named files are `mabinogi.desktop`/`.svg`, ours) and the
+  runner tarballs (1887 entries, all Wine's own; the three grep hits are `bcp47langs.dll` and `webdings.ttf`).
+  **No Nexon bytes are published today.**
+- `h3`'s hardening is compiled in: `files/lib/wine/x86_64-unix/ntdll.so` carries `smbios_data`, `smbios_keyW`,
+  `smbios_processor`, `FIRMWARE_TABLE`.
+- `dist/pfx-skeleton.tar.zst` (677 MB, 6403 entries) is **not published and must never be**: it contains
+  `users/dundell/AppData/Roaming/NexonLauncher.orig-1224/` with `Network/Cookies`, `Local State`, `Session Storage`,
+  `Cache/Cache_Data`, `sentry/scope_v2.json`, a `.trash` copy of the same, and `INetCookies/index.dat`. That is
+  Nexon's payload plus our session cookies. The skeleton has to be built on the user's machine
+  (`tools/golden_prefix.sh export` after their own first run) or the from-scratch path has to work without it.
+- Config hygiene: `~/.config/mabinogi-launcher/config` still pins `RUNNER=…/wine-12.0rc1-h2` while
+  `RUNNER_DEFAULT=wine-12.0rc1-h3`; per-prefix markers live at `$GAMEDIR/pfx/.mabi-runner` (not `$GAMEDIR/`).
+
+**`pfx/drive_c/windows` compared, painting (`c2`) vs blank (`e2e`).** Same Wine build on both, so this is state, not
+version. 6322 entries vs 6001; **368 only in the painting prefix, 47 only in the blank one.**
+
+| only in the painting prefix (`c2`) | count | what it is |
+|---|---|---|
+| `ServiceProfiles/{LocalService,NetworkService}` | 83 | service account profiles, made when a service was installed/started |
+| `system32/config`, `syswow64/config` | 42 + 42 | hive/registry support files under the system tree |
+| `Microsoft.NET/.../assembly` | 21 | .NET GAC content |
+| `system32/DriverStore`, `syswow64/DriverStore`, `driverstore` | 20 | PnP driver store |
+| **`Fonts`** | **14** | `arial arialbd times cour courbd georgia lucon micross malgun msyh msyhbd nirmala msgothic.ttc simsun.ttc` |
+| `system32/drivers` | 7 | `.sys` files |
+| `system32/discord`, `resources`, `inf`, `winhlp32.exe`, `winscard.dll`, `wuauserv.exe`, `xactengine2_*.dll` | 12 | misc install residue |
+
+| only in the blank prefix (`e2e`) | count | what it is |
+|---|---|---|
+| `system32/dll####.tmp` | 43 | orphaned installer temp DLLs |
+| `Microsoft.NET/Framework*/wminet_utils.dll` | 4 | .NET setup residue |
+| `Installer/{4fbe,5d8a}.msi`, `DirectX.log`, `driverstore/filerepository/wine{bth,bus}.inf_1` | 6 | failed-run residue |
+
+The blank window scores `mean 29-30, peak 255, 0 bright pixels in the content band` — a page that composites a dark
+background and draws **no glyphs**. That points at the 14 missing font faces first: Nexon's login page is text, and
+`malgun`/`msyh`/`arial` are the families its CSS asks for.
+
+| arm | one subtree swapped onto the good prefix | verdict |
+|---|---|---|
+| I | whole `drive_c/windows` | **blank 0.00 %** — the carrier is in this tree |
+| M | `windows/Fonts` only (14 font links removed, the 522 identical font files untouched) | **blank 0.00 %** |
+| J | `drive_c/users` (every profile, 658 files) | PAINTED 17.83 % |
+| K | `drive_c/ProgramData` (19 files) | **blank 0.00 %** — a second carrier |
+| N | `system32/config` + `syswow64/config` | pending |
+| O | the 47 blank-side extra files added (installer junk) | pending |
+
+**The font carrier, exactly.** `c2` (paints) and `e2e` (blank) hold the *same* 522 regular files in
+`drive_c/windows/Fonts`. `c2` additionally holds 20 symlinks, `e2e` only 6. The 14 extra names are
+`arial arialbd cour courbd georgia lucon malgun micross msgothic.ttc msyh msyhbd nirmala simsun.ttc times`.
+Where they point is the whole story:
+
+```
+c2 : arial.ttf  -> runners/GE-Proton11-16-x86_64/files/share/wine/fonts/arial.ttf   (present, 134 KB)
+e2e: (no arial.ttf at all)   its 6 links point at build/ftest/runners/wine-12.0rc1-h1/.../share/wine/fonts/
+```
+
+Our own runner ships **6 TTFs only** (`marlett symbol tahoma tahomabd webdings wingding`) and **no `share/fonts`
+directory**. So every prefix built by our installer is missing `Arial`, `Times New Roman`, `Courier New`,
+`Malgun Gothic`, `Microsoft YaHei`, `Georgia`, `Microsoft Sans Serif`, `Lucida Console`. Nexon's login page asks for
+those families; with nothing matching, the page composites a dark background and draws no glyphs
+(`mean 29-30, peak 255, 0 bright pixels`), and the frame never grows past its minimum height (648 vs 698 px).
+
+Licence split of the 14 (decides what may go in the runner tarball):
+
+| face | what it actually is in GE-Proton | ship it? |
+|---|---|---|
+| `arial.ttf` `times.ttf` `cour.ttf` | **Liberation** (Red Hat, "Ascender - Liberation Sans") | yes, free |
+| `arialbd arialbi courbd georgia lucon micross malgun msyh msyhbd msgothic.ttc simsun.ttc nirmala` | genuine Microsoft (`malgun.ttf` 16 MB, `msyh.ttf` 4.5 MB) | no — link only, never bundle |
+
+The licence-clean fix, on fonts the box already has (`fonts-liberation`, `fonts-noto-cjk`, `fonts-noto-core`):
+
+| MS name the page asks for | host face `fc-match` gives | package |
+|---|---|---|
+| Arial | `/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf` | fonts-liberation |
+| Times New Roman | `.../liberation/LiberationSerif-Regular.ttf` | fonts-liberation |
+| Courier New | `.../liberation/LiberationMono-Regular.ttf` | fonts-liberation |
+| Malgun Gothic / Microsoft YaHei / Gulim | `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc` | fonts-noto-cjk |
+| Georgia | `.../noto/NotoSerif-Regular.ttf` | fonts-noto-core |
+| Tahoma / Lucida Console / Microsoft Sans Serif | `.../noto/NotoSans-Regular.ttf` | fonts-noto-core |
+
+Confirm tests queued (blank prefix as the base, adding instead of removing): **P** = the 14 links from
+GE-Proton; **Q** = only free host-backed aliases (Liberation + Noto), which is what the installer will ship;
+**R** = `c2`'s `ProgramData` instead, to isolate the arm K carrier.
+
+**Additive arms (base = the blank `e2e` prefix, `MABI_NO_PIN=1` for the later ones so the new self-heal
+cannot mask the variable).**
+
+| arm | added | verdict |
+|---|---|---|
+| P | the 14 font links as `c2` has them | **PAINTED 17.83 %** |
+| S | only `malgun msgothic simsun msyh msyhbd nirmala` | **PAINTED 17.84 %** |
+| T | only `arial arialbd cour courbd georgia lucon micross times` | **PAINTED 17.82 %** |
+| Q | free Liberation/Noto files renamed to the MS file names | blank 0.00 % |
+| U | free faces + `FontSubstitutes`, but the values were wrong (`fc-match` on a path answers the box default, so everything became "Noto Sans") | blank 0.00 % — invalid, rerun as U3 |
+| R | the good prefix's `ProgramData` | blank 0.00 % (arm K's blankness was a knock-on, not a second carrier) |
+
+Either half of the 14 is enough on its own. Free faces under the MS *file names* are not: matching reads the
+family name inside the font file. So the prefix must own a file whose family really is `Arial`, `Malgun Gothic`,
+and so on.
+
+**Clean-room install (published assets only).** `tools/ship_test.sh` builds `~/Games/mabi-ship` with a fresh
+runners folder, downloading `runner-wine-12.0rc1-h3/wine-12.0rc1-h3.tar.xz` from our own release (sha512
+verified), no skeleton. It installs cleanly and then names its own defect:
+
+```
+  ok    linked 6 fonts into drive_c/windows/Fonts
+  FAIL  still no face for: arial.ttf arialbd.ttf cour.ttf courbd.ttf georgia.ttf lucon.ttf malgun.ttf
+        micross.ttf msgothic.ttc msyh.ttf msyhbd.ttf nirmala.ttf simsun.ttc times.ttf
+```
+
+and the login page scores `0 bright pixels` at 20/40/60/90 s. Because `h3` ships its own DXVK
+(`v3.2-11-ga541938e3`), the installer skips the GE-Proton download — and GE-Proton was the only thing on this
+box carrying the 14 faces. That is exactly why every prefix our installer has ever built was blank and every
+prefix that came from GE painted.
+
+**Code now in place.**
+- `core/install_mabi_debian.sh`: the font step searches the wine build **and** the GPU build's
+  `files/share/{fonts,fonts/alt,wine/fonts}`; new `MS_FACES` list and `missing_faces()`; both the install path
+  and `--check` now `FAIL` with a `fix` line when the prefix cannot satisfy those families.
+- `core/start_mabi.sh`: `fonts_stale` / `link_fonts` / `font_src` — self-healing on every `play`, same shape as
+  the DXVK and VC++ self-heal, so an already-installed blank prefix fixes itself on the next launch. Skipped by
+  `MABI_NO_PIN=1`, which is what the font arms above now run under.
+- New tools: `tools/ship_test.sh` (as-shipped install + pixel verdict), `tools/prep_fonts.sh`
+  (`cjk|latin|free|free+reg`), `tools/prep_corefonts.sh` (the winetricks route).
+- `~/.config/mabinogi-launcher/config` no longer pins the retired `wine-12.0rc1-h2`; it points at `h3`.
+- Nothing bundles Microsoft's fonts: the links point into a build the user downloaded.
+
+**Two routes that actually fix a blank prefix, both measured on the blank `e2e` base.**
+
+| arm | route | result |
+|---|---|---|
+| U3 | free faces + `FontSubstitutes` with each file's real internal family (`Arial -> Liberation Sans`, `Malgun Gothic -> Noto Sans CJK JP`) | **blank 0.00 %** — Wine's DirectWrite path ignores that key |
+| V3 | `winetricks corefonts` (Microsoft's own download, on the user's machine, under their EULA) | **PAINTED 17.85 %** |
+
+What V3 put in the prefix — files whose internal family really is the name the page asks for:
+
+```
+arial.ttf   275 572 B  family=Arial           georgia.ttf  142 964 B  family=Georgia
+arialbd.ttf 286 620 B  family=Arial           verdana.ttf  139 640 B  family=Verdana
+times.ttf   330 412 B  family=Times New Roman cour.ttf     302 688 B  family=Courier New
+```
+
+So there are exactly two shippable answers, and the installer now does both by itself, in this order:
+
+1. **Link a build the box already owns.** `link_font_tree` takes the faces from the wine build, then the GPU
+   build; if the prefix still cannot answer `MS_FACES` (our runner has DXVK folded in, so it ships none of
+   them), any build sitting in `~/Games/runners` that carries `arial.ttf` is scanned and linked from. Nothing
+   is *downloaded* for fonts at this stage — the earlier idea of pulling GE-Proton onto the box purely for its
+   fonts was dropped in favour of the second route, because it costs 100 MB of download and a second build in
+   the runners folder to solve a font problem.
+2. **`core/fetch_corefonts.sh`** — winetricks' `corefonts` verb, which downloads Microsoft's own packages and
+   installs them into `C:\windows\Fonts` on the user's machine, under Microsoft's EULA. The verb set that
+   lands here was `{arial,arialbd,arialbi,ariali,cour,courbd,courbi,couri,georgia,georgiab,times,timesbd}`;
+   `timesbd`/`arialbi`/`ariali` etc. are what the page bolds and italics.
+
+`MS_FACES` is therefore the measured minimum — `arial arialbd cour courbd georgia times` — and the CJK/Korean
+faces (`lucon micross malgun msgothic msyh msyhbd nirmala simsun`) are a `note`, not a failure: arm T painted
+without them and the clean-room install paints without them.
+
+**Clean-room verdict, twice on 2026-12-09 (`tools/ship_test.sh wine-12.0rc1-h3`):** an empty
+`~/Games/mabi-ship`, an empty `~/Games/ship-runners`, the AppImage's own config, no skeleton anywhere. The
+installer downloaded the published 105 MB runner, built the prefix from nothing with `wineboot -u` (link counts
+0 / 0, as always), pinned the graphics dlls, found no font anywhere on the box, ran the Microsoft fetch, and
+reported `ok`. First launch: **1024×698, 70 862 / 420 096 pixels brighter than 150 (16.88 %) — PAINTED** at
+t=20 s, and still painting at 40 s (16.87 %), 60 s (16.87 %) and 90 s (16.88 %). What reached disk was 4 files
+of the Nexon bootstrap and 1887 entries of our runner: no Microsoft font, no skeleton, no login session. That
+is the answer to the question the box in the other room kept asking: a brand-new machine can now install from
+the published assets alone and see the login page.
+
+Neither route puts a Microsoft font file into anything this repository publishes.

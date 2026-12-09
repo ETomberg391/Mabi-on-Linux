@@ -774,6 +774,59 @@ link_runtime() {
     done
 }
 
+# The login page names Microsoft families: Arial, Times New Roman, Courier New, Georgia, Lucida Console,
+# Microsoft Sans Serif, Malgun Gothic, Microsoft YaHei, Gulim, SimSun, Nirmala UI. Measured 2026-12-09 by
+# prefix bisection (STATUS.md, 12-09): a prefix that paints goes blank when those 14 names are taken out of
+# drive_c/windows/Fonts, and a prefix that has been blank all along paints when they are put back. What the
+# blank page is: the page composites its background and draws no glyphs -- 0 bright pixels in the page band,
+# frame stuck at its 648 px minimum instead of 698. Font matching reads the family name *inside* the file, so
+# aliasing Liberation or Noto under the name arial.ttf does nothing (measured: still blank); the box has to own
+# a file whose family really is that name. Our hardened runner ships none of the 14 (6 symbol faces, no
+# files/share/fonts at all), so they are linked from the GPU build the prefix already points at -- GE-Proton
+# carries all 14 -- and never bundled by us.
+# Measured split: the first list is what the page needs to paint (arm T in STATUS.md paints with exactly
+# these, CJK absent; the clean-room install paints with exactly these from winetricks corefonts). The
+# second list is for Korean text -- linked when available, never a reason to call a prefix stale.
+MS_FACES='arial.ttf arialbd.ttf cour.ttf courbd.ttf georgia.ttf times.ttf'
+CJK_FACES='lucon.ttf micross.ttf malgun.ttf msgothic.ttc msyh.ttf msyhbd.ttf nirmala.ttf simsun.ttc'
+font_src() { # font_src <name> -> a copy this box already owns, or nothing
+    local n=$1 d hit
+    for d in "$GPU_BUILD/files/share/fonts" "$GPU_BUILD/files/share/fonts/alt" \
+             "$GPU_BUILD/files/share/wine/fonts" "$RUNNER/files/share/fonts" \
+             "$RUNNER/files/share/fonts/alt" "$RUNNER/files/share/wine/fonts"; do
+        [[ -d $d ]] || continue
+        hit=$(find "$d" -maxdepth 1 -iname "$n" -printf '%p\n' 2>/dev/null | head -1)
+        [[ -n $hit ]] && { printf '%s' "$hit"; return 0; }
+    done
+    return 1
+}
+fonts_stale() { # fonts_stale -> 0 when a family the login page needs cannot be answered
+    local n
+    for n in $MS_FACES; do
+        [[ -e $PREFIX/drive_c/windows/Fonts/$n || -L $PREFIX/drive_c/windows/Fonts/$n ]] || return 0
+    done
+    return 1
+}
+link_fonts() { # link_fonts - link the Microsoft-named faces this box owns into the prefix
+    local n src linked=0 miss=''
+    mkdir -p "$PREFIX/drive_c/windows/Fonts"
+    for n in $MS_FACES $CJK_FACES; do
+        [[ -e $PREFIX/drive_c/windows/Fonts/$n || -L $PREFIX/drive_c/windows/Fonts/$n ]] && continue
+        if src=$(font_src "$n"); then
+            ln -s "$src" "$PREFIX/drive_c/windows/Fonts/$n" && linked=$((linked + 1))
+        else
+            miss+=" $n"
+        fi
+    done
+    fonts_missing=$miss
+    (( linked )) && echo "  linked $linked Microsoft-named font faces into the prefix"
+    [[ -n $miss ]] &&
+        echo "  warning: nothing on this box is$miss -- the login page names those families and draws no text" \
+             "without them. Either '${0##*/} gpupin default' onto a build that carries them, or run" \
+             "  WINEPREFIX=$PREFIX '$(dirname "$0")/fetch_corefonts.sh' $RUNNER"
+    return 0
+}
+
 # `d3dx9_43` is a Wine builtin, and which image answers for it depends on the wine build -- measured
 # 2026-12-06 on one prefix: dwproton's wine-10 resolves the client's import to `appdata\D3DX9_43.dll` (the
 # game's own Microsoft build, mapped as …/Nexon/Library/mabinogi/appdata/D3DX9_43.dll), wine-12.0rc1 resolves
@@ -1128,6 +1181,7 @@ case $cmd in
         else
             if dxvk_stale; then link_dxvk; echo "re-linked DXVK into the prefix ($(cat "$RUNNER/files/lib/wine/dxvk/version" 2>/dev/null))"; fi
             if runtime_stale; then link_runtime; echo "re-pinned the VC++ runtime dlls to $RUNNER's copies (that is what Proton keeps in a prefix)"; fi
+            if fonts_stale; then link_fonts; fi
             if game_dll_stale; then link_game_dlls; fi
             # And when *nothing* on the box supplies the d3d set for this pairing -- `gpupin follow` onto a wine
             # build with no DXVK, or a pinned build that has since been uninstalled -- dxvk_stale has no copies

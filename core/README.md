@@ -23,8 +23,8 @@ Measured on Pop!_OS 24.04, Intel/AMD iGPU + RTX 2070 Max-Q (hybrid, laptop panel
 | `--launcher-setup FILE` | use a local `NexonLauncherSetup.exe` instead of fetching it |
 | `--skip-launcher` | build the prefix only; install the launcher by hand |
 | `--client DIR` | where the ~16 GB client lives; asked interactively if not given |
-| `--skeleton FILE` | build the prefix by unpacking a **verified prefix skeleton** instead of bootstrapping Windows from nothing. Default `dist/pfx-skeleton.tar.zst` when present; when it is not, it is downloaded — probing `$MABI_SKELETON_URL`, then `…/releases/download/pfx-skeleton/pfx-skeleton.tar.zst`, then `…/releases/latest/download/pfx-skeleton.tar.zst` — and sha256-checked against the `.manifest` sidecar. 599 MB, and it carries no game, no launcher and no account state (see "The verified prefix skeleton") |
-| `--no-skeleton` | force the from-nothing prefix. Kept for A/B: that path is measured (seven arms) not to paint the login page, and the installer says so out loud when it takes it |
+| `--skeleton FILE` | build the prefix by unpacking a **prefix skeleton** made locally by `core/golden_prefix.sh export` (used automatically when `dist/pfx-skeleton.tar.zst` exists). Never downloaded: a captured prefix carries the launcher payload and a login session, so skeletons are not published assets |
+| `--no-skeleton` | force the from-nothing prefix — the default path, since the blank login page turned out to be missing Microsoft font faces rather than prefix state (see "The verified prefix skeleton") |
 | `--check` | report what is missing, change nothing, exit non-zero; every finding carries the machine-readable prefix the launcher window parses |
 | `--no-run` | set everything up but do not launch at the end |
 
@@ -34,6 +34,11 @@ Measured on Pop!_OS 24.04, Intel/AMD iGPU + RTX 2070 Max-Q (hybrid, laptop panel
 2. **host packages** — `curl xz zstd cabextract libvulkan1 mesa-vulkan-drivers vulkan-tools`, then i386 multiarch with `libc6:i386`/`libx11-6:i386` as hard requirements and a list of optional 32-bit libraries as notes, the NVIDIA 32-bit multilib when the driver looks 64-bit only, `/dev/ntsync` and a `vulkaninfo` device check. Anything it cannot install itself prints a `fix` line with the exact `apt-get` command.
 3. **runner** — the release tarball of the chosen build: our own `wine-12.0rc1-h3` asset (see *Publishing the runner* below), GE-Proton from `GloriousEggroll/proton-ge-custom`, dwproton from the dawn-winery mirror. All three are checksum-verified against a `.sha512sum` asset published next to the archive; a `*.sha512` kept beside the archives in `~/Games/runners/` is the local record checked instead when the asset is unreachable. GE-Proton's archive is named for its release tag and unpacks to `<tag>-x86_64`.
 4. **prefix** — seeded from the runner build's own `files/share/default_pfx` (hives, the winsxs manifests and the VC++ runtime included, its relative symlinks rewritten to absolute paths inside the runner) and booted by that build's wine; a build with no `default_pfx` is bootstrapped by wine alone. The build's own `proton` tool is a Python program and is never run, so no interpreter is needed anywhere in the install. The DXVK / vkd3d-proton / dxvk-nvapi / ICU dlls are then copied into **both** arch trees — `system32` from the build's `x86_64-windows` files, `SysWOW64` from its `i386-windows` ones — and pinned `native` through `WINEDLLOVERRIDES` on every wine call, the build's bundled fonts are linked into `drive_c/windows/Fonts` the way Proton's own tool does it (a `default_pfx` seed leaves that directory empty), and the VC++ set is verified to be the build's own copies — `start_mabi.sh` re-pins them on every launch, because winetricks' `vcrun*` verbs drop Microsoft's copies there and every prefix carrying them dies the same way (4 MiB stack overflow in the launcher's Electron coreapp, `0xc00000fd`, right after its version line). That is why `--vc-verbs` (`vcrun2010 vcrun2012 vcrun2013 vcrun2015 d3dcompiler_43 d3dx9`) is **off by default**; when it is asked for, the runner's own `/bin/sh` winetricks at `protonfixes/winetricks` is used (apt's `winetricks` would drag a second wine onto the box), with `-q` so the redistributor bundles expand their own `/q` instead of opening eight installer windows, and a verb already in `pfx/winetricks.log` is skipped.
+   Step 4 also fills `drive_c/windows/Fonts` with the Microsoft-named faces the login page asks its CSS for
+   (`arial`, `arialbd`, `cour`, `courbd`, `georgia`, `times`): a prefix that cannot answer those family names
+   composites a page with no glyphs at all. The faces are linked from any Proton build already on the box; if
+   none carries them, `core/fetch_corefonts.sh` installs winetricks' `corefonts` verb — Microsoft's packages,
+   downloaded and installed on the user's machine under Microsoft's EULA, never shipped in this repository.
 5. **launcher** — `NexonLauncherSetup.exe` from Nexon's own CDN (`download.nxfs.nexon.com`, NSIS self-extractor, 7.9 MB), installed silently with `/S`; that also registers the NGS anti-cheat service. NSIS lays down only the **bootstrap** — `nexon_launcher.exe`, `Uninstall.exe`, `logo.ico`, the legal notice: 4 files, 11 MB, measured. Its `bin/` (the launcher's own runtime and `nexon_client`, 308 files / 267 MB) is downloaded by `nexon_launcher.exe` on its **first run**, so the installer waits for the file count to stop moving (the copy outlives `setup.exe`) and then calls the bootstrap installed — waiting for `bin/` here would wait forever, and a `wineserver -k` fired mid-copy is what used to leave a 4-file husk that looked like a finished install.
 6. **config** — writes `mabi.env` defaults, then settles the client folder (see *Client* below). The default
    client folder is the launcher's own, inside the prefix (`C:\Nexon\Library\mabinogi`): the folder the client
@@ -79,7 +84,24 @@ Verified end to end on 2026-12-08 12:57: `export` → `install_mabi_debian.sh --
 
 **Two traps.** `tar -T list` recurses into every directory it is given, so pruning with `find` is not enough: the first export came out 16 GB with 52,984 entries because `./drive_c` pulled the client tree back in. `--no-recursion` makes the list authoritative. And the AppImage cannot carry a 599 MB asset, so inside an AppImage `$REPO/dist/pfx-skeleton.tar.zst` is absent by design and the download path is what runs.
 
-**Honest status:** the *cause* of the blank page is still unidentified. The skeleton's necessity is established only by the fact that nothing else reproduces the page, so treat it as an opaque artifact: re-export it whenever a prefix is confirmed working, and keep the manifest's sha256 in the release notes.
+**Resolved (2026-12-09): the blank page was a font.** The login page's CSS names `Arial`, `Times New Roman`,
+`Courier New` and `Georgia`; `fontsub` matches on the family name *stored inside* the font file, so a prefix whose
+`drive_c/windows/Fonts` holds no face with those family names draws its background, its window chrome and the
+DXVK HUD, and nothing of the page. Proof both ways, in prefixes on this box: deleting `arial`/`arialbd`/`cour`/
+`courbd`/`georgia`/`times` from `mabi-win11-h2b`, which had been painting, made it blank; linking those same six
+into `pfx`, blank for a week and unchanged by 15 earlier arms, made it paint. Wine mirrors the host's fonts as
+`Z:\…` registry values with no `FontFile` name, and free faces renamed to `arial.ttf` do not answer the family
+query — which is why 14 arms found nothing. The 15th arm (`V3`) worked, and it was the first to *fetch* the faces
+(winetricks `corefonts`) instead of copying them, which is what the installer now does.
+
+Every claim above is measured, not eyeballed: `tools/paint_check.py` counts pixels brighter than 150 inside the
+launcher's content rectangle (`xwininfo` + `import -window`). Blank prefixes: 0.00 % bright, frame 1024×**648**
+(the page's minimum height — the window cannot size itself to content it never draws). Painted: 16.9 %, frame
+1024×**698**. `tools/paint_bisect.sh <arm> [SOURCE]` runs one suspect per launch against a `cp -a --reflink=auto`
+clone of `mabi-win11-h2b` (9 s, 682 MB; per-prefix `identity.env` keeps clones from sharing GUID/MAC/hostname);
+`tools/ship_test.sh <runner>` runs the whole published-asset path in a clean folder. Arms M (rename a face) and
+T (core fonts only) both paint; the clean-room install painted at 16.87-16.88 % twice running on 2026-12-09.
+The skeleton is therefore kept as local tooling only.
 
 ## Running
 
