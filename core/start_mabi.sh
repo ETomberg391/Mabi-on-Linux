@@ -1431,10 +1431,11 @@ case $cmd in
         # 6 h default; seconds or 15m/1h/2h -- 'watch 10 3600' is a one-hour probe
         cd "$GAMEDIR/logs" || die "no $GAMEDIR/logs"
         out=ngs-watch-$(date +%Y%m%d-%H%M%S)
-        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,bc_bytes,ngs_service,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age,sw_subopt,d3d_reset,gpu_mhz,gpu_util,majflt,swap_mb\n' >"$out.csv"
+        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,bc_bytes,ngs_service,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age,sw_subopt,d3d_reset,gpu_mhz,gpu_util,majflt,swap_mb,cpu_cores\n' >"$out.csv"
         echo "watching $(basename "$PREFIX") every ${interval}s -> logs/$out.csv (+ $out-sockets.txt at 2s) (${limit}s, or until everything exits, or Ctrl-C)"
         w_start='' w_game='' w_game_end='' w_launcher_end='' w_lastps='' gprev=0 snaps=0 w_played=0
         w_t0=$(date +%s) w_warned=''
+        pticks=''; hz=$(getconf CLK_TCK)
         mapfile -t cs_dirs < <(find "$PREFIX/drive_c/users" -maxdepth 5 -type d -name Temp 2>/dev/null)
         # A snapshot taken once the client is gone reads a vanished /proc and comes out empty; the census the
         # loop appends every interval is the record of what was actually mapped and connected.
@@ -1539,14 +1540,26 @@ case $cmd in
             majflt=$(awk '/^pgmajfault/{print $2}' /proc/vmstat 2>/dev/null)
             swap_mb=$(awk '/^SwapTotal/{t=$2}/^SwapFree/{f=$2}END{print int((t-f)/1024)}' /proc/meminfo 2>/dev/null)
             majflt=${majflt:-0} swap_mb=${swap_mb:-0}
-            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
+            # CPU as cores busy over the interval, not as accumulated ticks. The question a launcher frozen at
+            # 0.2 fps asks is "still working, or stuck", and a sum of per-process utime+stime cannot answer it:
+            # that number is dominated by processes that were already old when the sample began (wineserver
+            # alone carries the whole session). The delta over the interval divided by the interval is what top
+            # calls CPU%, and a stuck process pair reads 0.00 while a compiling or spinning one reads >1.
+            ticks=$(for p in $pids; do awk '{s+=$14+$15} END{print s+0}' "/proc/$p/stat" 2>/dev/null; done |
+                    awk '{s+=$1} END{print s+0}')
+            if [[ -n $pticks ]]; then
+                dt=$(( ${ticks:-0} - pticks )); (( dt < 0 )) && dt=0   # pids turning over shed their whole lifetime
+                cores=$(awk -v d="$dt" -v i="$interval" -v hz="$hz" 'BEGIN{printf "%.2f", d/(i*hz)}')
+            else cores=0; fi
+            pticks=${ticks:-0}
+            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
                 "$([[ -n $w_game ]] && echo "$(( $(date +%s) - w_game ))" || echo -1)" \
                 "$(printf '%s\n' $pids | wc -l)" "$(launcher_window && echo 1 || echo 0)" \
                 "$g" "$(game_pids "$LAUNCHER_ROLE" | grep -c .)" \
                 "$acbytes" "$(ngs_running && echo 1 || echo 0)" \
                 "$([[ -n $(other_sessions) ]] && echo 1 || echo 0)" \
                 "$bcmods" "$gthreads" "$gtcp" "$gsocks" "$aes" "$gpeers" "$gsurf" "$csage" \
-                "$subopt" "$dreset" "$gmhz" "$gutil" "$majflt" "$swap_mb" >>"$out.csv"
+                "$subopt" "$dreset" "$gmhz" "$gutil" "$majflt" "$swap_mb" "$cores" >>"$out.csv"
             if (( gprev > 0 && g == 0 )); then          # the game client just died: that is the kick
                 w_game_end=$(date +%s); snaps=$((snaps + 1))
                 ngs_snapshot "$out-$snaps"
@@ -1648,6 +1661,15 @@ case $cmd in
         other=$(other_sessions)
         [[ -z $other ]] || echo "other prefix: $other"
         echo "dGPU        : $(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null)"
+        # Which adapter DXVK actually chose last session, because llvmpipe is a legal answer and a
+        # game-breaking one: it means the GPU driver's Vulkan ICD is not installed.
+        dev=$(sed -n 's/^info:[[:space:]]*Found device: //p' "$LOG" 2>/dev/null | tail -1)
+        if [[ -n $dev ]]; then
+          echo "dxvk device : $dev"
+          if [[ $dev == *llvmpipe* || $dev == *lavapipe* || $dev == *wiftshader* || $dev == *softpipe* ]]; then
+            echo "            : CPU-rendered - the Vulkan ICD for your GPU is missing; the game will not run"
+          fi
+        fi
         # The engine runs its logic on one thread, so the clock that core gets is part of the
         # setup, not a detail: the stalls measured here were main-thread work overrunning the
         # frame budget, and EPP moves that clock (+6% single-core measured on this box).

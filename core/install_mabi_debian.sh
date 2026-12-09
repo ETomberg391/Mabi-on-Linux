@@ -513,9 +513,22 @@ fi
 [ -e /dev/ntsync ] && ok "/dev/ntsync present (Wine uses it directly)" ||
   note "/dev/ntsync absent - Wine falls back to esync/fsync (optional; Pop ships it, elsewhere: ntsync-dkms)"
 if command -v vulkaninfo >/dev/null 2>&1; then
-  DEV=$(vulkaninfo --summary 2>/dev/null | grep -c 'deviceName')
-  [ "${DEV:-0}" -gt 0 ] && ok "Vulkan answers with $DEV device(s)" ||
-    { bad "Vulkan libraries present but no device - check the GPU driver"; PROBLEMS=$((PROBLEMS+1)); }
+  VKDEV=$(vulkaninfo --summary 2>/dev/null | sed -n 's/^[[:space:]]*deviceName[[:space:]]*=[[:space:]]*//p')
+  DEV=$(printf '%s\n' "$VKDEV" | grep -c .)
+  HWDEV=$(printf '%s\n' "$VKDEV" | grep -vEi 'llvmpipe|lavapipe|swiftshader|softpipe|fastpipe|virgl|gfxstream' | grep -c .)
+  if [ "${DEV:-0}" -gt 0 ]; then
+    ok "Vulkan answers with $DEV device(s): $(printf '%s\n' "$VKDEV" | paste -sd ';' -)"
+    # A software Vulkan device is still a Vulkan device: DXVK loads onto it happily and puts the whole GPU
+    # stack on the CPU. Counting devices cannot see that, so the symptom reaches the user with no cause
+    # attached - the launcher draws its frame and a DXVK HUD at ~0.2 fps and the login page never arrives.
+    if [ "${HWDEV:-0}" -eq 0 ]; then
+      bad "no hardware Vulkan device: every device above is CPU-rendered, and DXVK would run the game on the CPU"
+      fix "NVIDIA (GTX 10-series is supported through the 580 branch): sudo apt-get install -y nvidia-driver-580 libnvidia-gl-580   |   AMD/Intel: sudo apt-get install -y mesa-vulkan-drivers"
+      PROBLEMS=$((PROBLEMS+1))
+    fi
+  else
+    bad "Vulkan libraries present but no device - check the GPU driver"; PROBLEMS=$((PROBLEMS+1))
+  fi
 else
   note "vulkan-tools missing: the driver is not tested"
 fi
