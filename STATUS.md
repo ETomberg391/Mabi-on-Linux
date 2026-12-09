@@ -234,6 +234,26 @@ Two method traps from this round, both expensive to rediscover:
   GL-backed and its contents don't come back through a root-window grab. Don't try to automate "is it blank"
   that way; the reliable signals are `did-finish-load main` in `nexon_runtime_debug.log` and the user's eyes.
 
+**The published skeleton asset, exactly as served** (probed 2026-12-08 23:20 at
+`releases/download/pfx-skeleton/`): `pfx-skeleton.tar.zst` 627 275 761 bytes, `.manifest` 209 bytes -
+`created 2026-12-08T18:29:23-05:00`, `source ~/Games/mabi-shipped/pfx`, `entries 6619`, `wine unknown`,
+`arch #arch=win64`, sha256 `1ef5f4d01af3dc06bb771be15670fbb1ed29dd08dd300b61e7ef1a3d2ce236d6`. Two hunts
+end there: the 599 119 788 figure quoted elsewhere in this file is the h1 *runner* tarball and not this
+asset, so a skeleton measuring 627 275 761 matches its own manifest rather than being corrupt; and
+`wine unknown` means the source prefix holds no `.mabi-runner` record, which is why the cross-build
+warning in `--check` cannot fire for a skeleton-built prefix. The runner releases are `.tar.xz`
+(h3 109 492 708, h1 109 518 572) and the launcher AppImages are ~2.1 MB, so a fresh box downloads both.
+
+**What the skeleton deliberately does not carry** (`core/golden_prefix.sh` - the exclusions settled in
+§15 arm 2 as "not the gate" for the *login page*): `system.reg`, `user.reg`, the whole `syswow64` tree,
+`Program Files (x86)/Common Files/Microsoft`, `drive_c/ProgramData/Nexon`, and
+`users/*/AppData/Local/{Temp,dxvk}`. Measured against the two prefixes that have held NGS open: both hold
+`drive_c/ProgramData/Nexon/NGS/NGService.exe` (+ log, `temp/`, `stub/`) and both hold
+`AppData/Local/dxvk`; the published skeleton holds `ProgramData/Nexon/Common` only. That exclusion was
+tested as a *paint* question and never as a *kick* question - and `AppData/Local/dxvk` is precisely the
+pipeline cache the "Shader compile stalls" section wants pre-warmed, which is why a fresh box spends its
+first minutes compiling at 2.3 fps.
+
 So the delta is now narrowed to state a first run never creates and that the page may read: the run-time
 extracted native addons under `AppData/Local/Temp`, DXVK's own cache under `AppData/Local/dxvk`, and
 `ProgramData/Nexon/{Common,NGS}` (with `NGService.exe`, which the NSIS `/S` pass is credited with registering
