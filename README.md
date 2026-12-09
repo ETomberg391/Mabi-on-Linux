@@ -72,9 +72,10 @@ package supplies only `libfuse.so.2`). Double-clicking works on Ubuntu 20.04 and
 
 Either way the first run opens Nexon's own launcher window: log in there, and *Play* downloads the ~16 GB
 client. The AppImage contains the scripts, the page and the window host — **not** the wine build, not the
-client, and not your prefix. The wine build it wants, `wine-12.0rc1-h3` (upstream Wine 12.0-rc1 with this
-repository's identity patches, DXVK/vkd3d-proton/dxvk-nvapi folded in), is a **105 MB** download from this
-repository's releases into `~/Games/runners`, verified against the published `sha512sum`; if that asset is not
+client, and not your prefix. The wine build it wants, `wine-12.0rc1-h4` (upstream Wine 12.0-rc1 with this
+repository's identity, SMBIOS and environment patches, DXVK/vkd3d-proton/dxvk-nvapi folded in), is a **134 MB**
+download from this repository's releases into `~/Games/runners`, verified against the published `sha512sum`; if
+that asset is not
 reachable it offers to compile the same recipe locally instead of doing it silently. Everything the install
 creates lives in `~/Games/mabinogi`, so replacing the AppImage never touches an installed game.
 
@@ -246,23 +247,23 @@ and packs it with `appimagetool` under `APPIMAGE_EXTRACT_AND_RUN=1` (no FUSE or 
 ~1 MB; attach it to a GitHub release rather than committing it.
 
 The AppImage deliberately carries no wine build: the wine build is a download, not a payload. The first install
-fetches `wine-12.0rc1-h3.tar.xz` (105 MB, checked against the published `sha512sum`) from this repository's
-releases into `~/Games/runners` — the newest release carries it alongside the AppImage, and `v1.0.3` is the one
-that does today. If that asset is unreachable the installer offers to run `build/wine12-h1.sh` itself (30-60
+fetches `wine-12.0rc1-h4.tar.xz` (134 MB, checked against the published `sha512sum`) from this repository's
+releases into `~/Games/runners` — from the dedicated `runner-wine-12.0rc1-h4` tag, a pin that never moves; the
+launcher releases carry the launcher only. If that asset is unreachable the installer offers to run
+`build/wine12-h1.sh` itself (30-60
 minutes, ~12 GB of scratch, 1.7 GB installed) instead of doing it silently, and `--runner dwproton-10.0-26-x86_64`
 / `GE-Proton11-16-x86_64` download a vendor Proton build instead — which works, but carries no identity patch.
 `--check` only reports which is present; it downloads and builds nothing.
 
 ## Status
 
-Working end to end on the development box (Pop!_OS 24.04, RTX 2070 Max-Q + UHD 630 hybrid, wine
-`wine-12.0rc1-h3` — upstream 12.0-rc1 plus this repository's identity patches — with `GE-Proton11-16-x86_64`'s
-DXVK v3.2-11 pinned in both arch trees): dependency check, install (packages, the runner download, prefix, the
+`wine-12.0rc1-h4` — upstream 12.0-rc1 plus this repository's identity, SMBIOS and environment patches — with
+`GE-Proton11-16-x86_64`'s DXVK v3.2-11 pinned in both arch trees): dependency check, install (packages, the
 wine build's own VC++ set, Nexon launcher bootstrap, host-path scrub), `status`/`probe` reporting the real
 prefix, login, character select, the world rendering textured with zero `wined3d` mappings, `watch` censuses,
 and clean stop. `build/runner-tarball.sh` produces the archive the installer fetches and refuses to ship a tree
-that fails its own checks: 1.7 GB installed → 542 MB staged → **105 MB** `tar.xz`, no machine paths, no game
-material, extracted and run (32-bit included) before it is published.
+that fails its own checks: 1.7 GB unstripped → 663 MB staged (debug sections stripped, GE's DXVK set folded in) →
+**134 MB** `tar.xz`, no machine paths, no game material, extracted and run (32-bit included) before it is published.
 
 **A from-scratch install paints the login page (2026-12-09).** The blank page was a font, found by prefix
 bisection (`tools/paint_bisect.sh` scores the launcher window in pixels instead of by eye): the login page names
@@ -272,8 +273,8 @@ page band, frame stuck at its minimum height (648 px where a painted page measur
 a prefix that paints and it goes blank; put them back into a prefix that has been blank for a week and it paints
 again. The installer therefore (1) links the faces from any Proton build already on the box, and (2) otherwise
 fetches them from Microsoft through `core/fetch_corefonts.sh` (winetricks' `corefonts` verb, on your machine,
-under Microsoft's EULA). Published assets stay clean either way: the runner tarball is 1887 entries of Wine's own
-files, the AppImage 31 entries of ours, and no Microsoft font or Nexon file is in either.
+under Microsoft's EULA). Published assets stay clean either way: the runner tarball is 1855 entries of Wine's own
+files, the launcher tarball 33 entries of ours, and no Microsoft font or Nexon file is in either.
 
 `core/golden_prefix.sh` remains for local work — export a prefix that works, restore it into another folder — but
 a skeleton is **not published**: the one this box produced carries the launcher payload and a login session.
@@ -302,7 +303,7 @@ design and the failure table.
 
 ## Roadmap
 
-`wine-12.0rc1-h3` is published as its own release, **`runner-wine-12.0rc1-h3`** (105 MB plus its `.sha512sum`); the
+`wine-12.0rc1-h4` is published as its own release, **`runner-wine-12.0rc1-h4`** (134 MB plus its `.sha512sum`); the
 app releases carry the launcher only. The installer's first download candidate is that release URL, and `--check`
 verifies the hash. Publish a newer build the same way with `./build/publish_runner.sh <build>` — it
 checks the `sha512sum` first, uses a logged-in `gh` or

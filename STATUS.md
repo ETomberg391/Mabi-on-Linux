@@ -10,8 +10,8 @@ and `core/README.md`.
 | `core/install_mabi_debian.sh` (0 → launcher bootstrap) | works; `--check` clean except "no client" (needs a login) |
 | `core/start_mabi.sh` (play / stop / status / hud / cap / runner / gpupin / watch / probe) | works against a live prefix |
 | `mabi-launcher.sh` + `ui/` (own window, health check, install job, settings, log, folder setting) | verified in a real browser at `http://127.0.0.1:41788/` |
-| AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` | **published latest is v1.0.8**. **v1.0.9 is built and unreleased** (2,144,760 B AppImage, 1,265,090 B tar.gz + `.sha512sum`): the first build whose bundled `core/` defaults to `wine-12.0rc1-h4`, with the `dosdevices/d:` fix, a mandatory `./build/appimage.sh vN.N.N` version, and the new `directx` verb. Runners live on tags `runner-wine-12.0rc1-h3` / `-h4` / `-h1` |
-| Nexon launcher login window | **solved 2026-12-04** for an existing prefix: Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64` — both scripts pinned only `system32`; `play` re-pins both arch trees. **Still open for a from-scratch prefix** (measured 2026-12-07 21:40): frame, footer and FPS HUD paint, the page body stays empty — section below |
+| AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` | **published: v1.0.9** (tag `v1.0.9`, `releases/latest`) — 2,152,952 B AppImage, 1,274,878 B `.tar.gz` + `.sha512sum`, built by `./build/appimage.sh v1.0.9` (the version argument is mandatory). It is the first build whose bundled `core/` defaults to `wine-12.0rc1-h4`, with the `dosdevices/d:` fix and the new `directx` / `redist` verbs. Runners live on their own tags: `runner-wine-12.0rc1-h4` / `-h3` / `-h1` |
+| Nexon launcher login window | **solved, on a prefix built from nothing.** Two causes, both script state: (1) 2026-12-04 — Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64`; both scripts had pinned only `system32`, `play` now re-pins both arch trees. (2) 2026-12-09 — the page asks for Arial / Times New Roman / Courier New / **Georgia by family name**, and Wine matches the name stored inside the font file, so a prefix that cannot answer those names maps its window, paints the frame, footer and FPS HUD, and draws no page (unclickable). The installer now fills `drive_c/windows/Fonts` from any Proton build on the box, else from Microsoft's own packages through `core/fetch_corefonts.sh`. Measured with `tools/paint_check.py`: blank ~0.1 % bright, painted 14.6–20.4 %, reproduced on a second box (Ubuntu 24.04.2, GTX 1080) with nothing copied from a working prefix — `dev_notes.md` |
 | 16 GB game client in the default folder | downloaded: `pfx/drive_c/Nexon/Library/mabinogi` (16 GB), launcher up and rendering on `GE-Proton11-16` |
 | 3D world once inside the game | **textured on `wine-12.0rc1` as well, 2026-12-06 01:09** — the untextured world is Wine's *builtin* `d3dx9_43` pulling `wined3d` into the client beside DXVK. The fix is **script state now** (`GAME_OWNED` + `link_game_dlls`, landed ~09:00): `status` reports `d3dx9_43 : 2401112 bytes, the client's own Windows copy, pinned native` and every route gets it |
 | wine build in use, today | the **main** prefix records `wine-12.0rc1-h3` (`~/Games/runners`); the from-scratch e2e prefix records `wine-12.0rc1-h4` (`~/Games/ship-runners`: identity + SMBIOS + the Unix environment hidden — 43 environment variables against h3's 155). An existing prefix keeps its recorded build; only a fresh install follows the new default. `identity verify` proves the firmware-table half behaviourally: **6 of 6** claimed SMBIOS strings in `GetSystemFirmwareTable("RSMB")`, no host DMI value, on both builds |
@@ -52,6 +52,17 @@ Wrong DLL present."* Both are handled in the tree now, and everything below was 
   asset build dies, and `RUNNERMETA` states marker evidence (`iphlpapi` identity marker per arch,
   `WINE_HIDE_ENV` in `ntdll.so`) and points at `identity verify` for the SMBIOS half — which a `strings` scan
   does **not** find, and which the behaviour probe confirms is live.
+* **The h4 runner asset has been republished** so it holds what its own metadata claims: `BUILD/` now carries
+  `runner-tarball.sh`, `wine12-h1.sh`, `.mabi-build` and **all three** patches at their recorded md5s. Measured
+  on the new asset: 134,073,476 B (the old one 134,066,420 B — the difference is the two extra patch files),
+  1855 entries extracted, 663 MB installed, `sha512 ce75888f…`, and its own smoke test green (`wineboot` ok,
+  `cmd /c ver` → `Microsoft Windows 10.0.19045`, wow64 `AMD64`, identity marker intact, `strace` 0 opens under the
+  baked `/opt/mabinogi-runner`). No checksum is hardcoded in the scripts: the sidecar beside the asset is fetched
+  and verified at run time, so republishing cannot leave a stale value in the tree.
+* **Every size claim the second box caught was corrected against measurement**, not rounded: the runner download
+  is **134 MB** (was 105 MB in README ×4, `core/README.md`, and in the installer's own `size_hint`), the extracted
+  runner is **663 MB / 1855 entries** (the installer said "~1.6 GB"), and the default runner in
+  `README.md` / `core/README.md` now names h4 where it still named h3.
 
 Still open, unchanged by this: session length against NGS (h1 samples 22m44s / ~30m / 1h55m / 2h36m / 4h49m28s;
 the h4 e2e prefix ran ~38 min, one sample), and the second box's `d3dcsx_43` bisect — this box's client does

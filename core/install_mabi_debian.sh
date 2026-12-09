@@ -134,8 +134,10 @@ RUNNERS=${MABI_RUNNERS:-$HOME_DIR/Games/runners}
 # The build this project is verified on: a release asset when one is published, otherwise compiled by
 # build/wine12-h1.sh. --runner dwproton-10.0-26-x86_64 / GE-Proton11-16-x86_64 take the vendor route instead,
 # which has no identity patch (see the measurement notes above).
-# The h4 asset is published (runner-wine-12.0rc1-h4, 134 066 420 bytes, sha512 e7fbea5a…), so a fresh box
-# downloads a both-arch patched build with GE's DXVK v3.2-11 folded in rather than compiling for 40 minutes.
+# The h4 asset is published (runner-wine-12.0rc1-h4), so a fresh box downloads a both-arch patched build with
+# GE's DXVK v3.2-11 folded in (measured 134,073,476 B downloaded, 663 MB installed, 1855 files) rather than
+# compiling for 40 minutes. No checksum is baked into this script on purpose: the `.sha512sum` published beside
+# the asset is fetched and verified at run time, so republishing the runner cannot leave this file lying.
 # h3 stays installed on this box as the control: it is the same tree without the env patch, which is the pair
 # the 155-vs-43 environment-block measurement above was taken from.
 RUNNER_NAME=wine-12.0rc1-h4
@@ -603,6 +605,7 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
   # Archive names differ per project: dwproton tags the tarball with the full build name, GE-Proton
   # names it after the release tag (GE-Proton11-16.tar.gz) and unpacks it to "<tag>-x86_64".
   size_hint='~340 MB'   # the dwproton route; the other branches correct it, and only the note below reads it
+  unpack_hint='~1.6 GB'  # a vendor Proton build; the published-asset branch corrects this to its measured size
   case "$name" in
     dwproton-*)
       url=$(printf 'https://github.com/dawn-winery/dwproton-mirror/releases/download/%s/%s.tar.xz' \
@@ -625,7 +628,8 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
       # applies build/wine-12.0rc1-identity.patch, which is 30-60 minutes and ~12 GB of scratch - offered,
       # never run silently inside an install.
       target=$RUNNERS/$name.tar.xz
-      size_hint='105 MB'
+      size_hint='134 MB'      # measured 134,073,476 B for wine-12.0rc1-h4
+      unpack_hint='663 MB'    # the same asset extracted: 1855 files, wine and the folded-in DXVK set
       base=https://github.com/ETomberg391/Mabi-on-Linux/releases
       if [ -n "${MABI_RUNNER_URL:-}" ]; then urls=("$MABI_RUNNER_URL"); else
         urls=("$base/download/runner-$name/$name.tar.xz" "$base/latest/download/$name.tar.xz")
@@ -671,7 +675,7 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
   else
     note "no sha512sum asset reachable; size $(stat -c %s "$target") bytes"
   fi
-  note "extracting $name (~1.6 GB unpacked, a minute)"
+  note "extracting $name ($unpack_hint unpacked, a minute)"
   tar -xf "$target" -C "$RUNNERS" || return 1
   if [ ! -x "$RUNNERS/$name/files/bin/wine" ] && [ -x "$RUNNERS/${name%-x86_64}/files/bin/wine" ]; then
     mv "$RUNNERS/${name%-x86_64}" "$RUNNERS/$name" || return 1
