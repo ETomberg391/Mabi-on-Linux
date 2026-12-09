@@ -207,8 +207,8 @@ sed -i "s#$HOME_DIR#\$HOME#g; s#/home/$user#\$HOME#g" "$TREE/BUILD/"*.sh 2>/dev/
   printf 'trimmed       %s\n' "$([ "$KEEP_DEV" = 0 ] && echo "include/, *.a, pkgconfig, cmake, widl/wrc/wmc/winegcc/winemaker/winebuild/mc" || echo nothing); $([ "$KEEP_GECKO" = 0 ] && echo "share/wine/mono, share/wine/gecko" || echo "")"
   printf 'build recipe  BUILD/wine12-h1.sh (upstream tarball + sha512 pinned inside) and BUILD/*.patch, one per\n'
   printf '              patch line in BUILD/mabi-build, each at the md5 that record states\n'
-  printf 'source        Wine is LGPL 2.1; the upstream tarball is named in BUILD/mabi-build and the patch is\n'
-  printf '              included here, so this binary can be rebuilt from these files.\n'
+  printf 'source        Wine is LGPL 2.1; the upstream tarball is named in BUILD/mabi-build and every patch that\n'
+  printf '              record lists is included here, so this binary can be rebuilt from these files.\n'
   printf 'what it adds  the registry-driven machine identity (SMBIOS via GetSystemFirmwareTable, storage\n'
   printf '              serials, adapter names/MACs, computer name, version keys). Nothing else: no game,\n'
   printf '              launcher or anti-cheat file is part of this build.\n'
