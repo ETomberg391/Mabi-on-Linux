@@ -1071,6 +1071,24 @@ elif [ -x "$WINETRICKS" ]; then
 else
   note "skipping VC++/XAudio verbs: no winetricks in the runner"
 fi
+  # The launcher installs its own runtime after the client download (nexon_agent.exe install -> cmd.exe /c
+  # "...\redist\directx\dxwesetup.exe"). On a box that cannot reach Microsoft from inside the prefix that web
+  # installer parks -- 48 minutes in ntsync_schedule, three sockets, measured on the second box -- and PLAY
+  # then stops at the Nexon Security / WinLicense window with "An Error has occured while loading imports.
+  # Wrong DLL present.", because the guarded image has no answer for the imports. Report what this prefix can
+  # answer now; fetching the runtime is a 100 MB download from Microsoft, so this only names the gap and the
+  # command that closes it.
+  if [ -x "$REPO/core/fetch_directx.sh" ]; then
+    dxl=$LOGS/directx-check.log
+    WINEPREFIX=$PREFIX "$REPO/core/fetch_directx.sh" "$RUNNER" --check >"$dxl" 2>&1
+    miss=$(grep -cE 'absent|link<builtin>' "$dxl" 2>/dev/null || echo 0)
+    if [ "${miss:-0}" -gt 0 ]; then
+      note "$miss DirectX runtime name(s) absent here, or answered by a Wine builtin (see $dxl)"
+      note "  if PLAY stops at \"Wrong DLL present\": $REPO/core/start_mabi.sh directx --check, then directx"
+    else
+      ok "every DirectX name the client imports is a real Microsoft copy in this prefix"
+    fi
+  fi
 # The verbs above put Microsoft's UCRT/MSVCP copies into the prefix, and on those the launcher's
 # Electron coreapp dies inside its own startup (4 MiB stack overflow, 0xc00000fd, right after the
 # version line in nexon_runtime_debug.log). Proton gets away with it because setup_prefix re-copies

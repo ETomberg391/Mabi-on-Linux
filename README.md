@@ -185,7 +185,7 @@ nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi
 |---|---|---|
 | `MABI_CORE` | `<launcher dir>/core` (the AppImage sets it to the `core/` inside itself) | where the two core scripts live |
 | `MABI_GAMEDIR` | `~/Games/mabinogi` | the game folder: prefix, logs, toggles |
-| `MABI_RUNNER` | `$GAMEDIR/pfx/.mabi-runner`, else the saved `RUNNER=` setting, else `~/Games/runners/wine-12.0rc1-h3` | the wine build, for one command only — the prefix's own marker wins, so a prefix is never driven by a build it was not created with; `start_mabi.sh runner NAME` or the Settings tab *saves* the choice |
+| `MABI_RUNNER` | `$GAMEDIR/pfx/.mabi-runner`, else the saved `RUNNER=` setting, else `~/Games/runners/wine-12.0rc1-h4` | the wine build, for one command only — the prefix's own marker wins, so a prefix is never driven by a build it was not created with; `start_mabi.sh runner NAME` or the Settings tab *saves* the choice |
 | `MABI_GPU` | the saved `GPUBUILD=` setting, else `~/Games/runners/GE-Proton11-16-x86_64` | which build's DXVK / vkd3d-proton / nvapi / ICU copies get pinned into the prefix; `start_mabi.sh gpupin NAME|default|follow` saves it |
 | `MABI_PORT` | `41777` | first port to try (+1…+3 after it) |
 | `MABI_VERSION` | `$PWD/version`, else `development` | header pill; `build/appimage.sh` writes that file |

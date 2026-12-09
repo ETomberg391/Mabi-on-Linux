@@ -11,13 +11,15 @@
 #   ./start_mabi.sh wine CMD...           wine command in this prefix (winecfg, regedit, cmd...)
 #   ./start_mabi.sh winetricks VERB...    winetricks verb in this prefix (vcrun2015, d3dx9, ...)
 #   ./start_mabi.sh probe                 key=value state for the web interface (one per line)
+#   ./start_mabi.sh directx [--check|--revert|--only n]  Microsoft's DirectX runtime, from Microsoft's package
+#   ./start_mabi.sh redist            whether the launcher's runtime-redist step is running or wedged
 #   ./start_mabi.sh watch [EVERY [UNTIL]] sample this prefix until the session ends (anti-cheat kicks)
 #   ./start_mabi.sh ngs [status|start|stop|run|keep|chain|dbg|install|stub|real] the Nexon Game Security Service
 #   ./start_mabi.sh runner [NAME]      list the wine builds on this box, or pick one (re-pins the dlls)
 #   ./start_mabi.sh gpu show|hide|default  what GPU DXVK reports to the game (anti-cheat fingerprint A/B)
 #   ./start_mabi.sh gpucheck [SECS]  what GPU DXVK will report in this prefix, without playing
 #   ./start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi dlls
-#   ./start_mabi.sh identity [show|reset|apply|win10|win11]  the machine identity this prefix answers with
+#   ./start_mabi.sh identity [show|reset|apply|win10|win11|verify]  the machine identity this prefix answers with
 #   ./start_mabi.sh scrub              rewrite registry values that name this host's filesystem
 #   MABI_DLLOVERRIDES='kerberos=;msv1_0='  extra WINEDLLOVERRIDES entries -- the anti-cheat surface A/B
 #                                          (report §12). `status` prints the whole set and `watch` counts
@@ -84,7 +86,11 @@ INSTALL="$PREFIX/drive_c/Nexon/Library/mabinogi"
 # ui/cgi-bin/mabi-api.sh already resolved it in this order; this file was the outlier. Driving a prefix with
 # another build re-pins its d3d and VC++ dlls to that build's copies -- `runner NAME` does it on the spot and
 # `play` re-checks every launch (dxvk_stale / runtime_stale) -- so the switch is complete, not half-applied.
-RUNNER_DEFAULT=wine-12.0rc1-h3
+# h4 is what build/runner-tarball.sh publishes (runner-wine-12.0rc1-h4) and what core/install_mabi_debian.sh
+# creates a prefix with, so the fallback agrees with both: an unmarked prefix gets the build a fresh install
+# would have made. h3 (identity + SMBIOS, but the Unix environment still visible) stays for prefixes that
+# record it; only the fallback moves.
+RUNNER_DEFAULT=wine-12.0rc1-h4
 # The build whose DXVK / vkd3d-proton / nvapi / ICU copies go into the prefix when the wine build's own are
 # older (dwproton-10.0-26 ships DXVK v2.7.1), and the wine build to fall back to when RUNNER_DEFAULT is not
 # installed at all.
@@ -188,7 +194,13 @@ env_oneoff() { # env_oneoff - the MABI_* one-offs sitting in the environment, no
 # \.aes is in the pattern because BlackCipher's helper images are separate processes in a healthy session
 # (CyderBits: BlackXchg.aes at +7.5 s, BlackCipher64.aes at +9.9 s, both alive for 20 min of play), and Nexon's
 # own troubleshooting says a leftover BlackCipher breaks the next NGS init -- so they belong to 'stop' too.
-GAME_PAT='nexon_launcher\.exe|nexon_runtime\.exe|nexon_client\.exe|xalia\.exe|[Cc]lient\.exe|Mabinogi\.exe|DwarfAxe\.exe|NGService\.exe|\.aes'
+# nexon_agent.exe / dxwsetup.exe / cmd.exe are the launcher's runtime-redist step: after the client
+# downloads, the launcher runs `nexon_agent.exe install` -> `cmd.exe /c …\redist\directx\dxwesetup.exe`, and on
+# a box that cannot reach Microsoft from inside the prefix that process parks in ntsync_schedule with three
+# sockets open for 48 minutes (dev_notes.md, 2026-12-09, second box). With none of these names in the pattern,
+# `stop` on exactly that state printed "nothing running" and exit 0. cmd.exe is here on purpose: a cmd started
+# in this prefix is this prefix's process, and game_pids still demands WINEPREFIX=$PREFIX in its environment.
+GAME_PAT='nexon_launcher\.exe|nexon_runtime\.exe|nexon_client\.exe|xalia\.exe|[Cc]lient\.exe|Mabinogi\.exe|DwarfAxe\.exe|NGService\.exe|\.aes|nexon_agent\.exe|dxwsetup\.exe|dsetup32\.exe|cmd\.exe'
 GAME_ROLE='[\\/]client\.exe|Mabinogi\.exe|DwarfAxe\.exe'
 LAUNCHER_ROLE='nexon_(launcher|runtime|client)\.exe'
 # The dll set the prefix carries, in the layout Proton's own setup_dll_files produced: DXVK's
@@ -669,6 +681,41 @@ identity_show() { # identity_show - what this prefix answers, and whether the ru
     done
 }
 
+identity_verify() { # identity_verify - ask a Windows process what the firmware table actually says.
+    # The registry half of an identity can read perfectly well while ntdll still answers
+    # GetSystemFirmwareTable("RSMB") out of this host's DMI data: build/probe/smbscan.c shows what a client
+    # sees, so the comparison has to be made there and not in the hive. Every claimed string has to appear in
+    # the table, and every real value of this machine has to be absent from it.
+    local root exe src want host f bad=0 gone=0 n=0 out
+    root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+    exe=${MABI_PROBE:-$GAMEDIR/logs/smbscan64.exe}; src=$root/build/probe/smbscan.c
+    if [[ ! -x $exe ]]; then
+        command -v x86_64-w64-mingw32-gcc >/dev/null ||
+            { echo "  probe   : no $exe and no mingw to build it -- sudo apt-get install -y gcc-mingw-w64-x86-64"; return 1; }
+        [[ -f $src ]] || { echo "  probe   : missing source $src"; return 1; }
+        x86_64-w64-mingw32-gcc -O2 -s -Wno-multichar -o "$exe" "$src" || { echo "  probe   : build failed"; return 1; }
+        echo "  probe   : built $exe"
+    fi
+    out=$(wine_env "$WINE" "$exe" 2>/dev/null | tr -d '\r')
+    [[ -n $out ]] || { echo "  probe   : $exe answered nothing"; return 1; }
+    while IFS= read -r want; do
+        [[ -n $want ]] || continue
+        n=$((n + 1))
+        if grep -qF -- "$want" <<<"$out"; then gone=$((gone + 1))
+        else echo "  MISSING : claimed SMBIOS value not in the table: $want"; bad=$((bad + 1)); fi
+    done < <(sed -n 's/^SMBIOS_BIOSVendor=//p; s/^SMBIOS_BIOSVersion=//p; s/^SMBIOS_BIOSReleaseDate=//p;
+                 s/^SMBIOS_SystemProductName=//p; s/^SMBIOS_BaseBoardProduct=//p; s/^SMBIOS_SystemSerial=//p' "$IDENTF" 2>/dev/null)
+    for f in /sys/class/dmi/id/board_name /sys/class/dmi/id/product_name /sys/class/dmi/id/sys_vendor; do
+        host=$(cat "$f" 2>/dev/null) || continue
+        [[ -n $host && $host != *'not specified'* && $host != *'Not available'* ]] || continue
+        grep -qF -- "$host" <<<"$out" &&
+            { echo "  LEAK    : the table still carries this host's ${f##*/} = \"$host\""; bad=$((bad + 1)); }
+    done
+    printf 'firmware    : %s of %s claimed SMBIOS strings present in GetSystemFirmwareTable("RSMB")%s\n' \
+        "$gone" "$n" "$( ((bad)) && echo '  -- PROBLEM, see above' || echo '  (and no host DMI value in it)')"
+    ((bad)) && return 1; return 0
+}
+
 die() { printf 'start_mabi: %s\n' "$*" >&2; exit 1; }
 
 [[ -x $WINE ]]       || die "no wine in $RUNNER (run install_mabi_debian.sh)"
@@ -682,13 +729,29 @@ mkdir -p "$GAMEDIR/logs"          # session.log lives here; created before anyth
 # carry WINEPREFIX=$PREFIX in its environment, which every wine process started here does through
 # wine_env. Without that second test a second prefix on the box -- a scratch install, a second game --
 # would be listed by play and killed by stop.
-HOST_WRAP='^(python3?|wine|wine64|wine-preloader|start\.exe|explorer\.exe|sh|bash|env)$'
+# Two independent tests, because one of them alone was measured to be wrong.
+#  - comm denylist: not enough. A watch script run under `timeout`, or a perl/awk wrapper, has a comm that
+#    HOST_WRAP never listed, and its command line contained an exe name while its environment carried an
+#    exported WINEPREFIX -- measured twice on the second box (dev_notes.md gotcha 10), where `play` then
+#    printed "use 'stop' first if you want a clean restart" and launched nothing.
+#  - the positive test, which is what actually decides it: a Windows process under Wine has Wine's loader as
+#    its executable image (`wine-preloader` / `wine64-preloader`, or the loader itself). A host script never
+#    does, whatever its argv says. Ancestors of this shell are also skipped, so a wrapper cannot match itself.
+HOST_WRAP='^(python3?|perl|awk|sed|grep|xargs|timeout|nohup|watch|wine|wine64|wine-preloader|start\.exe|explorer\.exe|sh|bash|env)$'
 game_pids() { # game_pids [PATTERN] - this prefix's Windows processes; PATTERN narrows to one role
-    local pat=${1:-$GAME_PAT} pid comm st out=''
+    local pat=${1:-$GAME_PAT} pid comm st out='' anc=$$ p=$$
+    while p=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null) && [[ $p =~ ^[0-9]+$ ]] && (( p > 1 )); do
+        anc+="|$p"
+    done
     for pid in $(pgrep -f "$pat" 2>/dev/null); do
+        [[ "|$anc|" == *"|$pid|"* ]] && continue
         comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
         [[ $comm =~ $HOST_WRAP ]] && continue
         st=$(ps -o stat= -p "$pid" 2>/dev/null); [[ $st == Z* ]] && continue
+        case $(readlink -f "/proc/$pid/exe" 2>/dev/null) in
+            */wine-preloader|*/wine64-preloader|*/wine|*/wine64) ;;
+            *) continue ;;
+        esac
         [[ $(cat "/proc/$pid/environ" 2>/dev/null | tr '\0' '\n' | grep -cxF "WINEPREFIX=$PREFIX") == 1 ]] || continue
         out+=$pid$'\n'
     done
@@ -1260,6 +1323,42 @@ ngs_installed() { # -> 0 when this prefix has the service binary and its registr
         grep -qa 'Services\\\\NGS\]' "$PREFIX/system.reg"
 }
 ngs_running() { pgrep -x 'NGService.exe' >/dev/null 2>&1; }   # comm is 15 chars max: "NGService.exe" fits
+
+# redist_state -> what the launcher's own runtime-redist step is doing: none | running <s> | stuck <m>.
+# After the client download the launcher runs `nexon_agent.exe install` -> `cmd.exe /c
+# ...\redist\directx\dxwesetup.exe`, a web installer that has to reach Microsoft from inside the prefix. On a
+# box where that path is blocked it sits in ntsync_schedule with three sockets open -- 48 minutes measured on
+# the second box -- and PLAY then stops at the Nexon Security / WinLicense window with "An Error has occured
+# while loading imports. Wrong DLL present.", because the runtime the guarded image imports never arrived.
+redist_state() {
+    local pids ages top
+    pids=$(game_pids 'nexon_agent\.exe|dxwsetup\.exe|dsetup32\.exe')
+    [[ -n $pids ]] || { printf 'none'; return; }
+    ages=$(ps -o etimes= -p "$(echo "$pids" | paste -sd,)" 2>/dev/null | tr -d ' ')
+    top=$(echo "$ages" | sort -rn | head -1)
+    (( ${top:-0} >= 300 )) && printf 'stuck %dm' $((top / 60)) || printf 'running %ss' "${top:-0}"
+}
+
+# tree_drift -> links=N regular=M over system32 and syswow64. A healthy prefix keeps almost every system dll
+# as a link into the build that made it; a tree of regular files means dlls were copied in by something that
+# followed those links -- winetricks verbs, a prefix copied without -a, or wineboot -u from a different Wine.
+# That is the state where the launcher and the client load dll sets from two Wine builds at once: measured on
+# a prefix that could never paint the login page it read 1926 regular / 0 links, against 1512 links on the
+# prefix that worked.
+tree_drift() {
+    local l r
+    l=$(find "$PREFIX/drive_c/windows/system32" "$PREFIX/drive_c/windows/syswow64" -maxdepth 1 -type l 2>/dev/null | wc -l)
+    r=$(find "$PREFIX/drive_c/windows/system32" "$PREFIX/drive_c/windows/syswow64" -maxdepth 1 -type f 2>/dev/null | wc -l)
+    printf 'links=%s regular=%s' "$l" "$r"
+}
+
+# runner_seal -> fingerprint of the shared build's dll tree. Prefixes link into $RUNNER/files/lib/wine, so a
+# copy that follows one of those links edits the build for every prefix on the box at once. Anything that
+# installs dlls takes the seal before and after and says what moved.
+runner_seal() {
+    [[ -d $RUNNER/files/lib/wine ]] || { printf 'none'; return; }
+    find "$RUNNER/files/lib/wine" -type f -printf '%s %T@ %p\n' 2>/dev/null | md5sum | cut -d' ' -f1
+}
 ngs_driver() { # -> how many NGS/BlackCipher kernel drivers the prefix holds (0 everywhere under Wine)
     find "$PREFIX/drive_c/windows/system32/drivers" -iname '*.sys' 2>/dev/null | grep -ciE 'ngs|black|shield'
 }
@@ -1475,7 +1574,16 @@ case $cmd in
 
     stop)
         pids=$(game_pids)
-        [[ -n $pids ]] || { echo "nothing running"; exit 0; }
+        if [[ -z $pids ]]; then
+            # "nothing running" is not "nothing to do". The teardown below has to run in every case, and this
+            # early exit used to skip it: with only nexon_agent.exe + dxwsetup.exe + cmd.exe alive (the wedged
+            # redist step) game_pids was empty, stop said "nothing running" and left a live wineserver holding
+            # system.reg, which is the same state the comment below was written about.
+            echo "nothing running"
+            [[ -x $WINESERVER ]] && { wine_env "$WINESERVER" -k >/dev/null 2>&1; sleep 1; }
+            echo "stopped"
+            exit 0
+        fi
         echo "stopping: $(echo "$pids" | tr '\n' ' ')"
         for pid in $pids; do kill -TERM "$pid" 2>/dev/null; done
         sleep 3
@@ -1854,6 +1962,8 @@ case $cmd in
         printf 'dxvk=%s\n' "$(sed -n 's/.* dxvk (\(.*\))/\1/p' "$GPU_BUILD/files/lib/wine/dxvk/version" 2>/dev/null)"
         printf 'ntsync=%s\n' "$([[ -e /dev/ntsync ]] && echo present || echo absent)"
         printf 'pids=%s\n' "$(game_pids | tr '\n' ' ')"
+        rd=$(redist_state); printf 'redist=%s\n' "$rd"
+        printf 'trees=%s\n' "$(tree_drift)"
         printf 'other=%s\n' "$(other_sessions)"
         ngs_installed && printf 'ngs=%s\n' "$(ngs_running && echo running || echo stopped)" || printf 'ngs=none\n'
         printf 'gpu=%s\n' "$(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null)"
@@ -1892,7 +2002,12 @@ case $cmd in
         echo "  version   : $("$WINE" --version 2>/dev/null)"
         echo "  dxvk      : $(cat "$GPU_BUILD/files/lib/wine/dxvk/version" 2>/dev/null)$([[ $GPU_BUILD == "$RUNNER" ]] || echo "  (pinned from ${GPU_BUILD##*/})")"
         echo "  ntsync    : $([[ -e /dev/ntsync ]] && echo '/dev/ntsync present' || echo 'absent -- Wine falls back to esync/fsync')"
-        echo "  winetricks: ${WT} ($("$WT" --version 2>/dev/null | head -1))"
+        if [[ -x $WT ]]; then echo "  winetricks: ${WT} ($("$WT" --version 2>/dev/null | head -1))"
+        else echo "  winetricks: $RUNNER has none (vanilla builds carry no protonfixes/); the VC++ dlls come from the build itself, and core/fetch_directx.sh fetches an upstream winetricks when a verb is needed"
+        fi
+        rd=$(redist_state)
+        [[ $rd = none ]] || echo "redist      : launcher redist step $rd -- the DirectX runtime it fetches is what PLAY imports; 'directx --check' shows what this prefix holds, 'directx' places it from Microsoft's own package"
+        echo "dll trees   : $(tree_drift) in system32/syswow64 -- a healthy prefix is mostly links into $RUNNER"
         echo "prefix      : $PREFIX ($(du -sh "$PREFIX" 2>/dev/null | cut -f1))"
         o=$(env_oneoff); [[ -n $o ]] && echo "one-off     : $o (from the environment, nothing saved)"
         gi=$(client_dir)
@@ -2263,14 +2378,47 @@ case $cmd in
 
     winetricks)
         shift
-        [[ -x $WT ]] || die "no winetricks in $RUNNER (protonfixes/winetricks)"
-        wine_env "$WT" "$@"
+        [[ -x $WT ]] || die "no winetricks in $RUNNER -- core/fetch_directx.sh fetches an upstream winetricks when a verb is genuinely needed"
+        # winetricks installs dlls with plain `cp -f`, which follows this prefix's links and writes into the
+        # shared build. Nothing here stops it, so the seal proves whether it happened and says what to undo.
+        seal=$(runner_seal); rc=0; wine_env "$WT" "$@" || rc=$?
+        now=$(runner_seal)
+        if [[ $seal != "$now" ]]; then
+            echo "  WARNING: this verb replaced files inside $RUNNER/files/lib/wine ($seal -> $now)."
+            echo "           every prefix that links this build now loads the replaced dll; restore the build from a pristine copy."
+        else
+            echo "  runner build unchanged: $RUNNER"
+        fi
+        exit $rc
+        ;;
+
+    directx)
+        # directx [--check|--revert|--only name[,...]] -- Microsoft's DirectX runtime unpacked from
+        # Microsoft's own redistributable into this prefix. PLAY stops at the WinLicense window "Wrong DLL
+        # present" when the launcher's redist step never finished; core/fetch_directx.sh explains the shape.
+        shift
+        here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+        WINEPREFIX=$PREFIX "$here/fetch_directx.sh" "$RUNNER" "$@"
+        ;;
+
+    redist)
+        # one line on the launcher's own runtime-redist step: none | running 45s | stuck 48m. It is the step
+        # that has to reach microsoft.com from inside the prefix, and a wedge there is what leaves PLAY at the
+        # WinLicense window "An Error has occured while loading imports. Wrong DLL present."
+        [[ -f $PREFIX/system.reg ]] || die "no prefix at $PREFIX -- run core/install_mabi_debian.sh"
+        st=$(redist_state)
+        echo "redist : $st"
+        [[ $st == none ]] ||
+            echo "  procs  : $(game_pids 'nexon_agent\.exe|dxwsetup\.exe|dsetup32\.exe' | paste -sd' ')"
+        [[ $st == stuck* ]] &&
+            echo "  fix    : core/start_mabi.sh stop, then core/start_mabi.sh directx --check, then directx"
         ;;
 
     identity)
         [[ -f $PREFIX/system.reg ]] || die "no prefix at $PREFIX -- run core/install_mabi_debian.sh"
         case ${2:-show} in
-            show)  identity_show ;;
+            show)   identity_show ;;
+            verify) identity_verify ;;
             apply) identity_patched || die "$RUNNER is unpatched -- the keys would be inert; see the header of this file"
                    [[ -f $IDENTF ]] || identity_gen
                    identity_write ;;

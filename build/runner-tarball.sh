@@ -166,8 +166,29 @@ user=$(id -un)
 # ---- 6. BUILD/ provenance inside the asset, plus RUNNERMETA ---------------
 mkdir -p "$TREE/BUILD"
 cp "$HERE/wine12-h1.sh" "$HERE/runner-tarball.sh" "$TREE/BUILD/" 2>/dev/null
-[ -f "$HERE/wine-12.0rc1-identity.patch" ] && cp "$HERE/wine-12.0rc1-identity.patch" "$TREE/BUILD/"
 [ -f "$SRC/.mabi-build" ] && cp "$SRC/.mabi-build" "$TREE/BUILD/mabi-build"
+# Every patch the build record names has to be inside the asset, at the hash the record claims. The record is
+# the provenance: a build that names a patch nobody shipped is a build no one can reproduce, and a patch whose
+# bytes differ from the record is not the patch that was compiled.
+missing=''; mism=''
+if [ -f "$SRC/.mabi-build" ]; then
+  while read -r kind name rest; do
+    [ "$kind" = patch ] || continue
+    if [ ! -f "$HERE/$name" ]; then missing+=" $name"; continue; fi
+    cp "$HERE/$name" "$TREE/BUILD/"
+    have=$(md5sum "$TREE/BUILD/$name" | cut -d' ' -f1)
+    want=${rest#md5 }; want=${want%% *}
+    [ -z "$want" ] || [ "$have" = "$want" ] || mism+=" $name(record=$want here=$have)"
+  done < "$SRC/.mabi-build"
+fi
+[ -z "$missing" ] || die "$RUNNER's build record names patches that are not in build/:$missing -- the asset could not be rebuilt from what ships in it"
+[ -z "$mism" ] || die "patch bytes differ from the build record:$mism"
+# What the compiled binaries actually prove, by marker. Note that the SMBIOS half has no printable marker in
+# ntdll.so (the key name is a wide literal that a strings scan misses), so it is verified by behaviour on a
+# running prefix -- core/start_mabi.sh identity verify -- and this file says so instead of claiming it.
+idmark=$(grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$TREE/files/lib/wine/x86_64-windows/iphlpapi.dll" 2>/dev/null && echo yes || echo NO)
+idmark32=$(grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$TREE/files/lib/wine/i386-windows/iphlpapi.dll" 2>/dev/null && echo yes || echo NO)
+envmark=$(grep -ca WINE_HIDE_ENV "$TREE/files/lib/wine/x86_64-unix/ntdll.so" 2>/dev/null || echo 0)
 # The scripts we ship inside the archive are ours, and ours quote local paths - the measurement recorded in
 # wine12-h1.sh names the build root that was found baked into a PE's .rdata, and this script's own failure
 # message does the same. In the copies only, rewrite those two spellings to "$HOME", which is what the scripts
@@ -178,10 +199,14 @@ sed -i "s#$HOME_DIR#\$HOME#g; s#/home/$user#\$HOME#g" "$TREE/BUILD/"*.sh 2>/dev/
   printf 'wine          %s\n' "$("$TREE/files/bin/wine" --version 2>/dev/null)"
   printf 'packaged      %s by %s\n' "$(date -Is)" "$(uname -srm)"
   printf 'dxvk          %s\n' "$(cat "$TREE/files/lib/wine/dxvk/version" 2>/dev/null || echo none)"
-  printf 'identity      patched (HKLM\\Software\\Wine\\Identity read by iphlpapi, both arches)\n'
+  printf 'identity      iphlpapi reads HKLM\\Software\\Wine\\Identity: x86_64=%s i386=%s\n' "$idmark" "$idmark32"
+  printf 'environment   ntdll hides the Unix environment (WINE_HIDE_ENV marker): %s\n' "$([ "${envmark:-0}" -gt 0 ] && echo present || echo absent)"
+  printf 'smbios        the firmware table follows the same key; prove it on a prefix with\n'
+  printf '              core/start_mabi.sh identity verify (6 of 6 claimed strings, no host DMI value)\n'
   printf 'strip         %s\n' "$([ "$STRIP" = 1 ] && echo "--strip-all on every dll/exe/sys/so" || echo kept)"
   printf 'trimmed       %s\n' "$([ "$KEEP_DEV" = 0 ] && echo "include/, *.a, pkgconfig, cmake, widl/wrc/wmc/winegcc/winemaker/winebuild/mc" || echo nothing); $([ "$KEEP_GECKO" = 0 ] && echo "share/wine/mono, share/wine/gecko" || echo "")"
-  printf 'build recipe  BUILD/wine12-h1.sh (upstream tarball + sha512 pinned inside) and BUILD/wine-12.0rc1-identity.patch\n'
+  printf 'build recipe  BUILD/wine12-h1.sh (upstream tarball + sha512 pinned inside) and BUILD/*.patch, one per\n'
+  printf '              patch line in BUILD/mabi-build, each at the md5 that record states\n'
   printf 'source        Wine is LGPL 2.1; the upstream tarball is named in BUILD/mabi-build and the patch is\n'
   printf '              included here, so this binary can be rebuilt from these files.\n'
   printf 'what it adds  the registry-driven machine identity (SMBIOS via GetSystemFirmwareTable, storage\n'

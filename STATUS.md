@@ -10,11 +10,52 @@ and `core/README.md`.
 | `core/install_mabi_debian.sh` (0 → launcher bootstrap) | works; `--check` clean except "no client" (needs a login) |
 | `core/start_mabi.sh` (play / stop / status / hud / cap / runner / gpupin / watch / probe) | works against a live prefix |
 | `mabi-launcher.sh` + `ui/` (own window, health check, install job, settings, log, folder setting) | verified in a real browser at `http://127.0.0.1:41788/` |
-| AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` | **v1.0.6 is `releases/latest`** (2026-12-08 19:0x, 2.1 MB: bundles its own busybox) plus a FUSE-free `Mabinogi-Launcher-x86_64.tar.gz` (1.2 MB) + `.sha512sum`. v1.0.4 (1.1 MB) is superseded and **there is no v1.0.5**; the skeleton lives on tag `pfx-skeleton`, the runners on `runner-wine-12.0rc1-h3` / `-h1` |
+| AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` | **published latest is v1.0.8**. **v1.0.9 is built and unreleased** (2,144,760 B AppImage, 1,265,090 B tar.gz + `.sha512sum`): the first build whose bundled `core/` defaults to `wine-12.0rc1-h4`, with the `dosdevices/d:` fix, a mandatory `./build/appimage.sh vN.N.N` version, and the new `directx` verb. Runners live on tags `runner-wine-12.0rc1-h3` / `-h4` / `-h1` |
 | Nexon launcher login window | **solved 2026-12-04** for an existing prefix: Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64` — both scripts pinned only `system32`; `play` re-pins both arch trees. **Still open for a from-scratch prefix** (measured 2026-12-07 21:40): frame, footer and FPS HUD paint, the page body stays empty — section below |
 | 16 GB game client in the default folder | downloaded: `pfx/drive_c/Nexon/Library/mabinogi` (16 GB), launcher up and rendering on `GE-Proton11-16` |
 | 3D world once inside the game | **textured on `wine-12.0rc1` as well, 2026-12-06 01:09** — the untextured world is Wine's *builtin* `d3dx9_43` pulling `wined3d` into the client beside DXVK. The fix is **script state now** (`GAME_OWNED` + `link_game_dlls`, landed ~09:00): `status` reports `d3dx9_43 : 2401112 bytes, the client's own Windows copy, pinned native` and every route gets it |
-| wine build in use | `~/Games/runners/wine-12.0rc1-h1` (`wine-12.0-rc1`, built from `~/Games/build/wine-12.0rc1` with `build/wine-12.0rc1-identity.patch`, hardened flags: `-fno-ident`, no build-id, `-ffile-prefix-map`, `-O2 -g0`), GPU dlls from `GE-Proton11-16`'s DXVK 3.2-11. **The saved pair is now this one** — `runner wine-12.0rc1-h1` flipped it and re-pinned 651+668 links. Audited 2026-12-07 23:1x: the UTF-16 `Identity` marker is present in `iphlpapi.dll` in *both* arch trees and `ntdll.so` carries the `smbios` / `VolumeInformation` / `machine-id` strings, but `.mabi-build` is missing and the tree is dated **12-06 10:11** against a patch last committed **12-07 07:42** — one revision behind. Rebuilding as `wine-12.0rc1-h2` from a neutral build root/prefix (`MABI_BUILDDIR=/var/tmp/mabi-build MABI_BUILD_PREFIX=/opt/mabinogi-runner`) so nothing about this machine is baked into a published asset; h1 stays as the fallback. `ngs_status_report.md` §17 |
+| wine build in use, today | the **main** prefix records `wine-12.0rc1-h3` (`~/Games/runners`); the from-scratch e2e prefix records `wine-12.0rc1-h4` (`~/Games/ship-runners`: identity + SMBIOS + the Unix environment hidden — 43 environment variables against h3's 155). An existing prefix keeps its recorded build; only a fresh install follows the new default. `identity verify` proves the firmware-table half behaviourally: **6 of 6** claimed SMBIOS strings in `GetSystemFirmwareTable("RSMB")`, no host DMI value, on both builds |
+| the launcher's runtime-redist step | reportable now: `probe` prints `redist=none|running 45s|stuck 48m`, `status` prints `dll trees` plus a `redist` line whenever that step is up, and `core/start_mabi.sh redist` answers on its own. `core/start_mabi.sh directx [--check|--only n|--revert]` places Microsoft's own DirectX runtime into a prefix. `nexon_agent.exe` / `dxwsetup.exe` / `cmd.exe` are in `GAME_PAT`, so `stop` can clear a wedged one, which it previously could not |
+| wine build history | h1 (`identity` only) → h2 → h3 (identity + SMBIOS) → h4 (also hides the Unix environment), each built by `build/wine12-h1.sh` + `build/runner-tarball.sh` from a neutral build root and published as a `runner-*` release tag. The h1-era audit notes are in `ngs_status_report.md` §17 |
+
+## 2026-12-09 (later) — the launcher's DirectX step, one write-through bug in the shared runner, drift made visible
+
+The second box's fresh install (full report in `dev_notes.md`) stopped in two places: the launcher's own
+redist step (`nexon_agent.exe install` → `cmd.exe /c …\redist\directx\dxwesetup.exe`) parked for 48 minutes in
+`ntsync_schedule`, and PLAY then answered the WinLicense window *"An Error has occured while loading imports.
+Wrong DLL present."* Both are handled in the tree now, and everything below was run, not reasoned about.
+
+* **`core/fetch_directx.sh` + `start_mabi.sh directx`** — unpacks Microsoft's June-2010 redist (URL and sha256
+  taken from winetricks master, `directx_Jun2010_redist.exe` 100,275,120 B verified) into both arch trees,
+  checks every file's PE arch with `file`, pins `native,builtin`, and records every change so `--revert`
+  restores the previous links and files. Measured: `--check` → 8 names placed (`d3dcsx_43` 1,907,552 /
+  1,868,128) → `--revert` → `--check` byte-identical to the starting state.
+* **A write-through bug, found in my own first draft of that script.** `cp -f` onto a prefix entry that is a
+  symlink into the runner writes *into the shared build*: `wine-12.0rc1-h4`'s
+  `files/lib/wine/x86_64-windows/d3dx10_43.dll` went 2,187,605 → 511,328 bytes, so every prefix linking h4
+  changed at once. h4 has been restored from h4t (md5-identical to h3 on all six affected files). The script
+  now uses `cp --remove-destination`, classifies a dll by **content** rather than by "is a symlink", and seals
+  `$RUNNER/files/lib/wine` before and after each run (`runner tree: unchanged`, or it fails). `winetricks`
+  verbs do the same class of thing (`w_cp` is a bare `cp -f`), which is the best candidate explanation for the
+  1926-regular-file / 0-link prefix drift seen on 2026-12-03; `start_mabi.sh winetricks` now prints that seal.
+* **Process matching fixed.** `game_pids` now requires the positive test — `/proc/PID/exe` must be Wine's
+  loader — and skips the caller's ancestors, so a watcher whose argv contains `nexon_client.exe` and which
+  exports `WINEPREFIX` can no longer make `play` refuse to start (measured both ways: a real `wine cmd` is
+  still found, the fake wrapper is invisible). `GAME_PAT` gained the redist names, and `stop` no longer returns
+  before the `wineserver -k` teardown when it finds nothing to kill.
+* **Drift and the redist step are reportable:** `probe` gained `redist=` and `trees=links=N regular=M`; `status`
+  prints `dll trees`, and a `redist` line whenever that step is up (silent when it is not, to keep the report
+  clean); `start_mabi.sh redist` answers alone; `install_mabi_debian.sh --check` reports the DirectX names as
+  information (`7 DirectX runtime name(s) absent here…`) without failing the install and without downloading 100 MB.
+* **`build/runner-tarball.sh` provenance:** the published h4 record names three patches but only the identity
+  patch shipped in `BUILD/`. Now every patch named by `.mabi-build` must be present at its recorded md5 or the
+  asset build dies, and `RUNNERMETA` states marker evidence (`iphlpapi` identity marker per arch,
+  `WINE_HIDE_ENV` in `ntdll.so`) and points at `identity verify` for the SMBIOS half — which a `strings` scan
+  does **not** find, and which the behaviour probe confirms is live.
+
+Still open, unchanged by this: session length against NGS (h1 samples 22m44s / ~30m / 1h55m / 2h36m / 4h49m28s;
+the h4 e2e prefix ran ~38 min, one sample), and the second box's `d3dcsx_43` bisect — this box's client does
+not need that file, so the seven-name bisect belongs on the box that shows the WinLicense window.
 
 ## 2026-12-09 — the version surface needs no patch, two import bugs that could ship a prefix with no identity, and `h4`
 
