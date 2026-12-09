@@ -992,3 +992,50 @@ game `:8002` by 17:32:26, ~4 s apart, with `client.exe` alive for another ~20 s 
 `bc_bytes` grew 73 332 → 93 620 across the window and the three BlackCipher logs were written at 17:32:29-31
 (copies in `logs/bc-20261208-1732-cut/`; still ciphertext). So: a cut, with the same shape as the h1/h2 cuts, and an
 uptime inside their spread — the firmware-table mask is **neutral** in this single sample.
+
+## 23. 2026-12-09 10:43-11:34 — a prefix built from nothing, on h4: login paints, 38 minutes, no revocation
+
+The question this section closes is the one every "blank login screen" report left open: does a prefix produced
+only by `core/install_mabi_debian.sh`, with nothing copied from a working prefix, reach a *painted* login page
+and a playable session on the hardened build?
+
+```
+MABI_RUNNERS=$HOME/Games/ship-runners ./core/install_mabi_debian.sh \
+    --dir $HOME/Games/mabi-h4e2e --runner wine-12.0rc1-h4 --client $HOME/Games/mabi-h4e2e/client --no-run
+… play …
+  window: 0x1400007
+  fresh-h4.png  1024x698  mean=45.4 peak=255  bright-in-content=70862 (16.88%)  -> PAINTED
+```
+
+`tools/paint_check.py` measures the content band: a blank page is ~0.1%, the painted form is >1%. First run pulled
+`bin/` (247 MB) by itself, then `client.exe` 1275183 + `BlackCipher64.*` 1275306 ran **10:56:25 → ~11:34:30**
+(the user closed the patcher), **~38 min** with no revocation, no process-set change, no anti-cheat string in any
+file. h1's shortest cut is 22 m 44 s, so this sits inside the h1/h2/h3 spread, at its lower end — one sample, and
+it changes no conclusion in §17-§22.
+
+**What this prefix gives a guard that a Windows process would not get, measured rather than assumed**
+(`tools/envdump.c`, built 32-bit, one run per prefix, same box):
+
+| prefix | wine | variables in the block | contents |
+|---|---|---|---|
+| `mabinogi` | h3 | **155** | `DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, `LD_LIBRARY_PATH`, `SSH_AUTH_SOCK`, `XAUTHORITY`, `USER`, `LOGNAME`, `HOME`/`PATH`/`PWD` as `WINE_HOST_*` |
+| `mabi-h4e2e` | h4 | **43** | `WINELOADER`, `WINECONFIGDIR`, `WINEDATADIR`, `WINEDLLDIR0`, `WINEHOMEDIR`, `WINEUSERNAME`, `WINEUSERLOCALE` + 36 ordinary Windows names |
+
+`wine-12.0rc1-env.patch` therefore does what it claims (155 → 43, no Unix environment imported). What remains is
+worse per-variable than what it removed: `GetEnvironmentVariableW(L"WINEHOMEDIR")` answers
+`\??\unix\home\dundell`, and `GetEnvironmentVariableW(L"WINELOADER")` answers
+`\??\unix\home\dundell\Games\ship-runners\wine-12.0rc1-h4\files\lib\wine\x86_64-unix\wine`. Those names are put
+into the block by ntdll itself (`dlls/ntdll/unix/env.c`), not imported, so the patch never touched them. No real
+Windows 10.0.19045 block contains a string like that, and spotting one needs one API call — cheaper for a guard
+than the SMBIOS/firmware/storage surfaces this report has spent days on.
+
+Breaks NGS: unknown. Nothing here has been tested against kick timing; the 38-minute sample is a *runtime*
+result. The claim being made is only that the `WINE*` names are visible to the client today, which is measurable
+from a 32-bit probe, and that removing them is the same category of change as the env patch (delete names that a
+Windows process never has) rather than inventing values.
+
+Instrumentation corrections from the same session, so nobody reads a `none` line as a kick: Wine reports the game
+as lowercase `client.exe`, so `pgrep -f 'Client.exe'` printed "none" while the client and BlackCipher were alive;
+and this client writes **no `*.log` file** at all — the only text file is `appdata/errorlog.txt`, whose 180 bytes
+date to 2020-06-15. A kick is therefore a process disappearance, a crash is `errorlog.txt` growing, and the
+watchers now watch exactly those two things.
