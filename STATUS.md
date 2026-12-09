@@ -74,6 +74,43 @@ override, and the downloaded tarball is sha-verified before it is unpacked. So a
 AppImage gets runner + skeleton + Nexon's own installer over the network - the payload carries
 `core/golden_prefix.sh` for the restore step.
 
+### 19:3x - why the 6 h census recorded nothing, and what that session actually was
+
+`ngswatch` exited on its own at its 21600 s cap (13:32:17 → 19:32); nothing killed it.
+`logs/ngs-watch-20261208-133217.csv` holds **the header and nothing else**: `watch` writes a row only for
+processes whose `/proc/PID/environ` carries `WINEPREFIX=$PREFIX`, the prefix it was pointed at had no
+processes for the whole window, and the loop's `[[ -n $w_start ]] || continue` branch waits silently - it does
+not even reach the "launcher-only session" snapshot, because that path requires `w_start` to have been set.
+
+The 2 s socket stream is machine-wide, so it captured what actually ran: `client.exe` pid 177199
+(wineserver 176568) first appears at **16:35:10** and last at **18:09:22** - **1h34m12s** of play - with the
+game endpoint (`54.214.176.167:8002`) and chat (`35.160.179.201:11021`) both `ESTAB` in that final sample, and
+**zero** `FIN_WAIT`/`CLOSE_WAIT`/`LAST_ACK` lines for `client.exe` across 110 773 lines. All of the client's
+sockets (game, chat, two `443`, and NGS `35.165.11.5:8913`) stop together in one 2 s step. That is the shape of
+the process dying; the measured 08:29 kick is the opposite shape - `8002` and `11021` vanish while `443` and
+`8913` stay up. So this window ended with the client process going away whole, and the distinction is only
+recoverable from the socket stream, because no census row exists.
+
+The prefix it happened in is **`~/Games/mabi-shipped`**: its `appdata/BlackCipher/BlackCipher64.log` - the
+heartbeat file, see 00:10 above - is the only BlackCipher log on the box with a late-today mtime (**18:08**),
+which matches the socket stream's last sample at 18:09:22. `~/Games/mabi-c2` is a *launcher-only* session
+(18:33 onwards, `CrBrowserMain`/`nexon_runtime`, no `client.exe`).
+
+So for the h2/h3 question that census was supposed to answer, the usable data is: one 1h34m session on the
+shipped configuration, cut with a process-wide death rather than the server-side two-socket revocation. Two
+more samples with the watcher pointed at the right game dir are what is actually needed.
+
+`watch` now says the mismatch out loud: one note after 60 s of an empty prefix, naming whichever other prefix
+owns processes (`other_sessions`), and a closing summary line - `$rows rows in Ns`, or `0 rows … nothing ever
+had WINEPREFIX=…` with the socket-stream pointer. `bash -n` clean; run live against `~/Games/mabinogi` while
+`mabi-c2` held the launcher.
+
+Hazard from the same post-mortem: the census' last output lines are
+`start_mabi.sh: line 1933: syntax error near unexpected token ')'` quoting a fragment that is not at line 1933
+today. Another writer had `core/start_mabi.sh` open mid-rewrite at 19:32 and the census' own subprocess parsed
+the half-written file. The current file parses and equals HEAD, but a long-running loop that re-invokes
+`start_mabi.sh` is broken by an in-place edit - keep the temp-file + `mv` discipline noted at 00:10.
+
 ## A *fresh* prefix still paints only the launcher frame — measured 2026-12-07 21:40→22:00
 
 A from-nothing install (`install_mabi_debian.sh --client …` into `~/Games/mabi-e2e`, runner drawn from the

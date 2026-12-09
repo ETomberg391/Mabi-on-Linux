@@ -1425,6 +1425,7 @@ case $cmd in
         printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,bc_bytes,ngs_service,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age,sw_subopt,d3d_reset,gpu_mhz,gpu_util,majflt,swap_mb\n' >"$out.csv"
         echo "watching $(basename "$PREFIX") every ${interval}s -> logs/$out.csv (+ $out-sockets.txt at 2s) (${limit}s, or until everything exits, or Ctrl-C)"
         w_start='' w_game='' w_game_end='' w_launcher_end='' w_lastps='' gprev=0 snaps=0 w_played=0
+        w_t0=$(date +%s) w_warned=''
         mapfile -t cs_dirs < <(find "$PREFIX/drive_c/users" -maxdepth 5 -type d -name Temp 2>/dev/null)
         # A snapshot taken once the client is gone reads a vanished /proc and comes out empty; the census the
         # loop appends every interval is the record of what was actually mapped and connected.
@@ -1445,6 +1446,18 @@ case $cmd in
             sleep "$interval"
             pids=$(game_pids)
             if [[ -z $pids ]]; then
+                # Warn once, early. The census follows exactly one prefix, and `play` follows the prefix's
+                # own .mabi-runner record, so a stale MABI_GAMEDIR spends the whole limit waiting on a prefix
+                # nobody is using: measured 2026-12-08, 6 h, 0 rows, session in another game dir.
+                if [[ -z $w_warned ]] && (( $(date +%s) - w_t0 >= 60 )); then
+                    w_warned=1
+                    other=$(other_sessions)
+                    if [[ -n $other ]]; then
+                        echo " note: nothing belongs to $(basename "$PREFIX"), but $other -- follow that session with MABI_GAMEDIR=<its game dir>"
+                    else
+                        echo " note: nothing belongs to $(basename "$PREFIX") yet; rows begin when one of its processes starts"
+                    fi
+                fi
                 [[ -n $w_start ]] || continue           # nothing started yet: keep waiting
                 w_launcher_end=$(date +%s)
                 if (( w_played )) && (( ! snaps )); then   # the whole prefix went away, client included:
@@ -1535,6 +1548,15 @@ case $cmd in
             fi
             gprev=$g
         done
+        # Say out loud when the census recorded nothing, the same reason.
+        rows=$(wc -l < "$out.csv" 2>/dev/null); rows=$(( ${rows:-1} - 1 ))
+        if (( rows == 0 )); then
+            echo " note: 0 rows in $(( $(date +%s) - w_t0 ))s -- nothing ever had WINEPREFIX=$PREFIX."
+            echo "  $out-sockets.txt is machine-wide, so it does hold whatever session ran; point the next"
+            echo "  census at that game dir with MABI_GAMEDIR=<dir>."
+        else
+            echo "  $rows rows in $(( $(date +%s) - w_t0 ))s"
+        fi
         kill "$sockpid" 2>/dev/null
         echo "ended: logs/$out.csv $out-sockets.txt $(ls "$out"-*.txt 2>/dev/null | tr '\n' ' ')"
         ;;
