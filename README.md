@@ -36,7 +36,7 @@ The verified prefix is easy to break and hard to rebuild by hand:
 
 So every step is a script that re-checks the whole chain (`status`, `probe`, `--check`) instead of trusting a
 one-time manual recipe. There is no python anywhere: the logic is bash, the interface is HTML/CSS/JS, the
-server is `busybox httpd`, which is what lets the whole thing ship as one ~960 KB AppImage onto a stock box.
+server is `busybox httpd`, which is what lets the whole thing ship as one ~2 MB AppImage onto a stock box.
 
 ## How it is put together
 
@@ -52,12 +52,21 @@ installed or running. The numbers the page shows come from `core/start_mabi.sh p
 
 ## Get it
 
-**Releases** — download `Mabinogi-Launcher-x86_64.AppImage`, then:
+**Releases** — the same payload in two forms. Use the tarball unless you know FUSE works on your box:
 
 ```bash
+# tarball: no AppImage runtime, no mount, no root (Ubuntu 22.04+, Debian, ssh, containers)
+tar xzf Mabinogi-Launcher-x86_64.tar.gz -C mabi && cd mabi && ./AppRun
+
+# AppImage, extracting instead of mounting
 chmod +x Mabinogi-Launcher-x86_64.AppImage
-./Mabinogi-Launcher-x86_64.AppImage          # the window: Check everything, then Install, then Run
+./Mabinogi-Launcher-x86_64.AppImage --appimage-extract-and-run
 ```
+
+A bare `./Mabinogi-Launcher-x86_64.AppImage` needs a **fuse2** mount helper, and Ubuntu 22.04+ does not ship
+one: `/usr/bin/fusermount` there is a symlink to `fusermount3`, so the mount fails with
+`fuse: failed to exec fusermount: Operation not permitted` even after `sudo apt install libfuse2t64` (that
+package supplies only `libfuse.so.2`). Double-clicking works on Ubuntu 20.04 and older.
 
 **From a checkout** — `./mabi-launcher.sh` (the window), or `./mabi-launcher.sh cli deps` first.
 
@@ -74,7 +83,7 @@ creates lives in `~/Games/mabinogi`, so replacing the AppImage never touches an 
 | needed for | package | if it is missing |
 |---|---|---|
 | the window | `libwebkit2gtk-4.1-0`, `libgtk-3-0` (already present on most desktops) | falls back, see *The window* |
-| the page's server | `busybox` | the launcher says so and points at `cli`; the rest still works |
+| the page's server | `busybox` — the AppImage and the tarball **carry their own** and put it first on `PATH` | the launcher says so and points at `cli`; the game and every terminal action still work without it |
 | the game | the installer's own list — `curl xz-utils zstd cabextract libvulkan1 mesa-vulkan-drivers vulkan-tools`, i386 multiarch with `libc6:i386`/`libx11-6:i386`, NVIDIA 32-bit multilib on hybrid boxes, optional `/dev/ntsync` | `cli deps`, or *Check everything*, names exactly what is missing |
 | building the AppImage | `curl`, `squashfs-tools`; `gcc` optional | `appimagetool` is fetched into `build/tools/`; without `gcc` the committed `mabi-webview` is used as-is |
 
@@ -88,9 +97,10 @@ possible, the installer prints the exact `sudo apt-get install …` line and sto
 ## The launcher
 
 ```bash
-./Mabinogi-Launcher-x86_64.AppImage            # the window
+./AppRun                                       # the window (tarball form)
 ./Mabinogi-Launcher-x86_64.AppImage cli stats  # the same action in a terminal
 ./Mabinogi-Launcher-x86_64.AppImage serve 41880  # serve the page, open nothing (ssh, no display)
+./Mabinogi-Launcher-x86_64.AppImage --appimage-extract-and-run   # the window, when the mount will not work
 APPIMAGE_EXTRACT_AND_RUN=1 ./Mabinogi-Launcher-x86_64.AppImage cli deps   # no FUSE needed
 ./Mabinogi-Launcher-x86_64.AppImage --appimage-extract                    # look inside
 ```

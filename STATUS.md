@@ -10,7 +10,7 @@ and `core/README.md`.
 | `core/install_mabi_debian.sh` (0 → launcher bootstrap) | works; `--check` clean except "no client" (needs a login) |
 | `core/start_mabi.sh` (play / stop / status / hud / cap / runner / gpupin / watch / probe) | works against a live prefix |
 | `mabi-launcher.sh` + `ui/` (own window, health check, install job, settings, log, folder setting) | verified in a real browser at `http://127.0.0.1:41788/` |
-| AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` | **v1.0.6 is `releases/latest`** (2026-12-08 19:0x, 2.1 MB: bundles its own busybox) plus a FUSE-free `Mabinogi-Launcher-x86_64.tar.gz` (1.2 MB) + `.sha512sum`. v1.0.4 (1.1 MB, 17:26) is superseded; **`v1.0.5` is the prefix-skeleton release**, not a launcher build |
+| AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` | **v1.0.6 is `releases/latest`** (2026-12-08 19:0x, 2.1 MB: bundles its own busybox) plus a FUSE-free `Mabinogi-Launcher-x86_64.tar.gz` (1.2 MB) + `.sha512sum`. v1.0.4 (1.1 MB) is superseded and **there is no v1.0.5**; the skeleton lives on tag `pfx-skeleton`, the runners on `runner-wine-12.0rc1-h3` / `-h1` |
 | Nexon launcher login window | **solved 2026-12-04** for an existing prefix: Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64` — both scripts pinned only `system32`; `play` re-pins both arch trees. **Still open for a from-scratch prefix** (measured 2026-12-07 21:40): frame, footer and FPS HUD paint, the page body stays empty — section below |
 | 16 GB game client in the default folder | downloaded: `pfx/drive_c/Nexon/Library/mabinogi` (16 GB), launcher up and rendering on `GE-Proton11-16` |
 | 3D world once inside the game | **textured on `wine-12.0rc1` as well, 2026-12-06 01:09** — the untextured world is Wine's *builtin* `d3dx9_43` pulling `wined3d` into the client beside DXVK. The fix is **script state now** (`GAME_OWNED` + `link_game_dlls`, landed ~09:00): `status` reports `d3dx9_43 : 2401112 bytes, the client's own Windows copy, pinned native` and every route gets it |
@@ -62,9 +62,17 @@ marker; inside the AppImage `cli deps` prints `ok busybox answers the launcher i
 (/tmp/appimage_extracted_…/usr/bin/busybox)`. `bash -n` clean on all four touched files. Sizes: AppImage
 2.1 MB (was 1.07 MB), tarball 1.2 MB.
 
-Tag discipline for the next release: GitHub uses one namespace per tag, and **`v1.0.5` already carries
-`pfx-skeleton.tar.zst`** - the file `install_mabi_debian.sh` and `build.sh:54` download - so the launcher
-moved to v1.0.6. Do not retag v1.0.5 as a launcher build.
+Tag layout, because GitHub uses one namespace per tag and the installer resolves assets **by tag**:
+`v1.0.6` launcher (latest) - `v1.0.4` previous launcher - `pfx-skeleton` the prefix skeleton
+(`pfx-skeleton.tar.zst` + its `.manifest`) - `runner-wine-12.0rc1-h3` and `-h1` the wine runners. Probed just
+now: `releases/download/v1.0.5/pfx-skeleton.tar.zst` is **404** - no such tag - while
+`releases/download/pfx-skeleton/pfx-skeleton.tar.zst`, its `.manifest`,
+`releases/download/runner-wine-12.0rc1-h3/wine-12.0rc1-h3.tar.xz` and its `.sha512sum` all answer 200. The
+installer never relies on `latest` for those: `fetch_skeleton` probes `…/download/pfx-skeleton/…` and
+`fetch_runner` probes `…/download/runner-<name>/…`, each with a `MABI_SKELETON_URL` / `MABI_RUNNER_URL`
+override, and the downloaded tarball is sha-verified before it is unpacked. So a user holding only the
+AppImage gets runner + skeleton + Nexon's own installer over the network - the payload carries
+`core/golden_prefix.sh` for the restore step.
 
 ## A *fresh* prefix still paints only the launcher frame — measured 2026-12-07 21:40→22:00
 
