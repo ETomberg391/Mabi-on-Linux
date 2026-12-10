@@ -2954,3 +2954,34 @@ v109 runs `wine-12.0rc1-h4` while the prefix that paints (`mabi-e2e`) runs `wine
 **Tooling note for paint checks.** `xdotool` and `wmctrl` are gone from this box mid-session (`command -v`
 now says MISSING; the paint checks that ran earlier today used them). Use `xwininfo -root -tree` to find the
 window id and `import -window <id>` for the capture; `tools/paint_check.py` is unchanged.
+
+## 2026-12-10 09:40 -- the remaining blank-login shape lives in the registry hives, not in fonts or the runner
+Chased on `mabi-v109`, the prefix the published v1.0.9 installer built **on this box**, which is blank while
+`mabi-e2e` paints on the same box at the same moment. Every arm measured, each with a paint capture
+(`xwininfo -root -tree` for the id, `import -window <id>`, `tools/paint_check.py`):
+
+| arm | result |
+|---|---|
+| v109 as installed (h4 runner) | window maps `"Nexon Global Launcher" 1024x698`, `Presenter: Changing present mode`, `bright-in-content= 0 (0.00%)` blank |
+| the six MS faces + the CJK set | **already present** in v109 (20 files in `drive_c/windows/Fonts`, put there by the v1.0.9 installer's font step) -- fonts are not this shape |
+| v109 re-pinned to `wine-12.0rc1-h1` | `0 (0.00%)` blank |
+| `mabi-e2e` (the prefix that paints) re-pinned to `wine-12.0rc1-h4` | `74794 (17.81%)` **PAINTED** -- so neither runner build is the cause, in either direction |
+| launcher payload | byte-identical: `nexon_client.exe` md5 `21bf97bc16ce` in both, `nexon_launcher.exe` `58a7c006c908`, 310 files / 247-248 MB each |
+| copy `ProgramData/Nexon` (4 files) + `AppData/Local/Temp` (193 files, the unpacked `.node` addons) from e2e into v109 | `0 (0.00%)` blank |
+| **replace v109's `system.reg` + `user.reg` with e2e's, everything else untouched** | `70717 (16.84%)` **PAINTED** |
+
+So the difference is registry state. Hive shape: e2e `18294` keys, v109 `18067` keys. Only in the painting
+hive: ~227 keys of COM/CLSID registrations (`Software\Classes\CLSID\{...}\InprocServer32`,
+`\Implemented Categories\`, `\Instance\{...}` -- the DirectShow/`dxdiag`-era set winetricks' verbs register).
+Only in the blank hive: `Software\Classes\nxl\shell\open`, MSI `Installer\Products\{...}`, `UpgradeCodes`,
+`Image File Execution Options`, `SystemCertificates\CA\Certificates`.
+
+Not yet isolated: which of those keys (or which value inside a shared key) the launcher needs. `winetricks
+d3dx9` could not be run to test the COM arm: the hardened runners carry no `protonfixes/winetricks`, and
+`start_mabi.sh winetricks` says so and points at `core/fetch_directx.sh`, which fetches upstream winetricks
+on demand. That arm is still open.
+
+**Consequence for shipping, stated plainly:** the core-fonts fix removes one cause of the blank login, and it
+is necessary (0.00 % -> 17.85 % on `mabi-e2e`), but a prefix built from nothing by the current installer can
+still come up blank through a second, hive-borne cause. Until that is isolated, "fresh box paints first try"
+is not verified -- `mabi-v109` is a counterexample produced by this project's own installer on this box.
