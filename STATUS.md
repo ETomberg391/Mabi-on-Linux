@@ -2,9 +2,9 @@
 
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
-Released: **v1.0.13**. Built and tagged here, waiting on the release page: **v1.0.14** — the machine-profile
-work in the last section (`identity list|use|new`, the Settings dropdown, the CPU guard). `HANDOFF-v1.0.12.md`
-is the last shareable write-up; §9.17 at the end of this file is the one new finding it adds to the font-table work.
+Released: **v1.0.14** — the machine-profile work in the last section (`identity list|use|new`, the Settings
+dropdown, the CPU guard), released with the AppImage and tarball attached. `HANDOFF-v1.0.12.md` is the last
+shareable write-up; §9.17 at the end of this file is the one new finding it adds to the font-table work.
 
 ## 2026-12-10 — blank login page on a from-nothing prefix: the Windows font *table*
 
