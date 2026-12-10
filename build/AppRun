@@ -8,6 +8,9 @@ HERE=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
 
 export MABI_CORE="$HERE/core"
 export MABI_GAMEDIR=${MABI_GAMEDIR:-"$HOME/Games/mabinogi"}
+# start_mabi.sh warns about hand-set MABI_* one-offs because they silently outrank the saved config; under the
+# launcher this value is the normal path, so say so (HANDOFF-v1.0.11.md defect 5).
+export MABI_FROM_LAUNCHER=1
 # The page is served by busybox httpd. Ubuntu 22.04+ and Debian desktops do not install busybox, so the
 # AppDir carries its own and it outranks anything on the host -- otherwise the interface dies at startup
 # telling a new user to run apt-get.

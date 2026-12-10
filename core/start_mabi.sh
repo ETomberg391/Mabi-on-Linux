@@ -181,6 +181,10 @@ LOG="$GAMEDIR/logs/session.log"   # one log per game folder: two prefixes on one
 env_oneoff() { # env_oneoff - the MABI_* one-offs sitting in the environment, nothing if none
     local k out=''
     for k in MABI_GAMEDIR MABI_RUNNER MABI_GPU MABI_DLLOVERRIDES MABI_ARGS MABI_NO_PIN MABI_NO_IDENTITY MABI_NGS; do
+        # AppRun exports MABI_GAMEDIR as the normal path, so under the launcher it is not an A/B accident; the
+        # warning meant for hand-set one-offs fired on every `status` call from the window (machine-B report,
+        # HANDOFF-v1.0.11.md defect 5).
+        [[ $k == MABI_GAMEDIR && -n ${MABI_FROM_LAUNCHER:-} ]] && continue
         [[ -n ${!k-} ]] && out+="${out:+ }$k=${!k}"
     done
     printf '%s' "$out"
@@ -1286,7 +1290,7 @@ build_names() { # build_names - every build in the runners folder that has a win
     done
 }
 dll_overrides() { # dll_overrides - the names that must be native, plus MABI_DLLOVERRIDES
-    local ovr='' dll extra=${MABI_DLLOVERRIDES:-} f
+    local ovr='' vc='' dll f extra=${MABI_DLLOVERRIDES:-}
     for dll in $DXVK_DLLS; do
         [[ -f $PREFIX/drive_c/windows/system32/$dll.dll ]] && ovr+="${ovr:+,}$dll"
     done
@@ -1296,7 +1300,24 @@ dll_overrides() { # dll_overrides - the names that must be native, plus MABI_DLL
         f=$PREFIX/drive_c/windows/system32/$dll.dll
         if [[ -f $f && ! -L $f ]] && ! grep -qF 'Wine builtin DLL' "$f"; then ovr+="${ovr:+,}$dll"; fi
     done
-    printf 'winemenubuilder.exe=d%s%s' "${ovr:+;$ovr=n}" "${extra:+;$extra}"
+    # Windows CRT / VC++ parity, measured 2026-12-10 on a machine this project had never touched
+    # (HANDOFF-v1.0.11.md §1): a fresh prefix whose table holds only the 8 entries Nexon's own redist step
+    # writes gets "An Error has occured while loading imports. Wrong DLL present." from the client's
+    # protector, and the client maps once these names are pinned native,builtin -- the 42-entry set the
+    # prefixes that play carry. Registry pins, not files: every name here is a dll the runner already
+    # copies into both arch trees (`play' does it, RUNTIME_DLLS), and the api-set names are left out on
+    # purpose -- the playing prefix holds 0 api-ms-win-crt-* files, so its 7 pins are inert.
+    # Env rather than user.reg so that a prefix installed by an older release heals on its next launch,
+    # and `status` prints the merged set rather than anyone hoping it landed.
+    for dll in $RUNTIME_DLLS atl100 atl110 vcomp140 msvcp100 msvcp110 msvcp120; do
+        [[ -f $PREFIX/drive_c/windows/system32/$dll.dll || -f $PREFIX/drive_c/windows/syswow64/$dll.dll ]] &&
+            vc+="${vc:+,}$dll"
+    done
+    # The vendor GPU probes have to be *absent*, not native: `atiadlxx` (AMD ADL) and `nvcuda` (CUDA) are
+    # the two names the prefixes that play keep disabled, neither is something the client loads, and both
+    # are vendor fingerprints. Isolated on its own yet: see HANDOFF §1.
+    printf 'winemenubuilder.exe=d%s%s%s%s' "${ovr:+;$ovr=n}" "${vc:+;$vc=n,b}" ';atiadlxx=;nvcuda=' \
+        "${extra:+;$extra}"
 }
 wine_env() { # wine_env - the environment every Wine process in this prefix gets
     export_toggles
@@ -2159,14 +2180,17 @@ case $cmd in
         else
             echo "d3dx9_43    : $(stat -c%s "$PREFIX/drive_c/windows/system32/d3dx9_43.dll") bytes, the client's own Windows copy, pinned native (Wine's builtin would drag wined3d into the game)"
         fi
+        echo "dll overrides: $(dll_overrides)"
         [[ -z ${MABI_DLLOVERRIDES:-} ]] ||
-            echo "dll overrides+: $MABI_DLLOVERRIDES   (whole set passed to wine: $(dll_overrides))"
+            echo "dll overrides+: $MABI_DLLOVERRIDES   (merged into the line above)"
         if runtime_stale; then
             echo "ucrtbase    : NOT $RUNNER's copy -- '$0 play' re-pins it, the way Proton keeps a prefix"
         else
             echo "ucrtbase    : $RUNNER's copy, md5-matches (re-pinned after any winetricks vcrun*)"
         fi
         echo "prefix fonts: $(ls "$PREFIX/drive_c/windows/Fonts" 2>/dev/null | wc -l) entries in drive_c/windows/Fonts"
+        ftab=$(wine_env "$WINE" reg query 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' 2>/dev/null)
+        echo "font table  : $(grep -c 'REG_' <<<"$ftab") values under HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts, $(grep -cF '??\unix\' <<<"$ftab") of them naming this host's font files (the page paints only when they name C:\windows\Fonts)"
         echo "host paths  : $(host_path_count) registry values name this host's filesystem; $(host_path_entries | wc -l) of those are the font-table and Windows Installer entries that '$0 scrub' (or play) moves onto C:, the rest are other keys that scrub leaves alone on purpose"
         export_toggles >/dev/null
         env | grep -E '^(DXVK|PROTON)_' | sort | sed 's/^/  /'
@@ -2512,6 +2536,14 @@ case $cmd in
             echo "  procs  : $(game_pids 'nexon_agent\.exe|dxwsetup\.exe|dsetup32\.exe' | paste -sd' ')"
         [[ $st == stuck* ]] &&
             echo "  fix    : core/start_mabi.sh stop, then core/start_mabi.sh directx --check, then directx"
+        # Nexon's own DirectX installer writes why it failed into drive_c/windows/logs/DXError.log, and no user
+        # ever finds that file. The line that matters on a box where the step is wedged:
+        #   dxwsetup.cpp:76 CDXWSetup::CDXWSetup - Failed API: RegisterInstallEngineCallback() (0x80004001)
+        # that entry point is exported by neither setupapi.dll nor inseng.dll in the shipped builds, so the step
+        # cannot succeed under Wine -- `directx` is the way, not retrying the launcher's step.
+        dxe=$PREFIX/drive_c/windows/logs/DXError.log
+        [[ -f $dxe ]] &&
+            echo "  DXError  : $(grep 'Failed API' "$dxe" 2>/dev/null | tail -1 | cut -c1-160)  ($dxe)"
         ;;
 
     identity)

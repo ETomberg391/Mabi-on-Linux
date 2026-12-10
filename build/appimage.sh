@@ -95,6 +95,10 @@ APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$ARCH "$TOOL" "$APPDIR" "$DIST/Mabinogi-Launcher
   die "appimagetool failed"
 out=$DIST/Mabinogi-Launcher-$ARCH.AppImage
 chmod +x "$out"
+# sha512 for the AppImage as well as the tarball: the release page lists both assets, and only one of them had a
+# checksum file, so `gh release upload` shipped an unchecksummed binary (measured 2026-12-10,
+# HANDOFF-v1.0.11.md defect 4).
+( cd "$DIST" && sha512sum "$(basename "$out")" > "$(basename "$out").sha512sum" )
 # A second asset for the same payload: the AppImage runtime needs FUSE to mount, and Ubuntu 22.04+ ships
 # fuse3 while this runtime mounts through fuse2 (measured on Pop!_OS 24.04: /usr/bin/fusermount is a symlink
 # to fusermount3 and the mount fails with "Operation not permitted" even with libfuse2t64 installed). The

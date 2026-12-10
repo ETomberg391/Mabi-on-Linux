@@ -165,7 +165,7 @@ DIR_GIVEN=0
 # file or a window reading these lines gets clean text.
 say()  { if [ -t 1 ]; then printf '\n\033[1m== %s\033[0m\n' "$*"; else printf '\n== %s\n' "$*"; fi; }
 ok()   { printf '  ok    %s\n' "$*"; }
-bad()  { printf '  FAIL  %s\n' "$*"; }
+bad()  { printf '  FAIL  %s\n' "$*"; ANY_BAD=1; }
 note() { printf '  ..    %s\n' "$*"; }
 fix()  { printf '  fix   %s\n' "$*"; }
 die()  { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
@@ -255,16 +255,21 @@ if [ "$CHECK_ONLY" != 1 ] && [ "$DIR_GIVEN" = 0 ] && [ -t 0 ]; then
   GAMEDIR=${chosen%/}
   mkdir -p "$GAMEDIR" || die "cannot create $GAMEDIR"
   ok "game dir $GAMEDIR"
-  # ~16 GB of client, ~1.6 GB of wine build, and Nexon's own installer unpacking more on top: a
-  # filesystem under 40 GiB free runs dry mid-download, the one failure nothing here can undo after.
-  free_kb=$(df -Pk "$GAMEDIR" 2>/dev/null | awk 'NR==2 {print $4}')
-  if [ -n "$free_kb" ] && [ "$free_kb" -lt 41943040 ]; then
-    note "$(awk -v k="$free_kb" 'BEGIN{printf "%.1f GiB", k/1048576}') free there; the client alone is ~16 GB"
-    if [ -f "$GAMEDIR/pfx/system.reg" ]; then
-      note "an install already lives there, so this is a repair and not a first install"
-    elif [ "$(ask_yn "Install there anyway?" n)" = n ]; then
-      die "pick somewhere else: ./install_mabi_debian.sh --dir DIR"
-    fi
+fi
+# ~16 GB of client, ~1.6 GB of wine build, and Nexon's own installer unpacking more on top: a filesystem under
+# 40 GiB free runs dry mid-download, and nothing here can undo that afterwards. This sits outside the interactive
+# branch on purpose: the launcher window's Install button takes the no-terminal path, and a box starting at 39 GiB
+# was warned nothing at all (measured 2026-12-10, HANDOFF-v1.0.11.md defect 3).
+free_kb=$(df -Pk "$GAMEDIR" 2>/dev/null | awk 'NR==2 {print $4}')
+if [ -n "$free_kb" ] && [ "$free_kb" -lt 41943040 ]; then
+  printf '  ..    %s free on the filesystem holding %s -- the client alone is ~16 GB\n' \
+    "$(awk -v k="$free_kb" 'BEGIN{printf "%.1f GiB", k/1048576}')" "$GAMEDIR"
+  if [ -f "$GAMEDIR/pfx/system.reg" ]; then
+    note "an install already lives there, so this is a repair and not a first install"
+  elif [ "$CHECK_ONLY" != 1 ] && [ -t 0 ] && [ "$(ask_yn "Install there anyway?" n)" = n ]; then
+    die "pick somewhere else: ./install_mabi_debian.sh --dir DIR"
+  else
+    fix "make room first, or install somewhere fuller: ./install_mabi_debian.sh --dir DIR"
   fi
 fi
 PREFIX=$GAMEDIR/pfx
@@ -543,13 +548,17 @@ if ! grep -qx i386 <<<"$(dpkg --print-foreign-architectures 2>/dev/null)"; then
     [ -n "$SUDO_MODE" ] || { fix "sudo dpkg --add-architecture i386 && sudo apt-get update"; die "need the administrator password to add the i386 architecture"; }
     as_root dpkg --add-architecture i386 && as_root apt-get update -qq
   fi
+else ok "i386 multiarch enabled (the build's 32-bit host libraries link the system i386 libc)"
 fi
 CORE32=(libc6:i386 libx11-6:i386)
 EXTRA32=(libgl1:i386 libvulkan1:i386 mesa-vulkan-drivers:i386 libasound2t64:i386
          libgnutls30t64:i386 libgcrypt20:i386 libgpg-error0:i386 libosmesa6:i386
          libopenal1:i386 libncurses6:i386)
 for p in "${CORE32[@]}"; do
-  grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" && continue
+  if grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)"; then
+    [ "$CHECK_ONLY" = 1 ] && ok "$p installed"
+    continue
+  fi
   if [ "$CHECK_ONLY" = 1 ]; then bad "missing $p (the build's i386 host libraries need it)"; fix "sudo apt-get install -y --no-install-recommends $p"; PROBLEMS=$((PROBLEMS+1)); continue; fi
   [ -n "$SUDO_MODE" ] || { bad "no way to get the administrator password for $p"; fix "sudo apt-get install -y --no-install-recommends $p"; continue; }
   as_root apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
@@ -838,17 +847,22 @@ else
   # their own, HKLM\Software\Classes, and Microsoft's DirectX dlls each came back negative). Import them here,
   # before the host-path scrub below, so the scrub also normalises any paths these files bring in.
   if compgen -G "$REPO/core/registry/*.reg" >/dev/null; then
-    applied=0; names=''
+    applied=0; names=''; lasterr=''
     for r in "$REPO"/core/registry/*.reg; do
       mkdir -p "$PREFIX/drive_c/windows/tmp"
       cp "$r" "$PREFIX/drive_c/windows/tmp/fixup.reg" || continue
-      wine_run reg import 'C:\windows\tmp\fixup.reg' >/dev/null 2>&1 &&
-        { applied=$((applied + 1)); names+="${names:+ }${r##*/}"; }
+      # The output goes nowhere in the old form, so a box where the import failed showed only "none imported"
+      # and the next person had to reproduce it blind (measured 2026-12-10, HANDOFF-v1.0.11.md §1: a second
+      # machine reported this FAIL and nothing about why). reg import is silent when it parses, so anything it
+      # prints is the reason.
+      err=$(wine_run reg import 'C:\windows\tmp\fixup.reg' 2>&1); rc=$?
+      if [ $rc -eq 0 ] && [[ ! $err =~ [Ee]rror ]]; then applied=$((applied + 1)); names+="${names:+ }${r##*/}"
+      else lasterr="${r##*/} rc=$rc: $(printf '%s' "$err" | tr '\n' ' ' | cut -c1-120)"; fi
       rm -f "$PREFIX/drive_c/windows/tmp/fixup.reg"
     done
     pfx_settle
     if (( applied )); then ok "registry fixups imported: $applied ($names)"
-    else bad "core/registry/*.reg present but none imported -- the login page will stay blank"
+    else bad "core/registry/*.reg present but none imported -- the login page will stay blank${lasterr:+ -- last error: $lasterr}"
     fi
   fi
 fi
@@ -1038,7 +1052,8 @@ else
     for r in "$REPO"/core/registry/*.reg; do
       mkdir -p "$PREFIX/drive_c/windows/tmp"
       cp "$r" "$PREFIX/drive_c/windows/tmp/fixup.reg" || continue
-      wine_run reg import 'C:\windows\tmp\fixup.reg' >/dev/null 2>&1 && applied=$((applied + 1))
+      err=$(wine_run reg import 'C:\windows\tmp\fixup.reg' 2>&1); rc=$?
+      [ $rc -eq 0 ] && [[ ! $err =~ [Ee]rror ]] && applied=$((applied + 1))
       rm -f "$PREFIX/drive_c/windows/tmp/fixup.reg"
     done
     pfx_settle
@@ -1047,7 +1062,7 @@ else
     if [ "$applied" -gt 0 ]; then
       ok "font table rewritten onto C:\\windows\\Fonts: $hostfont host-path entries -> $left left"
     else
-      bad "$hostfont font entries still point at host paths and no core/registry/*.reg imported -- login will stay blank"
+      bad "$hostfont font entries still point at host paths and no core/registry/*.reg imported -- login will stay blank${err:+ -- last error: ${err//$'\n'/ }}"
     fi
   fi
 fi
@@ -1341,6 +1356,13 @@ if [ "$CHECK_ONLY" = 1 ]; then
   printf 'note: --check proves the parts, not that the launcher draws. core/start_mabi.sh play is the\n'
   printf '      test that counts: it waits for the launcher window to appear on screen.\n'
   exit 0
+fi
+# An install that printed a FAIL line must not report success. The launcher window reads the exit code, and a
+# fresh install was showing "installed" next to two FAILs (HANDOFF-v1.0.11.md defect 1): PROBLEMS was only
+# honoured under --check. Any FAIL in install mode is now a non-zero exit with a pointer to --check.
+if [ "${ANY_BAD:-0}" = 1 ]; then
+  printf '\nsetup finished, but something above reported FAIL -- re-run with --check for the list\n' >&2
+  exit 1
 fi
 
 runner_sh=$(dirname "$(realpath "$0")")/start_mabi.sh

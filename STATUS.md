@@ -2,6 +2,8 @@
 
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
+Latest release: **v1.0.12** (see `HANDOFF-v1.0.12.md` for the shareable write-up; §9.17 at the end of
+this file is the one new finding it adds to the font-table work above).
 
 ## 2026-12-10 — blank login page on a from-nothing prefix: the Windows font *table*
 
@@ -3102,3 +3104,42 @@ Method note: the earlier `reg export`/`reg import` of `HKLM\Software\Classes` wa
 18067 before and after), so it proved nothing; subtree bisection has to be redone with an import that is
 verified to change the key count. Also: after `reg import` the on-disk hives lag until `wineserver -w`, so
 count hives only after a flush -- reading them immediately showed 683 host paths that were already gone.
+
+## §9.17  2026-12-10 — the client's map gate on a fresh prefix: the DllOverrides table, not the files
+
+A second machine (Ryzen 5 5600 + GTX 1080) reached a working login but its client never got past its own
+protector: `An Error has occured while loading imports. Wrong DLL present.`, and in a later attempt
+`client.exe mapped memory 40366080 bytes` (client build `240824`, whose image is ~193 MB) and stopped. The
+machine's own notes blamed the VC++ runtime files.
+
+Same prefix, same files, two states:
+
+| `HKCU\Software\Wine\DllOverrides` | client |
+|---|---|
+| 8 entries (what Nexon's own redist step writes) | maps 40366080, stuck |
+| ~42 entries (the set the prefixes that play carry) | **maps 202324480**, no client error |
+
+Narrowed on this box against a fresh `~/Games/mabi-e3` prefix — environment only (`WINEDLLOVERRIDES`), files
+untouched, `wineserver -k` between arms:
+
+- the 12 VC/CRT names pinned `native,builtin` are enough on their own: still 202324480;
+- the `api-ms-win-crt-*` pins are inert — this box's playing prefix holds 42 override entries and **0**
+  matching **files** in `system32`/`syswow64`, so it has been playing for weeks without them;
+- the full 42-entry table does not reintroduce the DLL-import error, so "errors on a DLL" and "maps but never
+  starts" are separate states, not one bug;
+- the two `disabled` names (`atiadlxx`, `nvcuda`) ship because the prefixes that play carry them; that arm has
+  not been isolated.
+
+Shipped in `core/start_mabi.sh` `dll_overrides()`: the d3d set, the VC/CRT set (each name gated on the file
+existing in `system32` or `syswow64`), `atiadlxx=`/`nvcuda=`, with `MABI_DLLOVERRIDES` layered last. Env rather
+than the hive so a prefix installed by an older release heals on its next launch. `status` now prints the
+**merged** override string — it used to print only `MABI_DLLOVERRIDES`, which made "is my pin live?"
+unanswerable — and the font table with units, e.g. `font table : 709 values under HKLM\Software\Microsoft\
+Windows NT\CurrentVersion\Fonts, 0 of them naming this host's font files`.
+
+Four defects from that machine's run are fixed in the same release: an install that printed FAIL lines still
+exited 0 (`bad()` now sets a flag, install mode exits 1, `--check` re-run is the pointer); `reg import` failures
+now print wine's own message instead of being discarded; `--check` reports the i386 architecture and the two
+core i386 packages as `ok` rows instead of staying silent; the 40 GiB free-space check moved out of the
+interactive-only branch so the launcher window's Install path warns too; and `build/appimage.sh` writes a
+`.sha512sum` for the AppImage itself, not just the tarball.
