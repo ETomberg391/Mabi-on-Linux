@@ -476,15 +476,20 @@ as_root() {                   # as_root <command...>
     *)        return 1 ;;
   esac
 }
-# The NVIDIA PRIME pins below only make sense on an Intel/AMD + NVIDIA box; on anything else
-# they are harmless but pointless, so say which case this is.
+# What the run script exports depends on the driver that is actually installed, not on how many display devices
+# lspci sees: an Intel/AMD + NVIDIA laptop needs the PRIME pins, a single-NVIDIA desktop takes them as a no-op
+# safety, and an AMD- or Intel-only box must not get a `*nvidia*` ICD filter at all - that filters away every
+# Vulkan device and nothing renders. Same test as wine_env in core/start_mabi.sh: the driver's device node or its
+# loader library, so a VM with the driver installed still reads as NVIDIA.
 GPU_VMS=$(lspci -D 2>/dev/null | grep -cE 'VGA|3D controller')
-HYBRID=0
-[ "${GPU_VMS:-0}" -ge 2 ] && HYBRID=1
-if [ $HYBRID = 1 ]; then
-  ok "hybrid graphics: $GPU_VMS display devices - the NVIDIA PRIME pins below apply"
+if [ -e /dev/nvidiactl ] || ldconfig -p 2>/dev/null | grep -q libGLX_nvidia; then
+  NV_DRIVER=1
+  ok "NVIDIA driver present ($GPU_VMS display device(s)) - core/start_mabi.sh pins the NVIDIA Vulkan/GLX path"
 else
-  note "single display device (${GPU_VMS:-0}) - the NVIDIA PRIME pins below do nothing here"
+  NV_DRIVER=0
+  note "no NVIDIA driver here - core/start_mabi.sh applies no vendor filter, DXVK uses whatever ICD answers"
+  note "this project has only ever played on NVIDIA: an AMD/Intel box is untested, and a game that starts with"
+  note "nothing drawn is that route's first symptom (start_mabi.sh dxvk prints which device DXVK resolved)"
 fi
 
 # ------------------------------------------------------------------ 2 host packages

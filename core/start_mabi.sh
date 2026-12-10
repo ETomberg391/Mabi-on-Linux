@@ -1331,19 +1331,32 @@ wine_env() { # wine_env - the environment every Wine process in this prefix gets
     # in the census detail as libVkLayer_MESA_device_select.so inside Client.exe. On this hybrid box that is
     # both an iGPU-selection hazard and a Linux tell in an address space the anti-cheat walks.
     # Comments stay above the assignment list: a `#` inside a backslash-continued line swallows the rest.
-    WINEPREFIX="$PREFIX" \
-    WINEDEBUG="${WINEDEBUG:--all}" \
-    WINEDLLOVERRIDES="$(dll_overrides)" \
-    PROTON_USE_XALIA=1 XALIA_SUPPORTED_ONLY=1 \
-    __NV_PRIME_RENDER_OFFLOAD=1 \
-    __GLX_VENDOR_LIBRARY_NAME=nvidia \
-    __VK_LAYER_NV_optimus=NVIDIA_only \
-    VK_LOADER_DRIVERS_SELECT='*nvidia*' \
-    VK_LOADER_LAYERS_DISABLE='~implicit~' \
-    DXVK_FILTER_DEVICE_NAME=NVIDIA \
-    TEMP="C:\\users\\${USER:-$(id -un)}\\AppData\\Local\\Temp" \
-    TMP="C:\\users\\${USER:-$(id -un)}\\AppData\\Local\\Temp" \
-    "$@"
+    local -a gpupins=()
+    # The PRIME / device-filter pins below are only correct on a box that has an NVIDIA driver: on an AMD- or
+    # Intel-only box `DXVK_FILTER_DEVICE_NAME=NVIDIA` hides the one GPU there is, so nothing renders. Detection is
+    # the driver's device node or its loader library, not lspci, so a VM with the driver installed still reads as
+    # NVIDIA. The AMD/Intel route is still untested by this project; the gate only guarantees no vendor filter runs.
+    # Measured 2026-12-11, and it changes what two of these names do: the hardened h-series runners import nothing
+    # from the Unix environment (build/wine-12.0rc1-env.patch, WINE_HIDE_ENV on by default) and keep only a short
+    # list, so `wine cmd /c set` inside an h3/h4 prefix shows DXVK_FILTER_DEVICE_NAME and the three __NV/__GLX
+    # names but **no VK_LOADER_DRIVERS_SELECT and no VK_LOADER_LAYERS_DISABLE**. So the ICD filter has never been
+    # live, and the implicit-layer disable has never been live either - which is why Mesa's device-select layer
+    # still maps into Client.exe in the process census. Fixing that means keeping those two names in the patch and
+    # shipping a new runner build; until then only the names below have any effect.
+    if [[ -e /dev/nvidiactl ]] || ldconfig -p 2>/dev/null | grep -q 'libGLX_nvidia'; then
+        gpupins=(__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia
+                 __VK_LAYER_NV_optimus=NVIDIA_only VK_LOADER_DRIVERS_SELECT='*nvidia*'
+                 DXVK_FILTER_DEVICE_NAME=NVIDIA)
+    fi
+    env WINEPREFIX="$PREFIX" \
+        WINEDEBUG="${WINEDEBUG:--all}" \
+        WINEDLLOVERRIDES="$(dll_overrides)" \
+        PROTON_USE_XALIA=1 XALIA_SUPPORTED_ONLY=1 \
+        VK_LOADER_LAYERS_DISABLE='~implicit~' \
+        "${gpupins[@]}" \
+        TEMP="C:\\users\\${USER:-$(id -un)}\\AppData\\Local\\Temp" \
+        TMP="C:\\users\\${USER:-$(id -un)}\\AppData\\Local\\Temp" \
+        "$@"
 }
 
 # ngs_snapshot <stem> - the evidence block written the moment the game client goes away, which is when a

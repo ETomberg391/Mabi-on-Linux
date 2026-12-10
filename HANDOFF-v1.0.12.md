@@ -131,3 +131,29 @@ prefix that an install never touched.
 3. The two `disabled` names (`atiadlxx`, `nvcuda`) as their own arm: does dropping them from the
    default set reintroduce anything?
 4. A second account, and the mouse without its macros, on whichever prefix plays.
+
+## 6. What a from-scratch user still needs, and what is not proven
+
+Proven on two NVIDIA boxes only (RTX 2070 Max-Q hybrid + GTX 1080 desktop, both Ubuntu/Pop!_OS 24.04, X11):
+
+| step | status |
+|---|---|
+| download runner (pinned release) + AppImage/tarball, sha512-verified | automatic in the installer, 134 MB → 663 MB |
+| `--check` green, prefix from nothing, no skeleton | yes, both boxes |
+| login page paints | 16.70 % / 16.84 % by `tools/paint_check.py` |
+| client passes its protector and maps 202324480 | yes, since the DllOverrides pins (this release) |
+| world window, 144 fps cap, DXVK on the real GPU | yes |
+| needs `sudo` for host packages (i386 multiarch, NVIDIA 32-bit multilib) | machine B already had both, so the interactive-password branch is untested end-to-end |
+| AppImage mount | needs FUSE2; Ubuntu 22.04+/Debian get the `.tar.gz` + `./AppRun` path instead |
+| AMD / Intel-only GPU | never played here; the release now withholds the NVIDIA pins there instead of exporting them |
+| Wayland | untested, both boxes were X11 |
+| anti-cheat session length | not fixed by anything here: 6 min … 4 h 49 m 28 s, no pattern |
+
+One thing that reads as configured but is not, found 2026-12-11: the hardened h-series runners import nothing
+from the Unix environment (`build/wine-12.0rc1-env.patch`, `WINE_HIDE_ENV` on by default) and keep only a short
+list. Inside an h3/h4 prefix, `wine cmd /c set` shows `DXVK_FILTER_DEVICE_NAME` and the `__NV_*`/`__GLX_*` names
+but **no `VK_LOADER_DRIVERS_SELECT` and no `VK_LOADER_LAYERS_DISABLE`** — so the `*nvidia*` ICD filter has never
+been live, and neither has the implicit-layer disable. That is why Mesa's `VkLayer_MESA_device_select` still maps
+into `Client.exe` in the process census: a Linux library in the address space the anti-cheat walks, and an
+iGPU-selection hazard on hybrid boxes. Closing it means adding those two names to the patch's keep list and
+shipping a new runner build (h5); the scripts set them today and they simply arrive nowhere.
