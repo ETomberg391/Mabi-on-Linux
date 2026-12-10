@@ -339,15 +339,13 @@ screen is blank (white, later white with black bands)", "`ProgramData/Nexon/Comm
 `nexon_agent_*` logs — but attributes it to the builtin-i386-d3d pair, which this run does not have. That
 row therefore covers at least two causes; the fresh prefix reproduces its symptoms with correct dlls.
 
-Next test, blocked by Nexon's per-machine single-instance lock (the live launcher has to exit first, and
-the user is logged in): copy the live prefix's `ProgramData/Nexon` and
-`users/dundell/AppData/Local/{Temp,dxvk}` into the fresh prefix and relaunch.
-
-- page body appears → the page depends on agent/native-addon state that a first run never creates; the
-  fix is product-side: seed `ProgramData/Nexon` (the NSIS `/S` pass is credited with registering the NGS
-  service, and leaves nothing) or find why the first run cannot create it.
-- still blank → the prefix delta is elsewhere, and the arms left are `AppData/Local` alone, then
-  `users/steamuser` + its `ProfileList` entry.
+**Closed 2026-12-10 without running that arm.** Nothing in the table above is needed for the page to paint: the
+installer run into an empty folder (`~/Games/mabi-e3`) painted at **16.84 %** with `ProgramData` still holding its
+one file, no `AppData/Local/{Temp,dxvk}`, no `users/steamuser`, no copied profile state. The difference was the
+registry font table -- 682 entries naming `\??\unix\usr\share\fonts\...` against 683 naming
+`C:\windows\Fonts\*.ttf`, `dosdevices/z:` making no difference either way (see the section at the top of this
+file). Those rows are consequences of a session having run, not causes, and Nexon's per-machine single-instance
+lock no longer blocks any experiment here.
 
 **Method trap worth keeping.** Two of my earlier "identical profile / identical bin" claims came from
 `find | wc -l` and `diff -rq` pointed at `users/steamuser/AppData` *inside the fresh prefix*, a path that
