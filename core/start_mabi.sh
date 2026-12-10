@@ -1003,40 +1003,67 @@ link_runtime() {
 MS_FACES='arial.ttf arialbd.ttf cour.ttf courbd.ttf georgia.ttf times.ttf'
 CJK_FACES='lucon.ttf micross.ttf malgun.ttf msgothic.ttc msyh.ttf msyhbd.ttf nirmala.ttf simsun.ttc'
 font_src() { # font_src <name> -> a copy this box already owns, or nothing
+    # The hardened runners ship no text faces at all, so the search has to leave the resolved build:
+    # any other runner on the box, or any other prefix that already has the face, can supply it.
     local n=$1 d hit
     for d in "$GPU_BUILD/files/share/fonts" "$GPU_BUILD/files/share/fonts/alt" \
              "$GPU_BUILD/files/share/wine/fonts" "$RUNNER/files/share/fonts" \
-             "$RUNNER/files/share/fonts/alt" "$RUNNER/files/share/wine/fonts"; do
+             "$RUNNER/files/share/fonts/alt" "$RUNNER/files/share/wine/fonts" \
+             "$HOME"/Games/runners/*/files/share/fonts \
+             "$HOME"/Games/build/*/runners/*/files/share/fonts \
+             "$HOME"/Games/*/pfx/drive_c/windows/Fonts; do
         [[ -d $d ]] || continue
         hit=$(find "$d" -maxdepth 1 -iname "$n" -printf '%p\n' 2>/dev/null | head -1)
-        [[ -n $hit ]] && { printf '%s' "$hit"; return 0; }
+        [[ -n $hit && -s $hit ]] && { printf '%s' "$hit"; return 0; }
     done
     return 1
 }
 fonts_stale() { # fonts_stale -> 0 when a family the login page needs cannot be answered
+    # Only a readable file counts. A symlink is not enough: fonts were historically linked into the
+    # GPU build, and re-pinning that build (or moving a runner) leaves the link dangling -- which is
+    # how mabi-e2e ended up with 528 font files and still a blank login page.
     local n
     for n in $MS_FACES; do
-        [[ -e $PREFIX/drive_c/windows/Fonts/$n || -L $PREFIX/drive_c/windows/Fonts/$n ]] || return 0
+        [[ -e $PREFIX/drive_c/windows/Fonts/$n ]] || return 0
     done
     return 1
 }
-link_fonts() { # link_fonts - link the Microsoft-named faces this box owns into the prefix
+link_fonts() { # link_fonts - put the Microsoft-named faces the login page asks for into the prefix
     local n src linked=0 miss=''
     mkdir -p "$PREFIX/drive_c/windows/Fonts"
     for n in $MS_FACES $CJK_FACES; do
-        [[ -e $PREFIX/drive_c/windows/Fonts/$n || -L $PREFIX/drive_c/windows/Fonts/$n ]] && continue
+        [[ -e $PREFIX/drive_c/windows/Fonts/$n ]] && continue
         if src=$(font_src "$n"); then
-            ln -s "$src" "$PREFIX/drive_c/windows/Fonts/$n" && linked=$((linked + 1))
+            cp -f "$src" "$PREFIX/drive_c/windows/Fonts/$n" && linked=$((linked + 1))
         else
             miss+=" $n"
         fi
     done
+    # No MS corefonts in the prefix *is* the blank launcher window: the page names Arial / Times New
+    # Roman / Courier New / Georgia and Wine matches the family name stored inside the file, so no
+    # glyph is drawn and the frame never grows past its 648 px minimum. Measured 2026-12-09: the same
+    # prefix is blank at 0.00 % bright pixels and paints at 17.85 % with exactly these six files.
+    # Fetch them from Microsoft on this machine (core/fetch_corefonts.sh); we redistribute nothing.
+    if [[ $miss == *arial* && -x ${0%/*}/fetch_corefonts.sh ]]; then
+        echo "  ..    no Microsoft corefonts on this box -- fetching them from Microsoft (EULA applies)"
+        WINEPREFIX=$PREFIX "${0%/*}/fetch_corefonts.sh" "$RUNNER" >>"$GAMEDIR/logs/fetch-corefonts.log" 2>&1 ||
+            echo "  fix   the fetch failed, see $GAMEDIR/logs/fetch-corefonts.log"
+        miss=''
+        for n in $MS_FACES $CJK_FACES; do
+            [[ -e $PREFIX/drive_c/windows/Fonts/$n ]] && continue
+            if src=$(font_src "$n"); then
+                cp -f "$src" "$PREFIX/drive_c/windows/Fonts/$n" && linked=$((linked + 1))
+            else
+                miss+=" $n"
+            fi
+        done
+    fi
     fonts_missing=$miss
-    (( linked )) && echo "  linked $linked Microsoft-named font faces into the prefix"
+    (( linked )) && echo "  installed $linked Microsoft-named font faces into the prefix"
     [[ -n $miss ]] &&
         echo "  warning: nothing on this box is$miss -- the login page names those families and draws no text" \
              "without them. Either '${0##*/} gpupin default' onto a build that carries them, or run" \
-             "  WINEPREFIX=$PREFIX '$(dirname "$0")/fetch_corefonts.sh' $RUNNER"
+             "  WINEPREFIX=$PREFIX '${0%/*}/fetch_corefonts.sh' $RUNNER"
     return 0
 }
 # Wine's unix-root drive is a symlink inside the prefix: dosdevices/z: -> /. It is not recreated once
@@ -2023,7 +2050,7 @@ case $cmd in
             echo "launcher    : not installed"
         fi
         echo "game procs  : $(game_pids | tr '\n' ' ')"
-        echo "NGS service : $(ngs_installed && (ngs_running && echo "running (pid $(pgrep -x NGService.exe | tr '\n' ' '))" || echo "not running (BlackCipher runs without it)") || echo 'not installed')"
+        echo "NGS service : $(ngs_installed && (ngs_running && echo "running (pid $(pgrep -x NGService.exe | tr '\n' ' '))" || echo "not running (BlackCipher runs without it)") || echo 'not installed -- Nexon own installer registers it when the game installs, nothing here ships or owes it')"
         other=$(other_sessions)
         [[ -z $other ]] || echo "other prefix: $other"
         echo "dGPU        : $(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null)"

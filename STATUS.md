@@ -2804,3 +2804,126 @@ Also standing: `--check` on the main prefix now reports `FAIL prefix d3d dlls ar
 for the vkd3d set. That is churn from today's stop/relink runs on a prefix that records h3 while its GPU dlls
 came from `wine-12.0rc1-h4t`; the next `play` re-links them, so it is self-healing rather than a shipping
 problem.
+
+---
+
+## 2026-12-09 17:40 -- blank login page: the stall is inside Chromium's network service
+
+Probing instrumented the launcher instead of guessing at it: the same 32-bit coreapp was
+run with `--inspect=127.0.0.1:9229` (Node inspector on the browser process, reachable from
+the host because Wine's loopback is the host's) and `--remote-debugging-port` for the
+renderers. `tools/cdp_eval.py` drives either endpoint.
+
+What the launcher's own state says in a stalled run (`mabi-e2e`, prefix records
+`wine-12.0rc1-h1`):
+
+| check | result |
+|---|---|
+| `global.application.params` | populated: `environment=live`, `region=1`, `device_id=de5ea217…` -- `initConfig()` finished |
+| `global.windows` | `main` + `tooltip`, both created, `main` visible, 1024x648 |
+| `getGlobal` / `winProp` / `winMethodSync` handlers | registered; emitting them by hand returns values |
+| login `webContents` | `loading=true`, `crashed=false`, URL is the real login page |
+| `webContents.executeJavaScript('1+1')` | **never resolves** -- the renderer main thread is parked |
+| `session.cookies.get({})` | **never returns** -- the network service's cookie sequence is parked |
+| `net.request('https://nxl.nxfs.nexon.com/nxl/login…')` | **status=200, 5551 bytes** -- sockets, TLS, DNS all fine |
+| `capturePage()` | returns a 1024x648 PNG -- the compositor is alive |
+
+So: everything that does *not* touch the cookie store works (Node-side `electron-fetch`,
+which is what the region/product fetches use, and Electron's `net` module, which does not
+attach session cookies). Everything that does touch it -- the login document request, the
+analytics POSTs, `cookies.get` -- never completes, `loading` stays true, the renderer sits
+waiting, and the window stays blank. That is why the same prefix and runner sometimes paint
+the login and sometimes do not: it is a race in the network service, not a missing file.
+
+Exonerated by direct measurement in the same prefix (standalone 32/64-bit probes, run
+outside the protected game process):
+
+- **GDI fonts**: `tools/font_enum.c` enumerates 2505 families and creates every registered
+  face; largest inter-call gap `0.0 ms`. The earlier "it is the fonts" reading compared file
+  counts, not behaviour, and is retracted.
+- **Name resolution**: `tools/dns_probe.c` -- `nxl.nxfs.nexon.com` 6.7 ms,
+  `nxl.log.nexon.io` 10 ms, `www.google.com` 12 ms. Not DNS.
+- **Proxy/PAC**: prefix has `ProxyEnable REG_DWORD 0x0`, no `AutoConfigURL`/`AutoDetect`;
+  `--no-proxy-server` changes nothing.
+- **Corrupt cookie DB**: host-side `sqlite3` reads `Network/Cookies` fine (6 rows,
+  `integrity ok`, `journal_mode=delete`); moving `AppData/Roaming/NexonLauncher/Network`
+  aside so the store is rebuilt changes nothing.
+- **The launcher's own preload**: a replicated preload writing each step to
+  `C:\temp\pre.log` finishes every step -- `@sentry/electron` init, the native
+  `nexon-cryptography` addon, `nxl-api`, `electron-promise-ipc`, and both
+  `sendSync('getGlobal', …)` replies. Not the preload, not the native addons.
+- **Prefix content**: a brand-new `BrowserWindow` in the same session loading the same URL
+  completes (`loading=false`, title `Nexon Global Launcher`), and the page's own JS runs --
+  it just renders an empty shell because that window has no preload, which is the same
+  reason native Chrome shows the `o.params` TypeError.
+
+The one difference found between the shipping runners and everything that has ever worked
+is the synchronisation backend:
+
+```
+wine-12.0rc1      ntsync=5 esync=0 fsync=0     (plain 2026-12-05 build)
+wine-12.0rc1-h1..h4  ntsync=0 esync=0 fsync=0  (the hardened runners we ship)
+GE-Proton11-16, dwproton-11.0-17               fsync=2 (Proton's own)
+```
+
+The h-builds were configured without any fast-sync path, so every event/semaphore wait
+round-trips through `wineserver`. A parked network service with all threads idle at ~0 % CPU
+and no outbound socket is the signature this produces. Cell A/B of that axis (same prefix,
+`MABI_RUNNER=wine-12.0rc1` versus `-h4`) is recorded below as it lands.
+
+Product-side, whatever the A/B says: `start_mabi.sh` should carry a `--check` that reports
+the sync backend of the resolved runner (the string counts above), and a `repair` action
+that clears `AppData/Roaming/NexonLauncher/{Network,Session Storage,Local Storage}` plus
+`lockfile` -- that is the reset a user needs after a hard `stop`, and it is safe (it only
+costs the launcher's login cookies).
+
+## 2026-12-09 17:55 -- the blank launcher window is the Microsoft corefonts, and it masquerades as a network wedge
+
+`mabi-e2e` was the one prefix on this box that painted nothing, and it is the one prefix that
+had **none of the six Microsoft text faces** (`arial.ttf arialbd.ttf cour.ttf courbd.ttf
+georgia.ttf times.ttf`) in `drive_c/windows/Fonts`, while every prefix that works has exactly
+those six (528 or 558 other files in the same directory are irrelevant). Copying the six in and
+relaunching the same prefix with the same runner:
+
+```
+before  ft-25.png  1024x648  bright-in-content=     0 (0.00%)  -> blank
+after   ft-25.png  1024x648  bright-in-content= 74932 (17.85%) -> PAINTED
+```
+
+Why an hour went into the wrong subsystem: a prefix that cannot answer those family names does
+not fail visibly. Through the Node inspector the login `webContents` looks like a stalled
+network stack -- `loading=true` forever, `executeJavaScript('1+1')` never resolving,
+`session.cookies.get()` never returning, `capturePage()` coming back with 0 bright pixels --
+while `net.request` of the same URL returns `status=200, 5551 bytes`. So every network-shaped
+symptom is present, and the pages that paint (`nxl://` tooltip, `menu.html`) are exactly the
+pages that do not need those families. Ruled out by measurement in the same prefix, all of them
+negative: GDI enumeration (2505 families, largest gap 0.0 ms), DNS (6.7-12 ms), proxy/PAC
+(`ProxyEnable=0`, `--no-sandbox`/`--no-proxy-server` no change), ntsync masked away in a mount
+namespace, the plain `-h1` vs `wine-12.0rc1` sync builds, cookie DB integrity, stale
+wineservers, the launcher's own preload and native addons (traced step by step), GPU
+compositing, the `app.asar` build (two builds differ by 2 lines), and stock Electron 22.3.27
+under the h4 runner, which passes `cookies.set`/`cookies.get`/`did-finish-load`/`net.request`
+in 881 ms -- so Electron-under-Wine is fine and the launcher was never broken.
+
+Instrument worth keeping: `tools/font_enum.c` (enumerates what is *installed*, which is why it
+first looked innocent -- the failure is a *missing* family, so the probe has to ask for the
+name the page requests), `tools/dns_probe.c`, `tools/paint_check.py`, `tools/cdp_eval.py`, and
+the stock-Electron harness at `C:\temp\electron22` + `C:\temp\miniapp` inside a prefix, which
+separates Wine/Electron faults from launcher faults in one run.
+
+Script changes made from this (core/start_mabi.sh):
+
+- `fonts_stale` and `link_fonts` no longer accept a symlink as "present": only `-e` counts. A
+  font linked into a GPU build goes dangling the moment the build is re-pinned, and the old
+  `-L` test called that healthy.
+- `link_fonts` installs by copy instead of symlink, and when a Microsoft face is still missing
+  it runs `core/fetch_corefonts.sh` (winetricks' `corefonts` verb, downloaded from Microsoft on
+  the user's machine, EULA accepted there) and retries -- because a fontless prefix is the blank
+  window, and a warning line was not enough: `mabi-e2e` had been warning on every launch.
+- `font_src` also searches the other runner builds and the other prefixes on this box, since the
+  hardened runners carry no text faces at all.
+
+Still open on `mabi-e2e` specifically, from `status` / `directx --check`: `d3dcsx_43` is absent
+in both views, its 32-bit `d3dx9_43` is Wine's builtin rather than the client's own copy, and
+the Nexon Game Security Service is not installed (`start_mabi.sh ngs install`). None of those
+stop the login page; they matter for the game client and for anti-cheat.

@@ -19,7 +19,11 @@ build/tools/
 
 # the AppImage is a release artifact: attach it to a GitHub release, do not commit it
 dist/
-cache/NexonLauncherSetup.exe
+
+# downloaded installers, winetricks' cab cache, the stock Electron zip used for probes, and the
+# throwaway python venv the CDP probes ran in: all regenerable, none of it is source
+cache/
+.venv-cdp/
 
 # local scratch on the working box: experiment prefixes, A/B runs, downloaded client, the proton
 # wrapper's bookkeeping, and dumps of Nexon's own files (their code, their logs - never publish those)
