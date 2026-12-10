@@ -277,6 +277,17 @@ fetches them from Microsoft through `core/fetch_corefonts.sh` (winetricks' `core
 under Microsoft's EULA). Published assets stay clean either way: the runner tarball is 1855 entries of Wine's own
 files, the launcher tarball 33 entries of ours, and no Microsoft font or Nexon file is in either.
 
+**...and its second half (2026-12-10, released in v1.0.10).** Font files are not enough on their own: the family
+names also have to be **registered**, in `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts`, and registered
+against the prefix's own `C:\windows\Fonts`. A prefix built from nothing inherits Wine's mirror of your desktop's
+fonts — 682 entries pointing at `\??\unix\usr\share\fonts\...` — and while every entry in that table is
+unresolvable the page never paints: 0.00 % of the page band, against 16.84 % once the Windows table is imported
+(same prefix, same runner, same launcher, six samples each way). The installer now ships that table as
+`core/registry/software_microsoft_windows_nt_currentversion_fonts.reg` — 60 KB of text, family name to file
+mappings, no Nexon and no Microsoft binaries — and imports it into every prefix it builds. If your prefix was
+installed before this, `core/start_mabi.sh registry` repairs it in place; `install_mabi_debian.sh --check` tells
+you which state you are in.
+
 `core/golden_prefix.sh` remains for local work — export a prefix that works, restore it into another folder — but
 a skeleton is **not published**: the one this box produced carries the launcher payload and a login session.
 
