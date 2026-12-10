@@ -1,9 +1,10 @@
-# Status — 2026-12-06 → 12-09
+# Status — 2026-12-06 → 12-10
 
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
-Latest release: **v1.0.12** (see `HANDOFF-v1.0.12.md` for the shareable write-up; §9.17 at the end of
-this file is the one new finding it adds to the font-table work above).
+Released: **v1.0.13**. Built and tagged here, waiting on the release page: **v1.0.14** — the machine-profile
+work in the last section (`identity list|use|new`, the Settings dropdown, the CPU guard). `HANDOFF-v1.0.12.md`
+is the last shareable write-up; §9.17 at the end of this file is the one new finding it adds to the font-table work.
 
 ## 2026-12-10 — blank login page on a from-nothing prefix: the Windows font *table*
 
@@ -3207,3 +3208,9 @@ Verified today (scratch prefix `~/Games/mabi-e3`, runner `wine-12.0rc1-h3`, sess
 
 Nothing Nexon-shaped ships: `core/identities/` is board/BIOS strings for third-party retail machines only, and
 `build/appimage.sh` picks the folder up through its existing `cp -a "$ROOT/core"`.
+
+Built as **v1.0.14** (`build/appimage.sh v1.0.14` → `dist/Mabinogi-Launcher-x86_64.AppImage` 2.1 MB plus its
+`.sha512sum`). Proof it is inside the package, not just in the checkout:
+`MABI_GAMEDIR=/tmp/no-such-folder APPIMAGE_EXTRACT_AND_RUN=1 dist/Mabinogi-Launcher-x86_64.AppImage cli identity list`
+answered with the six shipped profiles resolved out of `…/appimage_extracted_…/core/identities/` — and `list`
+needs no prefix, so that works on a box that has never installed anything.
