@@ -52,7 +52,7 @@ installed or running. The numbers the page shows come from `core/start_mabi.sh p
 
 ## Get it
 
-**Releases** — the same payload in two forms. Use the tarball unless you know FUSE works on your box:
+**Releases** — the same payload in two forms. The tarball needs no mount at all; the AppImage mounts itself.
 
 ```bash
 # tarball: no AppImage runtime, no mount, no root (Ubuntu 22.04+, Debian, ssh, containers)
@@ -63,10 +63,11 @@ chmod +x Mabinogi-Launcher-x86_64.AppImage
 ./Mabinogi-Launcher-x86_64.AppImage --appimage-extract-and-run
 ```
 
-A bare `./Mabinogi-Launcher-x86_64.AppImage` needs a **fuse2** mount helper, and Ubuntu 22.04+ does not ship
-one: `/usr/bin/fusermount` there is a symlink to `fusermount3`, so the mount fails with
-`fuse: failed to exec fusermount: Operation not permitted` even after `sudo apt install libfuse2t64` (that
-package supplies only `libfuse.so.2`). Double-clicking works on Ubuntu 20.04 and older.
+A bare `./Mabinogi-Launcher-x86_64.AppImage` works on a FUSE3-only box: measured 2026-12-10 on a machine with
+no `libfuse.so.2` and no `/usr/bin/fusermount`, only `fusermount3`, the unmodified AppImage mounted and ran
+(exit 0). The current appimagetool runtime speaks FUSE3, so the old "needs fuse2" caveat no longer applies.
+Take the tarball when there is no FUSE in reach at all (containers, some ssh and CI setups) or when the FUSE
+mount is slow: it is byte-for-byte the same payload with no runtime in front of it.
 
 **From a checkout** — `./mabi-launcher.sh` (the window), or `./mabi-launcher.sh cli deps` first.
 

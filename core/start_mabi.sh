@@ -690,9 +690,12 @@ identity_verify() { # identity_verify - ask a Windows process what the firmware 
     root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
     exe=${MABI_PROBE:-$GAMEDIR/logs/smbscan64.exe}; src=$root/build/probe/smbscan.c
     if [[ ! -x $exe ]]; then
+        if [[ ! -f $src ]]; then
+            echo "  probe   : no $exe and no source at $src -- this payload does not carry it. Run from a checkout, or point MABI_PROBE at a smbscan64.exe"
+            return 1
+        fi
         command -v x86_64-w64-mingw32-gcc >/dev/null ||
-            { echo "  probe   : no $exe and no mingw to build it -- sudo apt-get install -y gcc-mingw-w64-x86-64"; return 1; }
-        [[ -f $src ]] || { echo "  probe   : missing source $src"; return 1; }
+            { echo "  probe   : no $exe and no mingw to build it -- sudo apt-get install -y gcc-mingw-w64-x86-64, or set MABI_PROBE=/path/to/smbscan64.exe"; return 1; }
         x86_64-w64-mingw32-gcc -O2 -s -Wno-multichar -o "$exe" "$src" || { echo "  probe   : build failed"; return 1; }
         echo "  probe   : built $exe"
     fi
@@ -1060,10 +1063,25 @@ link_fonts() { # link_fonts - put the Microsoft-named faces the login page asks 
     fi
     fonts_missing=$miss
     (( linked )) && echo "  installed $linked Microsoft-named font faces into the prefix"
-    [[ -n $miss ]] &&
-        echo "  warning: nothing on this box is$miss -- the login page names those families and draws no text" \
-             "without them. Either '${0##*/} gpupin default' onto a build that carries them, or run" \
-             "  WINEPREFIX=$PREFIX '${0%/*}/fetch_corefonts.sh' $RUNNER"
+    if [[ -n $miss ]]; then
+        msmissing=''
+        for n in $MS_FACES; do [[ $miss == *" $n "* ]] && msmissing+=" $n"; done
+        if [[ -n $msmissing ]]; then
+            echo "  fix   : nothing on this box is$msmissing -- the login page names those families and draws no" \
+                 "text without them (measured on one prefix: 0.00 % bright without, PAINTED 17.85 % with, same" \
+                 "runner both times). Either '${0##*/} gpupin default' onto a build that carries them, or run" \
+                 "  WINEPREFIX=$PREFIX '${0%/*}/fetch_corefonts.sh' $RUNNER"
+        else
+            # CJK faces are a different requirement from the six above, and the two must not share one
+            # warning line: only Korean / Japanese / Chinese client text needs them, and the clean-room
+            # prefix paints the login page with none of them installed. A free substitute answers neither
+            # the name nor the fetch -- winetricks corefonts has no CJK, and fonts-noto-cjk stores the
+            # family as "Noto Sans CJK KR", which is not the name the client asks for.
+            echo "  note  : no source on this box for the CJK faces$miss -- Korean / Japanese / Chinese client" \
+             "text needs them, the login page paints without them, and neither winetricks corefonts nor a" \
+             "free font (fonts-noto-cjk) supplies those family names"
+        fi
+    fi
     return 0
 }
 # Wine's unix-root drive is a symlink inside the prefix: dosdevices/z: -> /. It is not recreated once
@@ -1220,7 +1238,7 @@ scrub_host_paths() { # scrub_host_paths - move those values onto C: and hard-lin
         echo "host paths  : import failed -- $out" >&2
         return 1
     fi
-    echo "host paths  : $n registry values moved onto C: ($links font files hard-linked into drive_c/windows/Fonts, $stale dead ones dropped)"
+    echo "host paths  : $n registry values moved onto C: ($links font files hard-linked into drive_c/windows/Fonts, $stale dead ones dropped). $(host_path_count) values still name the host: scrub's filter is the font tables and the Windows Installer records only, so a remainder is other keys, not a failed move -- the two counters count different sets by design"
     rm -f "$regf"
 }
 
@@ -1491,7 +1509,8 @@ case $cmd in
         # launcher runtime and nexon_client is fetched by the launcher's own first run, so a missing
         # bin/ is a first run, not a broken install.
         [[ -f ${EXE%/*}/bin/nexon_client/nexon_client.exe ]] ||
-            echo "  note: bootstrap only -- the launcher downloads bin/ (runtime + client, ~250 MB) on this first run"
+            echo "  note: bootstrap only -- bin/ (the launcher runtime, ~250 MB) is fetched on this first run," \
+                 "inside Nexon's own updater window, minutes after this script returns. Count it with: $0 status"
         # MABI_NO_PIN=1 leaves the prefix's own dlls exactly as they are. Self-healing is right for a
         # player and wrong for a comparison: the good Lutris prefix came out of a play run with a
         # different DXVK build than Lutris had linked into it, which silently changes what the two
@@ -2045,7 +2064,7 @@ case $cmd in
         elif [[ -f $EXE ]]; then
             # NSIS lays down nexon_launcher.exe + Uninstall.exe and nothing else; the launcher fetches
             # its own bin/ (runtime, nexon_client, ~250 MB) the first time it runs.
-            echo "launcher    : bootstrap in $ld ($(find "$ld" -type f 2>/dev/null | wc -l) files) -- first run downloads bin/, ~250 MB"
+            echo "launcher    : bootstrap in $ld ($(find "$ld" -type f 2>/dev/null | wc -l) files) -- first run downloads bin/ inside Nexon's own updater window; the verified prefix ends at 308 files / 267 MB"
         else
             echo "launcher    : not installed"
         fi
@@ -2066,8 +2085,15 @@ case $cmd in
         # The engine runs its logic on one thread, so the clock that core gets is part of the
         # setup, not a detail: the stalls measured here were main-thread work overrunning the
         # frame budget, and EPP moves that clock (+6% single-core measured on this box).
-        epp=$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null)
-        echo "cpu         : $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null) governor, EPP ${epp:-n/a}, max $(awk '{printf "%.2f GHz", $1/1e6}' /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null)"
+        # amd-pstate and some laptop drivers expose cpufreq under policy0/ instead of cpu0/, and a VM or a
+        # container exposes it nowhere: an empty field there reads like a broken setup instead of an unknown one.
+        gov=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null ||
+              cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null)
+        epp=$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null ||
+              cat /sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference 2>/dev/null)
+        cmax=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null ||
+              cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
+        echo "cpu         : ${gov:-no cpufreq sysfs on this box} governor, EPP ${epp:-n/a}, max $(awk -v m="${cmax:-0}" 'BEGIN{printf "%.2f GHz", m/1e6}')"
         if [[ -x /usr/bin/system76-power && $epp != performance ]]; then
             echo "cpu boost   : $(/usr/bin/system76-power profile 2>/dev/null | head -1) -- this daemon reverts sysfs EPP writes; 'sudo system76-power profile performance' is the persistent way to raise the clock"
         fi
@@ -2094,7 +2120,7 @@ case $cmd in
             echo "ucrtbase    : $RUNNER's copy, md5-matches (re-pinned after any winetricks vcrun*)"
         fi
         echo "prefix fonts: $(ls "$PREFIX/drive_c/windows/Fonts" 2>/dev/null | wc -l) entries in drive_c/windows/Fonts"
-        echo "host paths  : $(host_path_count) registry values naming this host's filesystem -- '$0 scrub' (or play) moves them onto C:"
+        echo "host paths  : $(host_path_count) registry values name this host's filesystem; $(host_path_entries | wc -l) of those are the font-table and Windows Installer entries that '$0 scrub' (or play) moves onto C:, the rest are other keys that scrub leaves alone on purpose"
         export_toggles >/dev/null
         env | grep -E '^(DXVK|PROTON)_' | sort | sed 's/^/  /'
         echo "  gpu pin   : VK_LOADER_DRIVERS_SELECT='*nvidia*' DXVK_FILTER_DEVICE_NAME=NVIDIA VK_LOADER_LAYERS_DISABLE='~implicit~' (eDP sits on the iGPU; Mesa's implicit layers stay out of the game process)"

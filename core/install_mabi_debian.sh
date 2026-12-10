@@ -1168,7 +1168,7 @@ else
   mkdir -p "$PREFIX/drive_c/windows/tmp" || die "cannot create $PREFIX/drive_c/windows/tmp"
   cp "$setup" "$PREFIX/drive_c/windows/tmp/NexonLauncherSetup.exe" ||
       die "cannot stage the installer inside $PREFIX"
-  note "running the NSIS installer silently (/S) - it also registers the NGS anti-cheat service"
+  note "running the NSIS installer silently (/S) - it lays down the bootstrap only; the NGS anti-cheat service registers when the game itself installs"
   wine_run 'C:\windows\tmp\NexonLauncherSetup.exe' /S >"$LOGS/launcher-setup.log" 2>&1
   # What NSIS lays down is only the bootstrap: nexon_launcher.exe, Uninstall.exe, logo, notices --
   # 4 files, 11 MB, measured on a clean prefix that was left alone for 300 s afterwards. Everything

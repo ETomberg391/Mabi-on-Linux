@@ -55,6 +55,15 @@ if command -v gcc >/dev/null 2>&1; then
   gcc -O2 -o "$ROOT/mabi-webview" "$ROOT/webview.c" -ldl || die "could not compile webview.c"
 fi
 cp -a "$ROOT/core" "$APPDIR/core"
+# `identity verify` compiles build/probe/smbscan.c on the machine that runs it, so the payload has to carry
+# the source: an AppImage without it could only answer "no probe and no mingw", and a fresh box has neither.
+# The .exe stays out of the payload and out of git (.gitignore build/probe/*.exe) -- it is built into the
+# prefix's logs/ on demand, which is where wine_env can run it.
+if ls "$ROOT"/build/probe/*.c >/dev/null 2>&1; then
+  mkdir -p "$APPDIR/build/probe" && cp "$ROOT"/build/probe/*.c "$APPDIR/build/probe/"
+else
+  printf 'note: no build/probe/*.c in this checkout - identity verify will not be able to build its probe\n'
+fi
 # core/ collects scratch logs while it is being developed; they are not part of the product.
 rm -f "$APPDIR/core/nexon_updater_stdout.log" "$APPDIR/core/nexon_updater_stderr.log"
 cp -a "$ROOT/ui" "$APPDIR/ui"

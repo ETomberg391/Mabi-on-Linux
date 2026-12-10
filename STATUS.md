@@ -2927,3 +2927,30 @@ Still open on `mabi-e2e` specifically, from `status` / `directx --check`: `d3dcs
 in both views, its 32-bit `d3dx9_43` is Wine's builtin rather than the client's own copy, and
 the Nexon Game Security Service is not installed (`start_mabi.sh ngs install`). None of those
 stop the login page; they matter for the game client and for anti-cheat.
+
+## 2026-12-10 09:10 -- the second box's eight findings: verified here, six of them real
+Report from the other machine (Ryzen 5 5600 / GTX 1080, running the published v1.0.9 AppImage) checked
+item by item on this box.
+
+| # | their finding | verdict here | evidence |
+|---|---|---|---|
+| 1 | the v1.0.9 payload is two commits behind | **true** | payload `core/start_mabi.sh` mtime `2026-12-09 15:45`; `a30a4de` 16:00, `7143080` 16:10, `48631b9` 12-10 08:22. The published asset therefore lacks both the GPUBUILD install fix and the `play`-time corefonts self-heal |
+| 2 | `identity verify` cannot run on a fresh box | **true, and fixed** | `identity_verify` compiles `$root/build/probe/smbscan.c`, and `build/appimage.sh` never staged `build/`. Now staged (`$APPDIR/build/probe/*.c`), and the two failure messages name the missing thing separately (source vs compiler) and offer `MABI_PROBE=`. Here: `probe : built .../logs/smbscan64.exe` then `firmware : 6 of 6 claimed SMBIOS strings present in GetSystemFirmwareTable("RSMB") (and no host DMI value in it)` |
+| 3 | README's "bare AppImage needs fuse2" does not reproduce | **true, doc was wrong** | their box has no `libfuse.so.2` and no `/usr/bin/fusermount` (only `fusermount3`) and the bare AppImage mounted and ran, exit 0. This box has both and also runs it. README rewritten: FUSE3 is fine with the current appimagetool runtime, take the tarball when there is no FUSE at all |
+| 4 | host-path counters contradict (28 moved / 16 left / status 0) | **real reporting gap, fixed** | `scrub_host_paths` counts only the font tables + Windows Installer records (`host_path_entries` filter), while `host_path_count` greps *every* value whose data starts `Z:\`. Both lines now state their own scope. Not reproducible on this box: every prefix here is scrubbed (all three counters read 0) |
+| 5 | the ~250 MB first-run download is invisible to `play` | **true** | the "wait until the file count stops moving" loop exists only in the installer (`install_mabi_debian.sh:1179`); `play` printed a note and returned. `play`'s note and `status`'s bootstrap row now name Nexon's own updater window and the verified end state (308 files / 267 MB) |
+| 6 | `status` prints empty CPU fields | **real, fixed** | here it prints fine (`powersave governor, EPP balance_performance, max 4.50 GHz`), because `cpu0/cpufreq` exists. amd-pstate exposes `cpufreq/policy0/` instead and a VM/container exposes neither, and the old line had no fallback: an empty field read as a broken setup. Now falls back to `policy0/` and prints `no cpufreq sysfs on this box` |
+| 7 | CJK faces are only noted, never fetched | **true, and it matters less than it reads** | `fetch_corefonts.sh` has no CJK and a free font cannot answer the name (`fonts-noto-cjk` stores `Noto Sans CJK KR`, not `Malgun Gothic`). The clean-room prefix paints the login page with the six MS faces alone, so CJK is a KR/JP/CN client-text requirement, not a login blocker. `link_fonts` now splits the two messages: `fix` for the MS six, `note` for CJK |
+| 8 | `NGS service : not installed` after the launcher install, against the README claim | **true; the doc claim was wrong, the behaviour is right** | checked `system.reg` in every prefix on this box: `Services\NGS` + `NGService` present in each prefix that holds an installed game client (mabinogi, mabi-c2, mabi-golden, mabi-wine12, mabi-h4e2e, mabi-shipped, lutris-test, most bisects), absent in every bootstrap-only one (mabi-ship, mabi-e2e, mabi-v109, mabi-scratch, mabi-z, bisect-E/H/P-U3, V/V2/V3). The silent NSIS run never registers it; the game install does. `status`, the installer note, `core/README.md` step 5 and a new troubleshooting row all say so now |
+
+**New open case found while verifying #7.** `mabi-v109` -- the prefix the published v1.0.9 AppImage built on
+*this* box -- has the six MS faces present (the v1.0.9 installer's font step put them there, along with the
+CJK set: 20 files in `drive_c/windows/Fonts`), its launcher maps `0x1a00007 "Nexon Global Launcher"
+1024x698`, DXVK reaches `Presenter: Changing present mode`, and the capture is
+`bright-in-content= 0 (0.00%) -> blank`. So a blank login with the fonts already in place is still reachable:
+the font cause is sufficient for the e2e shape, not necessary for every shape. Confound not yet separated:
+v109 runs `wine-12.0rc1-h4` while the prefix that paints (`mabi-e2e`) runs `wine-12.0rc1-h1`.
+
+**Tooling note for paint checks.** `xdotool` and `wmctrl` are gone from this box mid-session (`command -v`
+now says MISSING; the paint checks that ran earlier today used them). Use `xwininfo -root -tree` to find the
+window id and `import -window <id>` for the capture; `tools/paint_check.py` is unchanged.
