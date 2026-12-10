@@ -3143,3 +3143,67 @@ now print wine's own message instead of being discarded; `--check` reports the i
 core i386 packages as `ok` rows instead of staying silent; the 40 GiB free-space check moved out of the
 interactive-only branch so the launcher window's Install path warns too; and `build/appimage.sh` writes a
 `.sha512sum` for the AppImage itself, not just the tarball.
+
+## 2026-12-10 — machine profiles: `identity list|use|new`, seven real machines, CPU-guarded
+
+Asked for: a dropdown in the launcher's settings that picks which machine the prefix answers as, a custom name
+for people who want their own, and several identities so two game folders on one box can look like two boxes.
+
+`core/identities/*.env` is the shipped list — a board, BIOS vendor, BIOS version and BIOS date that shipped
+together, plus `MATCH_CPU=`. `aero15-2019` stays the default: it is the machine every verified long session in
+this repository has answered as, so nobody's prefix changes by upgrading.
+
+| profile | machine | fits the CPU |
+|---|---|---|
+| `aero15-2019` (default) | GIGABYTE AERO 15 X9, BIOS `FB11C` 07/15/2019 | i7-8750H/9750H (Family 6 Model 158) |
+| `dell-xps-15-9570` | Dell XPS 15 9570, BIOS `1.14.0` 09/28/2021 | same Coffee Lake-H mobile part |
+| `hp-omen-15-dc1` | HP OMEN 15-dc1xxx, board `8587`, BIOS `F.26 Rev A` 05/20/2021 | same |
+| `msi-gs65-8rd` | MSI GS65 8RD, BIOS `E17.014` 09/26/2019 | same |
+| `asus-tuf-a15-zen2` | ASUS TUF Gaming A15 FA506IV | Zen 2 mobile (Family 23 Model 3x) |
+| `asrock-b550m-zen3` | ASRock B550M Pro4 | Zen 3 desktop (Family 25 Model 3x) — the second test box |
+| (user `identity new NAME`) | whatever this prefix answered with, saved editable | `MATCH_CPU=.*` |
+
+Mechanism:
+
+- `ident_profile` = `MABI_IDENTITY` (for a prefix that has not drawn one) else the `PROFILE=` line inside
+  `$GAMEDIR/identity.env` else the default. Per game folder, not per box, which is what makes two folders
+  two machines. `machine_lines` feeds `identity_gen`, so `play`, `identity apply` and `identity use` all draw
+  from the same file.
+- `identity use NAME` refuses when `MATCH_CPU` does not match the `CentralProcessor\0` string this prefix
+  already publishes (nothing here changes the CPU, so an AM4 board answering next to an Intel mobile chip is a
+  tell by itself); `MABI_IDENTITY_FORCE=1` overrides. `identity show` now prints that agreement every time.
+- A profile names a **model**, never a unit: `identity use` carries `SMBIOS_UUID`, `SMBIOS_SystemSerial` and
+  `SMBIOS_ChassisSerial` over from the old `identity.env`, drawing fresh ones if the file predates them. Without
+  that carry-over the first profile switch would have silently dropped the UUID line and put the prefix back on
+  the type-1 UUID Wine builds out of `/var/lib/dbus/machine-id` — the exact marker h3's SMBIOS patch exists to
+  remove. Profiles deliberately contain no UUID and no serial.
+- Changing it while a session is up is refused (`game_pids`), same rule as switching the wine build: the SMBIOS
+  overrides are read at boot, so `identity_write` boots the prefix, and booting over a live `services.exe`
+  changes nothing the running client can read.
+- Page side: probe keys `identity`, `identprofile`, `identities`; cgi action `identity` (`?v=NAME` apply,
+  `?new=NAME` save a copy, bare = `identity show`, name pattern-checked in both the CGI and core); a
+  *Machine identity* card on the Settings tab whose dropdown is built from probe, so it can never offer a name
+  core would reject.
+
+Verified today (scratch prefix `~/Games/mabi-e3`, runner `wine-12.0rc1-h3`, session idle):
+
+- `identity use asrock-b550m-zen3` → refused: `'asrock-b550m-zen3' does not match the CPU this prefix answers
+  with: Intel64 Family 6 Model 158 Stepping 10`.
+- `identity use hp-omen-15-dc1` then the 32-bit `build/probe/smbscan32.exe` in that prefix: type 0 `HP` /
+  `F.26 Rev A` / `05/20/2021`; type 1 `HP` / `OMEN by HP Laptop 15-dc1xxx` / SKU `2CG4AVB_AB_0843` / serial
+  `V602WVIYHP2J`; type 2 board `HP` / `8587`; type 3 chassis `Chassis Version 01`; UUID bytes equal the
+  `SMBIOS_UUID` in `identity.env`; type 4 still the real `Intel(R) Core(TM) i7-9750H`, which the profile's
+  `MATCH_CPU` expects. `identity verify`: *6 of 6 claimed SMBIOS strings present in
+  `GetSystemFirmwareTable("RSMB")` and no host DMI value*.
+- Switching `hp-omen-15-dc1` → `aero15-2019` → `dell-xps-15-9570` kept the same `SMBIOS_UUID`,
+  `SMBIOS_SystemSerial`, `SMBIOS_ChassisSerial` in `identity.env` across all three.
+- Guard: with a `cmd /c ping` session held up in that prefix, `identity use` died with
+  `this prefix has a session up (pid 912242) -- 'start_mabi.sh stop' before changing the machine it answers as`.
+- Page: `./mabi-launcher.sh serve 41788` + headless Chromium — the card renders, the dropdown lists all seven,
+  current one pre-selected, pill reads `dell-xps-15-9570 — DESKTOP-Y4RBFZ6`, and clicking *Use this machine*
+  wrote the prefix (core's own words came back in the card, then `identity show` confirmed
+  `profile dell-xps-15-9570 … cpu match … fits`). The scratch prefix was put back on `aero15-2019`.
+- `bash -n` clean on `core/start_mabi.sh` and `ui/cgi-bin/mabi-api.sh`.
+
+Nothing Nexon-shaped ships: `core/identities/` is board/BIOS strings for third-party retail machines only, and
+`build/appimage.sh` picks the folder up through its existing `cp -a "$ROOT/core"`.

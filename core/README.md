@@ -147,7 +147,7 @@ The skeleton is therefore kept as local tooling only.
 ./core/start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi/ICU dlls: a build name, this release's pairing, or the wine build's own copies
 ./core/start_mabi.sh gpu show|hide|default what GPU DXVK reports to the game (anti-cheat fingerprint A/B)
 ./core/start_mabi.sh gpucheck [SECS]       what GPU DXVK will report in this prefix, without playing
-./core/start_mabi.sh identity [show|reset|apply|win10|win11|verify] what machine identity, and which Windows version, this prefix answers with; `verify` runs a Windows probe that asks GetSystemFirmwareTable("RSMB") and checks the claimed strings are in it and this host's are not
+./core/start_mabi.sh identity [show|list|use NAME|new NAME|reset|apply|win10|win11|verify] what machine, and which Windows version, this prefix answers with; `list`/`use` pick one of the machines in `core/identities/`, and `verify` runs a Windows probe that asks GetSystemFirmwareTable("RSMB") and checks the claimed strings are in it and this host's are not
 ./core/start_mabi.sh scrub              move registry values that name this host's filesystem onto C:
 ./core/start_mabi.sh ngs [status|start|stop|run|keep|chain|dbg|install|stub|real] the Nexon Game Security Service
 ./core/start_mabi.sh directx [--check|--revert|--only NAME]  place Microsoft's own DirectX runtime dlls in both arch trees (the imports WinLicense loads); records what it changed in $PREFIX/.mabi-directx so --revert undoes it
@@ -267,10 +267,34 @@ Model strings stay real on purpose: adapter name, disk model, board and CPU are 
 `identity` owns the values; they live in `$GAMEDIR/identity.env` (data, never sourced, and copyable — one identity per game folder):
 
 ```
-./core/start_mabi.sh identity            show what this prefix answers
-./core/start_mabi.sh identity reset      draw a new hostname, host-octet MAC, disk and volume serial, board
-./core/start_mabi.sh identity apply      write the existing identity.env into the prefix again
+./core/start_mabi.sh identity              show what this prefix answers, and which profile it uses
+./core/start_mabi.sh identity list         the machines to choose from (core/identities/ + $GAMEDIR/identities/)
+./core/start_mabi.sh identity use NAME     answer as that machine in this prefix
+./core/start_mabi.sh identity new NAME     keep this prefix's machine as an editable profile of your own
+./core/start_mabi.sh identity reset        draw a new hostname, host-octet MAC, disk and volume serial, board
+./core/start_mabi.sh identity apply        write the existing identity.env into the prefix again
 ```
+
+`core/identities/*.env` is the shipped list — seven real machines, one file each, and each file is a board,
+a BIOS vendor, a BIOS version and a BIOS date that shipped together, never one half of them. `aero15-2019`
+(GIGABYTE AERO 15 X9, i7-9750H) is the default and what every long session in this repository has run on, so
+a prefix that never chose anything keeps answering as it. The rest cover the CPUs people actually have:
+Dell XPS 15 9570, HP OMEN 15-dc1xxx and MSI GS65 8RD (Coffee Lake-H laptops), ASUS TUF A15 (Zen 2), and
+ASRock B550M Pro4 (Zen 3 desktop — the second test box's Ryzen 5 5600). Each file carries `MATCH_CPU=`, an
+ERE checked against the `CentralProcessor\0` string this prefix already publishes, because nothing here
+changes the CPU; a 2019 Intel laptop board answering next to a Ryzen is a tell by itself, so `identity use`
+refuses a mismatch and prints which profiles fit. `MABI_IDENTITY_FORCE=1` applies it anyway.
+
+A profile is the *model*; the per-unit half stays this prefix's own. `identity use` keeps `SMBIOS_UUID`,
+`SMBIOS_SystemSerial` and `SMBIOS_ChassisSerial` from the existing `identity.env` (drawing fresh ones if the
+file predates them) and never reads them from the profile file, so two game folders on two profiles can
+share nothing. `MABI_IDENTITY=NAME` picks the profile for a prefix that has not drawn an identity yet;
+afterwards the `PROFILE=` line inside `$GAMEDIR/identity.env` is what applies, which is what makes the
+choice per game folder rather than per box. The launcher's Settings tab has the same dropdown (probe keys
+`identity`, `identprofile`, `identities` over the `identity` cgi action), and changing it while a session is
+up is refused: the SMBIOS overrides are read at boot, so `identity_write` boots the prefix to publish them,
+and booting under a live session re-runs `wine.inf` over a running `services.exe` to no effect on the client
+that is already up.
 
 `play` applies it before launching: the `Identity` key tree is deleted and re-imported in one `reg import` (so a value the file no longer sets cannot linger as a stale answer), then `wineboot -u` fans the computer name and SMBIOS overrides out into the volatile keys, and `$pfx/.mabi-identity` records the md5 of `identity.env` so later launches do nothing. `drive_c/.windows-serial` is rewritten on every launch regardless: one small file, and it self-heals a prefix that was partly rebuilt. `MABI_NO_IDENTITY=1` skips it; against an unpatched runner the keys are inert and `play` says so instead of pretending the identity landed. The firmware table is the other half: `GetSystemFirmwareTable` answers from ntdll's own blob, so on h1/h2 a client that parses it saw the built-in machine (`Intel(R) Client Systems / LAPQC71B`, type-1 UUID = this install's machine-id) next to a prefix that claimed a GIGABYTE AERO 15 X9. `build/wine-12.0rc1-smbios.patch` (h3) routes those fields through the same key, and the tree has to exist in the 32-bit view too, or the client reads the host's values (bullet above).
 

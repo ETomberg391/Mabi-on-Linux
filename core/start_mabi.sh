@@ -19,13 +19,20 @@
 #   ./start_mabi.sh gpu show|hide|default  what GPU DXVK reports to the game (anti-cheat fingerprint A/B)
 #   ./start_mabi.sh gpucheck [SECS]  what GPU DXVK will report in this prefix, without playing
 #   ./start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi dlls
-#   ./start_mabi.sh identity [show|reset|apply|win10|win11|verify]  the machine identity this prefix answers with
+#   ./start_mabi.sh identity [show|list|use NAME|new NAME|reset|apply|win10|win11|verify]
+#                       the machine this prefix answers as: hostname, disk, volume, firmware table and the
+#                       Windows version surface. `identity list` shows the machines to choose from
+#                       (core/identities/ plus $GAMEDIR/identities/), `identity use NAME` applies one,
+#                       `identity new NAME` saves this prefix's as an editable profile of your own.
 #   ./start_mabi.sh scrub              rewrite registry values that name this host's filesystem
 #   ./start_mabi.sh registry          import core/registry/ fixups (the fix for a blank login page)
 #   MABI_DLLOVERRIDES='kerberos=;msv1_0='  extra WINEDLLOVERRIDES entries -- the anti-cheat surface A/B
 #                                          (report §12). `status` prints the whole set and `watch` counts
 #                                          the mappings, so a run proves the surface went away rather than
 #                                          assuming it did. An empty value (`dll=`) disables a Wine builtin.
+#   MABI_IDENTITY=NAME  machine profile to draw for a fresh prefix (core/identities/NAME.env); once a
+#                       folder has an identity.env, its PROFILE line is what applies, so two game folders
+#                       can answer as two different machines on one box.
 #
 # No Python anywhere in this project, at install time or at play time. umu-launcher and Proton's own
 # `proton` wrapper (#!/usr/bin/env python3) are both out: the runner build's wine is called directly
@@ -180,7 +187,7 @@ LOG="$GAMEDIR/logs/session.log"   # one log per game folder: two prefixes on one
 # be quiet about what it actually was.
 env_oneoff() { # env_oneoff - the MABI_* one-offs sitting in the environment, nothing if none
     local k out=''
-    for k in MABI_GAMEDIR MABI_RUNNER MABI_GPU MABI_DLLOVERRIDES MABI_ARGS MABI_NO_PIN MABI_NO_IDENTITY MABI_NGS; do
+    for k in MABI_GAMEDIR MABI_RUNNER MABI_GPU MABI_DLLOVERRIDES MABI_ARGS MABI_NO_PIN MABI_NO_IDENTITY MABI_NGS MABI_IDENTITY; do
         # AppRun exports MABI_GAMEDIR as the normal path, so under the launcher it is not an A/B accident; the
         # warning meant for hand-set one-offs fired on every `status` call from the window (machine-B report,
         # HANDOFF-v1.0.11.md defect 5).
@@ -333,6 +340,103 @@ watch_limit() { # watch_limit VALUE -> sets WATCH_LIMIT to seconds; bare number 
 # this box changes per prefix -- MAC, disk serial, hostname, C:\ volume serial. Against an unpatched wine
 # the registry keys are inert; the volume serial is not a patch, it is a file mountmgr already understands.
 IDENTF="$GAMEDIR/identity.env"   # data, not code, and copyable: one identity per game folder
+IDENT_DEFAULT_PROFILE=aero15-2019     # the machine every verified prefix has always answered with
+ident_profile() { # ident_profile -> the machine profile this game folder uses; MABI_IDENTITY wins for a
+    # fresh prefix, the PROFILE line in identity.env wins once one has been drawn, so `identity use` is
+    # per game folder and two game folders can answer as two different computers.
+    local p=${MABI_IDENTITY:-}
+    [[ -n $p ]] || p=$(ident_get PROFILE)
+    printf '%s' "${p:-$IDENT_DEFAULT_PROFILE}"; }
+profile_file() { # profile_file NAME -> the file behind a profile, the game folder's own first. Names are
+    # filtered to [A-Za-z0-9._-] because they come from a UI dropdown as well as a terminal.
+    local d n=${1//[^A-Za-z0-9._-]/}
+    [[ -n $n ]] || return 1
+    for d in "$GAMEDIR/identities" "${0%/*}/identities"; do
+        [[ -f $d/$n.env ]] && { printf '%s' "$d/$n.env"; return 0; }
+    done
+    return 1; }
+profile_names() { # profile_names -> every profile name once, shipped and user-made
+    local d f
+    for d in "${0%/*}/identities" "$GAMEDIR/identities"; do
+        [[ -d $d ]] || continue
+        local f; for f in "$d"/*.env; do [[ -f $f ]] || continue; f=${f##*/}; printf '%s\n' "${f%.env}"; done
+    done | sort -u; }
+machine_lines() { # machine_lines NAME -> the SMBIOS_* lines of one profile. The per-unit half (UUID,
+    # serials, hostname, volume serial, MACs) stays generated: two prefixes sharing a profile must never
+    # answer with the same UUID. An unknown name says so and falls back to the default rather than leaving
+    # a prefix with no SMBIOS block at all.
+    local f
+    if f=$(profile_file "$1"); then
+        grep -E '^SMBIOS_' "$f"
+    else
+        echo "identity    : no profile '$1' (looked in ${0%/*}/identities and $GAMEDIR/identities) -- using $IDENT_DEFAULT_PROFILE" >&2
+        machine_lines "$IDENT_DEFAULT_PROFILE"
+    fi; }
+identity_cpu_string() { # identity_cpu_string -> the CPU identifier this prefix answers with. Read live,
+    # because HKLM\HARDWARE is built at boot and never lands in system.reg.
+    wine_env "$WINE" reg query 'HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0' /v Identifier 2>/dev/null |
+        tr -d '\r' | sed -n 's/.*REG_SZ[[:space:]]*//p' | head -1; }
+identity_cpu_ok() { # identity_cpu_ok NAME -> 0 when the profile's MATCH_CPU agrees with that CPU. A 2019
+    # Intel laptop board reported next to a Ryzen identifier is a louder tell than Wine's own default table,
+    # so a disagreement is refused until the user overrides it.
+    local f m cpu
+    f=$(profile_file "$1") || return 0
+    m=$(sed -n 's/^MATCH_CPU=//p' "$f" | head -1)
+    [[ -n $m ]] || return 0
+    cpu=$(identity_cpu_string)
+    [[ -n $cpu ]] || return 0
+    grep -Eq "$m" <<<"$cpu"; }
+identity_list() { # identity_list - the profiles this folder can use, and which one it is using
+    local n f m cur; cur=$(ident_profile)
+    echo "identity    : machine profiles (this folder uses '$cur')"
+    while read -r n; do
+        f=$(profile_file "$n"); m=$(sed -n 's/^MATCH_CPU=//p' "$f" | head -1)
+        printf '  %-24s %s%s\n' "$n" "${f#"$GAMEDIR"/}" "${m:+   [cpu: $m]}"
+    done < <(profile_names)
+    echo "            : '$0 identity use NAME' applies one to this prefix; '$0 identity new NAME' saves the"
+    echo "            : one this prefix answers with as an editable profile of your own"; }
+identity_use() { # identity_use NAME - rewrite this folder's identity with one profile's SMBIOS block
+    [[ -f $PREFIX/system.reg ]] || die "no prefix at $PREFIX -- run core/install_mabi_debian.sh"
+    local name=${1:-} tmp
+    [[ -n $name ]] || { echo "identity    : use takes a profile name -- '$0 identity list' shows them" >&2; return 1; }
+    profile_file "$name" >/dev/null || { echo "identity    : no profile '$name'" >&2; identity_list; return 1; }
+    if ! identity_cpu_ok "$name"; then
+        [[ ${MABI_IDENTITY_FORCE:-} = 1 ]] || {
+            echo "identity    : '$name' does not match the CPU this prefix answers with: $(identity_cpu_string)" >&2
+            echo "            : an unmatched board/BIOS pair is a tell by itself; set MABI_IDENTITY_FORCE=1 to apply it anyway" >&2
+            return 1; }
+    fi
+    # The per-unit half of the table survives a profile swap: a profile names a machine model, never this
+    # prefix's UUID or serials. Dropping them would send the prefix back to the UUID Wine builds out of
+    # /var/lib/dbus/machine-id, which is the marker this whole identity exists to remove.
+    local uu=$(ident_get SMBIOS_UUID) sys_ser=$(ident_get SMBIOS_SystemSerial) chs_ser=$(ident_get SMBIOS_ChassisSerial)
+    tmp=$(mktemp)
+    grep -v '^SMBIOS_\|^PROFILE=\|^MATCH_CPU=' "$IDENTF" >"$tmp" || true
+    printf 'PROFILE=%s\n' "$name" >>"$tmp"
+    machine_lines "$name" >>"$tmp"
+    if [[ -z $uu ]]; then
+        uu=$(rand_str 32 '0-9a-f'); uu="${uu:0:8}-${uu:8:4}-4${uu:13:3}-$(rand_str 1 '89ab')${uu:17:3}-${uu:20:12}"
+        sys_ser=$(rand_str 12 '0-9A-Z'); chs_ser=$sys_ser
+    fi
+    printf 'SMBIOS_UUID=%s\nSMBIOS_SystemSerial=%s\nSMBIOS_ChassisSerial=%s\n' "$uu" "$sys_ser" "$chs_ser" >>"$tmp"
+    mv "$tmp" "$IDENTF"
+    rm -f "$PREFIX/.mabi-identity"     # the applied marker is keyed on the file's md5
+    echo "identity    : profile '$name' from $(profile_file "$name")"
+    identity_write
+    identity_show; }
+identity_new() { # identity_new NAME - keep what this prefix answers with as an editable profile
+    local name=${1//[^A-Za-z0-9._-]/} f
+    [[ -n $name ]] || { echo "identity    : new takes a name (letters, digits, dot, dash, underscore)" >&2; return 1; }
+    [[ -f $IDENTF ]] || identity_gen
+    profile_file "$name" >/dev/null && { echo "identity    : a profile named '$name' already exists" >&2; return 1; }
+    mkdir -p "$GAMEDIR/identities" || { echo "identity    : cannot create $GAMEDIR/identities" >&2; return 1; }
+    f="$GAMEDIR/identities/$name.env"
+    { printf '# A machine profile of your own, saved from the identity this prefix answered with on %s.\n' "$(date +%F)"
+      printf '# Keep the board, the BIOS vendor and the BIOS date as one machine, and keep MATCH_CPU in step\n'
+      printf '# with the CPU this prefix reports (`%s identity show`). UUID and serials are never stored here.\n' "$0"
+      printf 'MATCH_CPU=.*\n'
+      grep -E '^SMBIOS_' "$IDENTF"; } >"$f" || { echo "identity    : cannot write $f" >&2; return 1; }
+    echo "identity    : wrote $f"; };
 
 ident_get() { # ident_get KEY -> value from $IDENTF, empty when absent
     sed -n "s/^$1=//p" "$IDENTF" 2>/dev/null | tail -1; }
@@ -368,52 +472,33 @@ identity_gen() { # identity_gen - draw a fresh $IDENTF: real hardware models, un
         printf 'VOLUME_SERIAL=%s\n' "$vol"
         # The same argument as the volume serial: this is a constant of the build, not of a machine.
         printf 'CX_SUPPORT_ID=%s\n' "$(rand_str 32 '0-9a-f')"
+        printf 'PROFILE=%s\n' "$(ident_profile)"
         # Wine answers SMBIOS from a table it builds into itself -- SystemManufacturer "Intel(R) Client
-        # Systems", product and board LAPQC71B, BIOS QCCFL357.0140.2021.0812.1143. That blob is byte-identical
-        # on every Wine install on the planet, so it is a marker rather than a machine. The patched wineboot
-        # lets a prefix answer with its own board (HKLM\Software\Wine\Identity\SMBIOS, read at every boot;
-        # inert on an unpatched runner). The strings have to agree with the CPU this prefix already reports:
-        # CentralProcessor\0 says "Intel64 Family 6 Model 158 Stepping 10" and "Intel(R) Core(TM) i7-9750H",
-        # a Coffee Lake-H mobile chip, so the machine drawn here is a 2019 Coffee Lake-H laptop spelled the
-        # way that vendor's BIOS spells it. (`gpu hide` breaks the agreement deliberately -- an AMD desktop
-        # card in a laptop -- because it is the A/B switch for the GPU-fingerprint hypothesis, not the
-        # configuration this machine is drawn for.) Model names are not randomised on purpose: a model is
-        # shared by every unit that shipped with it, and an invented combination is a tell by itself. Only the
-        # hostname, disk serial, volume serial and MACs above differ between prefixes.
-        printf 'SMBIOS_SystemManufacturer=GIGABYTE\n'
-        printf 'SMBIOS_SystemProductName=AERO 15 X9\n'
-        printf 'SMBIOS_SystemVersion=To be filled by O.E.M.\n'
-        printf 'SMBIOS_SystemSKU=To be filled by O.E.M.\n'
-        printf 'SMBIOS_SystemFamily=To be filled by O.E.M.\n'
-        printf 'SMBIOS_BaseBoardManufacturer=GIGABYTE\n'
-        printf 'SMBIOS_BaseBoardProduct=AERO 15 X9\n'
-        printf 'SMBIOS_BaseBoardVersion=1.0\n'
-        printf 'SMBIOS_BIOSVendor=GIGABYTE\n'
-        printf 'SMBIOS_BIOSVersion=FB11C\n'
-        printf 'SMBIOS_BIOSReleaseDate=07/15/2019\n'
-        # HARDWARE\DESCRIPTION\System's own BIOS date/version come from the same type-0 record, so they are
-        # drawn here too: the patched wineboot takes them from this key as well, which is what keeps the
-        # epoch date from sitting next to a 2019 board.
-        printf 'SMBIOS_SystemBiosDate=07/15/2019\n'
-        printf 'SMBIOS_SystemBiosVersion=GIGABYTE - 20190715\n'
-        # The per-unit half of this table: unpatched Wine builds the type-1 UUID out of
-        # /var/lib/dbus/machine-id and leaves the serials as the vendor placeholders ("System Serial
-        # Number"), so a client reading GetSystemFirmwareTable("RSMD") gets this install's machine-id inside
-        # a table that claims a 2019 AERO 15 X9 -- measured on h2 with build/probe/smbscan32.exe, which also
-        # showed the whole type-0/1/2/3 string set as this host's. wine-12.0rc1-h3's ntdll reads these names
-        # from the same key, and they reach a 32-bit caller because identity_write writes the tree into the
-        # WOW6432Node view too. The board serial stays UUID-derived, the way upstream builds it. One serial
-        # for system and chassis, the way laptops ship.
+        # Systems", product and board LAPQC71B, BIOS QCCFL357.0140.2021.0812.1143 -- byte-identical on every
+        # Wine install on the planet, so it is a marker rather than a machine. The patched wineboot lets a
+        # prefix answer with a machine of its own out of HKLM\Software\Wine\Identity\SMBIOS (inert on an
+        # unpatched runner), and core/identities/ is the list of machines to pick from: board, BIOS vendor and
+        # BIOS date as one machine, real model names only, MATCH_CPU in step with the CPU this prefix reports.
+        # The default profile is the 2019 Coffee Lake-H laptop every verified session here has run on, so an
+        # unset profile changes nothing that has not been played. (`gpu hide` breaks the agreement
+        # deliberately -- an AMD desktop card in a laptop -- as the A/B switch for the GPU-fingerprint
+        # hypothesis, not the shipped configuration.) Model names are never invented: a model is shared by
+        # every unit that shipped with it, and an invented combination is a tell by itself.
+        machine_lines "$(ident_profile)"
+        # The per-unit half of this table, drawn here and never stored in a profile: unpatched Wine builds the
+        # type-1 UUID out of /var/lib/dbus/machine-id and leaves the serials as the vendor placeholders
+        # ("System Serial Number"), so a client reading GetSystemFirmwareTable("RSMD") gets this install's
+        # machine-id inside a table that claims a 2019 AERO 15 X9 -- measured on h2 with build/probe/
+        # smbscan32.exe, which also showed the whole type-0/1/2/3 string set as this host's. wine-12.0rc1-h3's
+        # ntdll reads these names from the same key, and they reach a 32-bit caller because identity_write
+        # writes the tree into the WOW6432Node view too. The board serial stays UUID-derived, the way upstream
+        # builds it. One serial for system and chassis, the way laptops ship.
         uu=$(rand_str 32 '0-9a-f')
         uu="${uu:0:8}-${uu:8:4}-4${uu:13:3}-$(rand_str 1 '89ab')${uu:17:3}-${uu:20:12}"
         sys_ser=$(rand_str 12 '0-9A-Z')
         printf 'SMBIOS_UUID=%s\n' "$uu"
         printf 'SMBIOS_SystemSerial=%s\n' "$sys_ser"
         printf 'SMBIOS_ChassisSerial=%s\n' "$sys_ser"
-        printf 'SMBIOS_ChassisManufacturer=GIGABYTE\n'
-        printf 'SMBIOS_ChassisVersion=1.0\n'
-        printf 'SMBIOS_ChassisAssetTag=To be filled by O.E.M.\n'
-        printf 'SMBIOS_BaseBoardAssetTag=To be filled by O.E.M.\n'
         # The Windows version this prefix claims. The default is the 19045 / 22H2 surface because that is what
         # wine.inf writes into a fresh prefix itself, and every long in-game session so far has run on it -- a
         # drawn identity that agrees with the prefix's own defaults moves nothing that has not been tested.
@@ -664,7 +749,13 @@ identity_write() { # identity_write - one reg import + one wineboot, then record
 identity_show() { # identity_show - what this prefix answers, and whether the runner is listening
     local ifi vol
     [[ -f $IDENTF ]] || { echo "identity    : none yet -- '$0 play' draws one into $IDENTF"; return 0; }
-    echo "identity    : $(ident_get COMPUTERNAME)  [$IDENTF]"
+    echo "identity    : $(ident_get COMPUTERNAME)  profile $(ident_profile)  [$IDENTF]"
+    # A profile that disagrees with the CPU this prefix reports is a tell on its own, so say whether it fits.
+    if identity_cpu_ok "$(ident_profile)"; then
+        echo "  cpu match : $(identity_cpu_string) -- fits profile $(ident_profile)"
+    else
+        echo "  cpu match : MISMATCH $(identity_cpu_string) vs profile $(ident_profile) -- '$0 identity list'"
+    fi
     echo "  runner    : $(identity_patched && echo "$RUNNER reads the Identity keys" || echo "$RUNNER is unpatched -- these keys stay unused")"
     local view32
     wow64_view && view32=present ||
@@ -2097,6 +2188,11 @@ case $cmd in
         printf 'd3d9=%s\n' "$(dxvk_stale && echo 'not the pinned build' || echo 'pinned DXVK, md5 match')"
         printf 'd3dx9=%s\n' "$(game_dll_stale && echo 'not the client copy' || echo 'client copy, native')"
         printf 'hostpaths=%s\n' "$(host_path_count)"
+        # The machine this prefix answers as, and the machines the page can offer instead. The list comes from
+        # core so the dropdown cannot drift from what `identity use` actually accepts.
+        printf 'identity=%s\n' "$(ident_get COMPUTERNAME)"
+        printf 'identprofile=%s\n' "$(ident_profile)"
+        printf 'identities=%s\n' "$(profile_names | tr '\n' ' ')"
         export_toggles >/dev/null
         printf 'cap=%s\n' "$(read_cfg | sed -n 's/.*dxvk.maxFrameRate = \([0-9]*\).*/\1/p')"
         # probe answers in the vocabulary the toggles take, not the raw DXVK string: the page's FPS-overlay
@@ -2560,7 +2656,18 @@ case $cmd in
         ;;
 
     identity)
-        [[ -f $PREFIX/system.reg ]] || die "no prefix at $PREFIX -- run core/install_mabi_debian.sh"
+        # list and new work without a prefix; everything else answers through one.
+        [[ -f $PREFIX/system.reg || ${2:-show} = list || ${2:-show} = new ]] ||
+            die "no prefix at $PREFIX -- run core/install_mabi_debian.sh"
+        # The SMBIOS overrides are read at boot, and identity_write boots the prefix to push them into the
+        # volatile HARDWARE hive; booting under a running session re-runs wine.inf over a live services.exe
+        # and changes nothing the running client can see. Same rule as switching the wine build.
+        case ${2:-show} in
+            apply|reset|use|win10|win11)
+                pids=$(game_pids)
+                [[ -z $pids ]] ||
+                    die "this prefix has a session up (pid $(tr '\n' ' ' <<<"$pids")) -- '${0##*/} stop' before changing the machine it answers as" ;;
+        esac
         case ${2:-show} in
             show)   identity_show ;;
             verify) identity_verify ;;
@@ -2577,7 +2684,10 @@ case $cmd in
                    identity_write
                    echo "windows     : $(ident_get WIN_PROFILE) build $(ident_get WIN_BUILD)" \
                         "$(ident_get WIN_DISPLAY_VERSION) -- takes effect on the next '$0 play'" ;;
-            *)     die "identity takes show|reset|apply|win10|win11" ;;
+            list)   identity_list ;;
+            use)    identity_use "${3:-}" ;;
+            new)    identity_new "${3:-}" ;;
+            *)     die "identity takes show|list|use NAME|new NAME|reset|apply|win10|win11" ;;
         esac
         ;;
 

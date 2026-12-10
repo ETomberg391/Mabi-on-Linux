@@ -254,6 +254,23 @@ case $action in
     v=${QUERY_STRING#v=}
     case $v in show|hide|default) run_core "$START_SH" gpu "$v" ;; *) json '{"ok":false,"out":"gpu takes show|hide|default"}' ;; esac
     ;;
+  identity)
+    # The machine this prefix answers as. The bare form reads it; ?v=NAME applies one of core's profiles;
+    # ?new=NAME keeps what this prefix answers with as an editable profile of the user's own. The name is
+    # checked here as well as in core because it goes onto a command line.
+    q=$(qparam new)
+    if [[ -n $q ]]; then
+      need_token_or || exit 0
+      [[ $q =~ ^[A-Za-z0-9._-]{1,48}$ ]] ||
+        { json '{"ok":false,"out":"a name takes letters, digits, dot, dash or underscore"}'; exit 0; }
+      run_core "$START_SH" identity new "$q"; exit 0
+    fi
+    v=$(qparam v)
+    [[ -n $v ]] || { run_core "$START_SH" identity show; exit 0; }
+    need_token_or || exit 0
+    [[ $v =~ ^[A-Za-z0-9._-]{1,48}$ ]] || { json '{"ok":false,"out":"no such machine"}'; exit 0; }
+    run_core "$START_SH" identity use "$v"
+    ;;
 
   options)
     # The game's own graphics options: the 11 values Client.exe keeps in its registry key. The bare form is

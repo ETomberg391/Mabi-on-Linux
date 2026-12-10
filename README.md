@@ -146,7 +146,7 @@ dead page, and `$GAMEDIR/logs/web/httpd.pid` is removed either way.
 
 `busybox httpd -f -p 127.0.0.1:PORT -h ui`, `PORT` from `MABI_PORT` (default 41777, then +1…+3). Loopback only:
 nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi-api.sh/<action>` — `state`,
-`check`, `run`, `stop`, `cap`, `hud`, `log`, `report`, `install`, `job`, `shutdown`.
+`check`, `run`, `stop`, `cap`, `hud`, `identity`, `log`, `report`, `install`, `job`, `shutdown`.
 
 - **Token.** The first response sets a `mabitok` cookie; everything that changes something (`run`, `stop`,
   `cap`, `hud`, `install`, `shutdown`) requires it. `SameSite=Lax` means a page on another origin cannot send
@@ -165,6 +165,13 @@ nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi
   Neither window keeps its own idea of what is wrong: `check` returns the installer's report lines already parsed
   (`problems`, `notes`, `rows`, `fix`) and `job` returns `running`, `exit`, `stages`, `fails`, `perm`, `fixes` —
   both derived from the same text `cli deps` and the install print, so the page cannot disagree with the terminal.
+- **Machine identity.** The Settings tab's *Machine identity* card offers the machines this prefix can answer
+  as — the board, BIOS vendor and BIOS date of one real machine, moving together — plus a field that saves the
+  current one as an editable profile in `$GAMEDIR/identities/`. The list, the current choice and the hostname
+  come from `probe` (`identities`, `identprofile`, `identity`), and the button calls the same
+  `core/start_mabi.sh identity use NAME` the terminal calls, so a machine the CPU of this prefix contradicts is
+  refused in the page for the same reason it is refused in a terminal. See *Machine identity* in
+  `core/README.md`.
 - **The environment handoff.** busybox httpd hands a CGI a bare environment — no `DISPLAY`, no Wayland socket,
   no session bus. Before serving, the launcher writes the desktop-session keys it has to
   `$GAMEDIR/logs/web/env`, and the CGI reads them back **by name** (the file is data, never sourced). Without
@@ -180,6 +187,8 @@ nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi
 | `$GAMEDIR/logs/web/jobpid`, `jobexit`, `install.log` | the running install job |
 | `$GAMEDIR/logs/session.log` | the game session, written by `core/start_mabi.sh` |
 | `$GAMEDIR/mabi.env` | the toggles: one `DXVK_CONFIG` line (frame cap, HUD) |
+| `$GAMEDIR/identity.env` | the machine this prefix answers as: hostname, serials, MACs, firmware strings, Windows version (data, never sourced) |
+| `$GAMEDIR/identities/` | machine profiles of your own, from `identity new NAME`; `core/identities/` holds the shipped ones |
 
 ## Environment overrides
 
@@ -189,6 +198,7 @@ nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi
 | `MABI_GAMEDIR` | `~/Games/mabinogi` | the game folder: prefix, logs, toggles |
 | `MABI_RUNNER` | `$GAMEDIR/pfx/.mabi-runner`, else the saved `RUNNER=` setting, else `~/Games/runners/wine-12.0rc1-h4` | the wine build, for one command only — the prefix's own marker wins, so a prefix is never driven by a build it was not created with; `start_mabi.sh runner NAME` or the Settings tab *saves* the choice |
 | `MABI_GPU` | the saved `GPUBUILD=` setting, else `~/Games/runners/GE-Proton11-16-x86_64` | which build's DXVK / vkd3d-proton / nvapi / ICU copies get pinned into the prefix; `start_mabi.sh gpupin NAME|default|follow` saves it |
+| `MABI_IDENTITY` | the `PROFILE=` line in `$GAMEDIR/identity.env`, else `aero15-2019` | which machine profile a prefix draws — see *Machine identity* in `core/README.md`; for a one-off comparison only |
 | `MABI_PORT` | `41777` | first port to try (+1…+3 after it) |
 | `MABI_VERSION` | `$PWD/version`, else `development` | header pill; `build/appimage.sh` writes that file |
 

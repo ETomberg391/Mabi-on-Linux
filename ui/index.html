@@ -213,6 +213,27 @@
       <p class=note id=runnerBuilt></p>
       <pre id=runnerOut hidden></pre>
     </div>
+    <div class=card>
+      <h3>Machine identity</h3>
+      <p class=note>What this prefix answers when something asks what machine it is: hostname, disk and volume
+      serials, MACs, the firmware table (<code>GetSystemFirmwareTable</code>) and the Windows version. Every
+      game folder draws its own, so two folders on one box answer as two different computers. Pick a machine
+      below: the board, the BIOS vendor and the BIOS date always move together, and the name has to fit the
+      CPU this prefix reports, because a laptop board next to a desktop CPU is a tell by itself. Saving the
+      current one under a name of your own writes an editable file into <code>identities/</code> in this game
+      folder. The UUID and the serials stay drawn per prefix either way, so two folders never share one. The
+      session has to be stopped to change it, and it takes effect on the next start.</p>
+      <div class=row>
+        <label>This prefix answers as<select id=identSelect></select></label>
+        <button id=identBtn>Use this machine</button>
+        <span class=pill id=identPill><i></i>—</span>
+      </div>
+      <div class=row>
+        <label>Save this one as<input id=identNew placeholder="my-box" maxlength=48></label>
+        <button id=identNewBtn>Save a copy</button>
+      </div>
+      <pre id=identOut hidden></pre>
+    </div>
   </section>
 
   <section class=tab id=tab-diag>
@@ -610,6 +631,39 @@ $('#gpuBtn').onclick=async()=>{
   toast(r.ok?(name==='follow'?'GPU dlls follow the wine build again':'GPU dlls pinned to '+name):(r.out||'that pin was refused'));
   if(r.ok){ await state(); runnerShow(); }
 };
+async function identShow(){
+  try{
+    // The list and the current choice both come out of core's probe, so the dropdown can never offer a
+    // name that `identity use` would refuse.
+    if(!st.identities) await state();
+    const cur=st.identprofile||'', list=(st.identities||'').split(/\s+/).filter(Boolean);
+    const sel=$('#identSelect'); sel.innerHTML='';
+    for(const n of list){
+      const o=document.createElement('option');
+      o.value=n; o.textContent=n;
+      if(n===cur) o.selected=true;
+      sel.appendChild(o);
+    }
+    pill($('#identPill'),'',cur?(st.identity?cur+' — '+st.identity:cur):'no identity drawn yet');
+    $('#identBtn').disabled=!list.length;
+  }catch(e){ pill($('#identPill'),'err','launcher not answering'); }
+}
+$('#identBtn').onclick=async()=>{
+  const name=$('#identSelect').value;
+  const r=await api('identity','?v='+encodeURIComponent(name));
+  // core's own words, including the refusal when the machine does not fit the CPU or a session is up.
+  paintpre($('#identOut'),r.out||r.error||''); $('#identOut').hidden=false;
+  toast(r.ok?('this prefix now answers as '+name):(r.out||'that machine was refused'));
+  if(r.ok){ await state(); identShow(); }
+};
+$('#identNewBtn').onclick=async()=>{
+  const name=$('#identNew').value.trim();
+  if(!name){ toast('give it a name first'); return; }
+  const r=await api('identity','?new='+encodeURIComponent(name));
+  paintpre($('#identOut'),r.out||r.error||''); $('#identOut').hidden=false;
+  toast(r.ok?('saved as '+name+', now in the list'):(r.out||'could not save it'));
+  if(r.ok){ await state(); identShow(); }
+};
 $('#gpu').onchange=async()=>{
   const c=await api('gpu','?v='+encodeURIComponent($('#gpu').value));
   toast(c.ok?('GPU reporting set to '+$('#gpu').value+' on the next start'):(c.out||'rejected'));
@@ -690,7 +744,7 @@ function showTab(name){
 }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 
-state().then(runnerShow);
+state().then(()=>{ runnerShow(); identShow(); });
 setInterval(state,5000);
 </script>
 </body>

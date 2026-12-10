@@ -8,7 +8,8 @@
 #   ./mabi-launcher.sh serve [PORT]     the same page without opening a window
 #   ./mabi-launcher.sh cli ACTION ...   the same actions in a terminal, no interface:
 #       deps | install | stats | run | stop | log | cap N | hud on|graph|full|off | options [show|cheap] |
-#       load [SECS] [FPS] | watch [EVERY [UNTIL]] | dir [PATH] | runner [NAME|PATH] | gpupin [NAME|default|follow]
+#       load [SECS] [FPS] | watch [EVERY [UNTIL]] | dir [PATH] | runner [NAME|PATH] | gpupin [NAME|default|follow] |
+#       identity [show|list|use NAME|new NAME|reset|apply|win10|win11|verify]
 #
 # Every action is one function that calls core/install_mabi_debian.sh or core/start_mabi.sh, so the
 # page and the terminal cannot drift apart. The interface is busybox httpd serving ui/ with a
@@ -107,6 +108,12 @@ act_gpupin() { # act_gpupin [NAME|default|follow] -- which build's DXVK/vkd3d/nv
   # No argument reports what is pinned now; `default` is this release's pairing, `follow` the wine build's
   # own copies. core/start_mabi.sh refuses to re-pin while a session is up.
   "$START_SH" gpupin "${1:-}"
+}
+act_identity() { # act_identity [show|list|use NAME|new NAME|reset|apply|win10|win11|verify] -- which machine
+  # this prefix answers as: hostname, disk and volume serials, MACs, the firmware table, the Windows version.
+  # core owns the values, and refuses to change them while a session is up; the page's card calls this too.
+  [ $# -eq 0 ] && set -- show
+  "$START_SH" identity "$@"
 }
 act_options() { # act_options [show|cheap|KEY=VALUE..] -- the game's own graphics options (game side).
   # core refuses to change them while client.exe is up, because Client.exe writes every option back when
@@ -227,7 +234,7 @@ act_serve() {
 case ${1:-gui} in
   cli)
     shift
-    mode=${1:-}; [ -n "$mode" ] || die "cli needs an action: deps|install|stats|run|stop|log|cap|hud|options|load|watch|dir|runner|gpupin|serve"
+    mode=${1:-}; [ -n "$mode" ] || die "cli needs an action: deps|install|stats|run|stop|log|cap|hud|options|load|watch|dir|runner|gpupin|identity|serve"
     shift
     case $mode in
       deps)    act_deps ;;
@@ -244,6 +251,7 @@ case ${1:-gui} in
       dir)     act_dir "$@" ;;
       runner)    act_runner "$@" ;;
       gpupin)    act_gpupin "$@" ;;
+      identity)  act_identity "$@" ;;
       serve)   act_serve 0 "${1:-}" ;;
       *)       die "unknown action '$mode'" ;;
     esac
