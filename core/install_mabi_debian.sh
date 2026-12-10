@@ -789,7 +789,22 @@ fi
 
 # ------------------------------------------------------------------ 4 prefix
 say "4/6  prefix"
-[ "$CHECK_ONLY" = 1 ] || mkdir -p "$PREFIX"
+# The prefix skeleton is load-bearing, not a convenience. Measured 2026-12-10 with one runner build and one
+# launcher payload held fixed (wine-12.0rc1-h1, nexon_client.exe md5 21bf97bc16ce, 310 files):
+#   prefix restored from dist/pfx-skeleton.tar.zst -> login page paints (20.29% bright in the client area)
+#   prefix built from nothing by the same runner  -> 0.00%, window maps, page never finishes
+# The skeleton's hives on their own, dropped onto a from-nothing prefix, carry the cure, so say up front
+# whether a skeleton is reachable instead of letting a user wait on a prefix that cannot paint.
+SKELETON=${SKELETON:-$REPO/dist/pfx-skeleton.tar.zst}
+if [ -f "$SKELETON" ]; then
+  ok "prefix skeleton on disk: ${SKELETON##*/} ($(numfmt --to=iec "$(stat -c %s "$SKELETON")"))"
+elif curl -fsIL -m 30 -o /dev/null "${MABI_SKELETON_URL:-https://github.com/ETomberg391/Mabi-on-Linux/releases/download/pfx-skeleton/pfx-skeleton.tar.zst}"; then
+  note "no skeleton on disk, but the published asset answers -- step 4 will download it (~650 MB)"
+else
+  bad "no prefix skeleton on disk and none published: a from-nothing prefix starts the launcher but its login page never paints"
+  fix "pass --skeleton <pfx-skeleton.tar.zst>, or publish one: core/golden_prefix.sh export on a prefix whose page paints, then attach the tarball to the pfx-skeleton release tag"
+  [ "$CHECK_ONLY" = 1 ] && PROBLEMS=$((PROBLEMS + 1))
+fi
 if [ -f "$PREFIX/system.reg" ]; then
   ok "prefix exists: $PREFIX"
 else
@@ -827,8 +842,11 @@ else
     note "restoring $PREFIX from the verified prefix skeleton ${SKELETON##*/}"
     GOLDEN_TARBALL=$SKELETON GOLDEN_RUNNER=$RUNNER "$REPO/core/golden_prefix.sh" restore "$GAMEDIR" || die "skeleton restore failed"
   else
-    note "no prefix skeleton available, so this prefix is built from nothing -- what makes its login page paint is"
-    note "the Microsoft-named font faces installed in step 4/6 (see core/README.md), not the skeleton"
+    note "no prefix skeleton available, so this prefix is built from nothing. Measured: from nothing the"
+    note "launcher window maps but the page never paints (0.00%), and the same runner paints (20.29%) on a"
+    note "skeleton prefix. The Microsoft-named font faces installed in step 4 are necessary -- a prefix"
+    note "without them is blank too -- but they are not what closes this gap. Expect a blank login window."
+    bad "this prefix is not expected to paint its login page; re-run with --skeleton <tarball> for a working install"
     SEED=$RUNNER/files/share/default_pfx
     if [ -d "$SEED" ]; then
       note "seeding $PREFIX from $RUNNER_NAME's default_pfx, then booting it"
@@ -858,6 +876,26 @@ else
   pfx_settle
   [ -f "$PREFIX/system.reg" ] || { tail -12 "$LOGS/pfx-create.log"; die "wine created no prefix at $PREFIX"; }
   ok "prefix up: $(grep -m1 '#arch=' "$PREFIX/system.reg" 2>/dev/null), $WVER"
+  # A prefix wineboot built from nothing does not paint the launcher's page. Measured 2026-12-10 with the
+  # runner build and the launcher payload held fixed (tools/paint_check.py): from nothing 0.00% of the client
+  # area is drawn and the window never gains a title; with the subtrees in core/registry/ imported the same
+  # prefix paints 16.84% (HKLM\Software\Microsoft\Windows NT is the one that turns it on -- the hives on
+  # their own, HKLM\Software\Classes, and Microsoft's DirectX dlls each came back negative). Import them here,
+  # before the host-path scrub below, so the scrub also normalises any paths these files bring in.
+  if compgen -G "$REPO/core/registry/*.reg" >/dev/null; then
+    applied=0; names=''
+    for r in "$REPO"/core/registry/*.reg; do
+      mkdir -p "$PREFIX/drive_c/windows/tmp"
+      cp "$r" "$PREFIX/drive_c/windows/tmp/fixup.reg" || continue
+      wine_run reg import 'C:\windows\tmp\fixup.reg' >/dev/null 2>&1 &&
+        { applied=$((applied + 1)); names+="${names:+ }${r##*/}"; }
+      rm -f "$PREFIX/drive_c/windows/tmp/fixup.reg"
+    done
+    pfx_settle
+    if (( applied )); then ok "registry fixups imported: $applied ($names)"
+    else bad "core/registry/*.reg present but none imported -- the login page will stay blank"
+    fi
+  fi
 fi
 # Which wine build this prefix belongs to: mabi-launcher.sh and the web interface read this file and
 # let it outrank the global setting, because driving a prefix with a different build than built it
@@ -968,6 +1006,20 @@ if [ "$CHECK_ONLY" = 1 ]; then
        PROBLEMS=$((PROBLEMS + 1))
   elif [ -n "$cjk" ]; then ok "drive_c/windows/Fonts populated ($n entries, required faces present; no CJK face:$cjk)"
   else ok "drive_c/windows/Fonts populated ($n entries, every Microsoft-named face present)"; fi
+  # The files are only half of it (2026-12-10): the family names also have to be registered, and Wine registers
+  # every face of the host under \??\unix\... paths, which this prefix has no device for (dosdevices/z: is
+  # deleted on purpose). Measured: 682 host-path entries and 0 C:\windows\Fonts entries in a prefix that drew
+  # 0.00% of the login page, 683 C:\windows\Fonts entries and 0 host-path entries in the same prefix drawing
+  # 16.84%. The repair is core/registry/*.reg, applied by `core/start_mabi.sh registry`.
+  hostfont=$(wine_run reg query 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' 2>/dev/null |
+             grep -cF '??\unix\')
+  if [ "${hostfont:-0}" -gt 20 ]; then
+    bad "$hostfont font entries point at host paths the prefix cannot open -- the login page stays blank"
+    fix "core/start_mabi.sh registry"
+    PROBLEMS=$((PROBLEMS + 1))
+  else
+    ok "font table registered against C:\\windows\\Fonts ($hostfont host-path entries)"
+  fi
 else
   mkdir -p "$PREFIX/drive_c/windows/Fonts"
   link_font_tree() { # link_font_tree <build-dir> - symlink every face that build ships, never overwriting
@@ -1021,6 +1073,28 @@ else
   fi
   cjk=$(missing_cjk)
   [ -n "$cjk" ] && note "no CJK face yet:$cjk -- the page paints without them, but Korean text falls back to them"
+  # Same finding, applied rather than reported: if the registry font table still points at host paths, import
+  # core/registry/*.reg, which carries the same families under C:\windows\Fonts\. This runs for every prefix,
+  # so a prefix installed before the fixup existed repairs itself on the next run of the installer.
+  hostfont=$(wine_run reg query 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' 2>/dev/null |
+             grep -cF '??\unix\')
+  if [ "${hostfont:-0}" -gt 20 ] && compgen -G "$REPO/core/registry/*.reg" >/dev/null; then
+    applied=0
+    for r in "$REPO"/core/registry/*.reg; do
+      mkdir -p "$PREFIX/drive_c/windows/tmp"
+      cp "$r" "$PREFIX/drive_c/windows/tmp/fixup.reg" || continue
+      wine_run reg import 'C:\windows\tmp\fixup.reg' >/dev/null 2>&1 && applied=$((applied + 1))
+      rm -f "$PREFIX/drive_c/windows/tmp/fixup.reg"
+    done
+    pfx_settle
+    left=$(wine_run reg query 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' 2>/dev/null |
+           grep -cF '??\unix\')
+    if [ "$applied" -gt 0 ]; then
+      ok "font table rewritten onto C:\\windows\\Fonts: $hostfont host-path entries -> $left left"
+    else
+      bad "$hostfont font entries still point at host paths and no core/registry/*.reg imported -- login will stay blank"
+    fi
+  fi
 fi
 # Wine's own prefix creation drops *builtin* stub files named d3d9/dxgi/d3d11/d3d12... into system32 and
 # syswow64 alike, so an existence check proves nothing - the fresh prefix on this box had seven of them

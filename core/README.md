@@ -24,7 +24,7 @@ Measured on Pop!_OS 24.04, Intel/AMD iGPU + RTX 2070 Max-Q (hybrid, laptop panel
 | `--skip-launcher` | build the prefix only; install the launcher by hand |
 | `--client DIR` | where the ~16 GB client lives; asked interactively if not given |
 | `--skeleton FILE` | build the prefix by unpacking a **prefix skeleton** made locally by `core/golden_prefix.sh export` (used automatically when `dist/pfx-skeleton.tar.zst` exists). Never downloaded: a captured prefix carries the launcher payload and a login session, so skeletons are not published assets |
-| `--no-skeleton` | force the from-nothing prefix — the default path, since the blank login page turned out to be missing Microsoft font faces rather than prefix state (see "The verified prefix skeleton") |
+| `--no-skeleton` | force the from-nothing prefix — the default path: with the `core/registry/*.reg` fixups imported (see "The registry font table") a from-nothing prefix paints, and the 677 MB skeleton is only a speed-up |
 | `--check` | report what is missing, change nothing, exit non-zero; every finding carries the machine-readable prefix the launcher window parses |
 | `--no-run` | set everything up but do not launch at the end |
 
@@ -93,6 +93,33 @@ into `pfx`, blank for a week and unchanged by 15 earlier arms, made it paint. Wi
 `Z:\…` registry values with no `FontFile` name, and free faces renamed to `arial.ttf` do not answer the family
 query — which is why 14 arms found nothing. The 15th arm (`V3`) worked, and it was the first to *fetch* the faces
 (winetricks `corefonts`) instead of copying them, which is what the installer now does.
+
+**And its second half (2026-12-10): the registry font table.** Putting the files in `drive_c/windows/Fonts` is not
+enough — the family names also have to be *registered*, in
+`HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts`, and the entry has to name a file the prefix can open.
+Measured 2026-12-10 on the same prefix, same h3 runner, same launcher download, same `--disable-gpu` marker: the
+from-nothing baseline registers **682** faces under `\??\unix\usr\share\fonts\...` -- Wine's mirror of the **host's**
+fonts -- and draws **0.00 %**; after the fixup it holds **683** entries under `C:\windows\Fonts\*.ttf` and draws
+**16.84 %** (6 samples out of 6). There is no `unix` device in these prefixes because the installer deletes
+`dosdevices/z:` on purpose (the privacy fix: with it a Windows process can read `/etc/passwd`), so every mirrored
+entry points at something unresolvable. Arms that stayed at 0.00 %: the four 12-09 font hives (`FontCache`,
+`FontProviders`, `FontLink`, `Fonts` -- that `Fonts` export was 1105 bytes, i.e. `reg export` had written an
+almost-empty file, so the table was never actually tested then), `HKLM\Software\Classes`, `HKLM\Software\Wine`,
+`HKLM\Software\Wine\Identity`, `HKCU\Software\Wine`, `...\CurrentVersion\FontLink` on its own, and pinning 254 dlls
+from Microsoft's `m3dsetup`/`dsetup32` DirectX package native in both arch trees.
+
+So the artifact is 60 KB of text, not a prefix image: `core/registry/software_microsoft_windows_nt_currentversion_fonts.reg`
+(the real Windows table, 683 name to `C:\Windows\Fonts\*.ttf` mappings, no Nexon content).
+
+```
+core/golden_prefix.sh export-registry <working-gamedir> \
+    'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts'   # regenerates core/registry/*.reg
+core/start_mabi.sh registry                                     # applies them to an existing prefix
+```
+
+`install_mabi_debian.sh` imports every `core/registry/*.reg` into any prefix it builds from nothing, before the
+host-path scrub, and prints `ok registry fixups imported: N (...)`. A prefix installed before this landed is
+repaired in place by `start_mabi.sh registry` rather than reinstalled.
 
 Every claim above is measured, not eyeballed: `tools/paint_check.py` counts pixels brighter than 150 inside the
 launcher's content rectangle (`xwininfo` + `import -window`). Blank prefixes: 0.00 % bright, frame 1024×**648**

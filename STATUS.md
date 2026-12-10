@@ -3,6 +3,51 @@
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
 
+## 2026-12-10 — blank login page on a from-nothing prefix: the Windows font *table*
+
+Every arm below is the same prefix (a copy of the `default_pfx`+wineboot+scrub skeleton), the same h3 runner, the
+same launcher download, the same `--disable-gpu` marker, measured by `tools/paint_check.py` (fraction of the client
+area that is not the background colour). The baseline is the persistent 0 %: the window maps **unnamed** at
+1432x776, `localdb` is its last log line, and nothing in it ever changes.
+
+| arm | result |
+|---|---|
+| baseline, as the installer builds it | **0.00 %**, unnamed window |
+| + `HKLM\Software\Microsoft\Windows NT` (whole subtree, 700 KB) | **16.84 %** — 6/6 samples |
+| + `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts` alone (the font table, 60 KB text) | **16.84 %** — 6/6 samples |
+| + `...\CurrentVersion\FontLink` alone (83 KB) | no window at all |
+| + the four font hives from the 12-09 probe (`FontCache`, `FontProviders`, `FontLink`, `Fonts`) | 0.00 % — that `Fonts` export was 1105 B, i.e. `reg export` wrote an almost-empty file, so the arm never tested the table |
+| + `HKLM\Software\Classes`, `HKLM\Software\Wine`, `HKLM\Software\Wine\Identity`, `HKCU\Software\Wine` | 0.00 % |
+| + 254 Microsoft DirectX dlls (`m3dsetup`/`dsetup32`) pinned native in both arch trees | 0.00 % — that package is not this box's DirectX, and it is not the gate either |
+
+The font *files* were only half of it, and the entry count is not the variable either: both prefixes carry ~690
+table entries. The gate is the **path form** those entries use.
+
+| prefix | `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts` | paint |
+|---|---|---|
+| `mabi-v112`, the from-nothing baseline | **682** entries point at `\??\unix\usr\share\fonts\...`, 0 at `C:\windows\Fonts` | **0.00 %** |
+| `mabi-e3`, built by `install_mabi_debian.sh` with the fixup imported | **0** host paths, **683** entries at `C:\windows\Fonts\*.ttf` | **16.84 %**, 6/6 samples |
+
+Wine mirrors every face the host has into that table under `\??\unix\...`. A Mabinogi prefix has no `unix` (Z:)
+device: `install_mabi_debian.sh` deletes `dosdevices/z:` on purpose, because while it exists a Windows process can
+walk the host tree and answer "Linux" with one `if exist z:\etc\passwd`. So all 682 of those entries point at
+something the prefix cannot open, and the table Chromium reads has no usable face in it.
+[INFERENCE] that this is why *nothing* paints rather than only the text -- the window maps, the network calls
+finish, the page never draws. The two counts and the paint numbers above are measured.
+
+What ships:
+
+- `core/registry/software_microsoft_windows_nt_currentversion_fonts.reg` (60147 B, no Nexon content: name to
+  `C:\Windows\Fonts\*.ttf` mappings). Regenerate with
+  `core/golden_prefix.sh export-registry <working-gamedir> 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts'`.
+- `core/install_mabi_debian.sh` imports every `core/registry/*.reg` into any prefix it builds from nothing, before
+  the host-path scrub, and prints `ok registry fixups imported: 1 (...)`.
+- `core/start_mabi.sh registry` re-applies them to an existing prefix (it also prints the entry count afterwards), so
+  an installed blank prefix is repaired rather than reinstalled.
+- `--skeleton` (677 MB prefix image) stays as the fast path, but it is no longer what makes the page paint.
+
+End-to-end (`install_mabi_debian.sh` into an empty folder, then `paint_check.py`) was running when this was written.
+
 ## Where things stand
 
 | Area | State |
@@ -11,7 +56,7 @@ and `core/README.md`.
 | `core/start_mabi.sh` (play / stop / status / hud / cap / runner / gpupin / watch / probe) | works against a live prefix |
 | `mabi-launcher.sh` + `ui/` (own window, health check, install job, settings, log, folder setting) | verified in a real browser at `http://127.0.0.1:41788/` |
 | AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` | **published: v1.0.9** (tag `v1.0.9`, `releases/latest`) — 2,152,952 B AppImage, 1,274,878 B `.tar.gz` + `.sha512sum`, built by `./build/appimage.sh v1.0.9` (the version argument is mandatory). It is the first build whose bundled `core/` defaults to `wine-12.0rc1-h4`, with the `dosdevices/d:` fix and the new `directx` / `redist` verbs. Runners live on their own tags: `runner-wine-12.0rc1-h4` / `-h3` / `-h1` |
-| Nexon launcher login window | **solved, on a prefix built from nothing.** Two causes, both script state: (1) 2026-12-04 — Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64`; both scripts had pinned only `system32`, `play` now re-pins both arch trees. (2) 2026-12-09 — the page asks for Arial / Times New Roman / Courier New / **Georgia by family name**, and Wine matches the name stored inside the font file, so a prefix that cannot answer those names maps its window, paints the frame, footer and FPS HUD, and draws no page (unclickable). The installer now fills `drive_c/windows/Fonts` from any Proton build on the box, else from Microsoft's own packages through `core/fetch_corefonts.sh`. Measured with `tools/paint_check.py`: blank ~0.1 % bright, painted 14.6–20.4 %, reproduced on a second box (Ubuntu 24.04.2, GTX 1080) with nothing copied from a working prefix — `dev_notes.md` |
+| Nexon launcher login window | **solved, on a prefix built from nothing.** Three causes, all script state: (1) 2026-12-04 — Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64`; both scripts had pinned only `system32`, `play` now re-pins both arch trees. (2) 2026-12-09 — the page asks for Arial / Times New Roman / Courier New / **Georgia by family name**, and Wine matches the name stored inside the font file, so a prefix without those *files* paints the frame, footer and FPS HUD and no page; the installer fills `drive_c/windows/Fonts` from any Proton build on the box, else from Microsoft's own packages through `core/fetch_corefonts.sh`. (3) 2026-12-10 — the same names also have to be **registered** in the registry font table: `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts` (683 entries on a real Windows install, ~26 from wineboot) is the gate — 0.00 % without it, 16.84 % with it, see the section above. `core/registry/*.reg` + `start_mabi.sh registry` carry it |
 | 16 GB game client in the default folder | downloaded: `pfx/drive_c/Nexon/Library/mabinogi` (16 GB), launcher up and rendering on `GE-Proton11-16` |
 | 3D world once inside the game | **textured on `wine-12.0rc1` as well, 2026-12-06 01:09** — the untextured world is Wine's *builtin* `d3dx9_43` pulling `wined3d` into the client beside DXVK. The fix is **script state now** (`GAME_OWNED` + `link_game_dlls`, landed ~09:00): `status` reports `d3dx9_43 : 2401112 bytes, the client's own Windows copy, pinned native` and every route gets it |
 | wine build in use, today | the **main** prefix records `wine-12.0rc1-h3` (`~/Games/runners`); the from-scratch e2e prefix records `wine-12.0rc1-h4` (`~/Games/ship-runners`: identity + SMBIOS + the Unix environment hidden — 43 environment variables against h3's 155). An existing prefix keeps its recorded build; only a fresh install follows the new default. `identity verify` proves the firmware-table half behaviourally: **6 of 6** claimed SMBIOS strings in `GetSystemFirmwareTable("RSMB")`, no host DMI value, on both builds |

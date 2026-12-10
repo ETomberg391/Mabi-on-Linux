@@ -21,6 +21,7 @@
 #   ./start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi dlls
 #   ./start_mabi.sh identity [show|reset|apply|win10|win11|verify]  the machine identity this prefix answers with
 #   ./start_mabi.sh scrub              rewrite registry values that name this host's filesystem
+#   ./start_mabi.sh registry          import core/registry/ fixups (the fix for a blank login page)
 #   MABI_DLLOVERRIDES='kerberos=;msv1_0='  extra WINEDLLOVERRIDES entries -- the anti-cheat surface A/B
 #                                          (report §12). `status` prints the whole set and `watch` counts
 #                                          the mappings, so a run proves the surface went away rather than
@@ -768,6 +769,9 @@ game_ps() { ps -o pid=,comm= -p "$(game_pids | paste -sd,)" 2>/dev/null | head -
 # at 1432x776 (owner pid = the prefix's own process) while session.log held nothing but two "ntsync"
 # lines -- the DXVK-only test below called that healthy launcher dead and restarted it. Wine publishes the
 # owning process in _NET_WM_PID, which is how the window is tied to *this* prefix and not the other one.
+# Do not match on the window *title*: it is only set once the page has loaded. Measured on the blank and
+# the painting prefix side by side: the painting one is "Nexon Global Launcher", the blank one maps the
+# same 1432x776 window with no name at all -- an empty title is a symptom, never a matcher.
 launcher_window() {
     local line wid geo w h pids pid
     [[ -n ${DISPLAY:-} ]] || return 1
@@ -784,6 +788,17 @@ launcher_window() {
         (( w >= 200 && h >= 150 )) || continue           # skip 1x1 IME/utility windows
         owner=$(xprop -id "$wid" _NET_WM_PID 2>/dev/null)      # "_NET_WM_PID(CARDINAL) = 12345"
         owner=${owner##* }
+        if [[ ! $owner =~ ^[0-9]+$ ]]; then
+            # No usable pid to compare against. A sandboxed runner hides it: Lutris runs wine inside the
+            # flatpak, in its own pid namespace, so X never learns a host pid and _NET_WM_PID comes back
+            # "not found". Measured 2026-12-10: that session paints, and matching on the pid alone called
+            # it dead. Fall back to the window class, which Wine sets from the guest executable name.
+            # Only a second-best proof: a second prefix on the same box would match too.
+            case $line in
+                *'"nexon_client.exe"'*|*'"nexon_launcher.exe"'*|*'"Mabinogi.exe"'*) return 0 ;;
+            esac
+            continue
+        fi
         for pid in $pids; do [[ $owner == "$pid" ]] && return 0; done
     done < <(xwininfo -root -tree 2>/dev/null | grep -E '\("[a-z_0-9]+\.exe"')
     return 1
@@ -1620,6 +1635,34 @@ case $cmd in
     scrub)
         scrub_host_paths
         echo "            $(host_path_count) host-path values left in the hives"
+        ;;
+
+    registry)
+        # The login-page gate, measured 2026-12-10: HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts --
+        # the Windows font table -- is what the launcher's page needs before it paints anything. A from-nothing
+        # prefix draws 0.00% of the client area and never titles its window; import the table and the same
+        # prefix draws 16.84% (tools/paint_check.py, six samples each way, one runner build and one launcher
+        # payload held fixed). FontLink on its own, the other font keys, HKLM\Software\Classes and Microsoft's
+        # DirectX dlls each came back negative. install_mabi_debian.sh imports core/registry/*.reg into every
+        # prefix it builds; this command applies them to a prefix that already exists and is already blank.
+        dir=${0%/*}/registry
+        [[ -d $dir ]] || { echo "registry      : no $dir -- nothing to import" >&2; exit 1; }
+        wine_env "$WINE" wineserver -w >/dev/null 2>&1
+        n=0
+        for f in "$dir"/*.reg; do
+            [[ -f $f ]] || continue
+            mkdir -p "$PREFIX/drive_c/windows/tmp"
+            cp "$f" "$PREFIX/drive_c/windows/tmp/mabi-registry.reg" ||
+                { echo "registry      : cannot stage $f" >&2; exit 1; }
+            out=$(wine_env "$WINE" reg import 'C:\windows\tmp\mabi-registry.reg' 2>&1)
+            rm -f "$PREFIX/drive_c/windows/tmp/mabi-registry.reg"
+            # reg import prints nothing at all when it parses, so any output here is the failure.
+            [[ -z $out ]] || { echo "registry      : $(basename "$f") did not import -- $out" >&2; exit 1; }
+            n=$((n + 1)); echo "registry      : imported $(basename "$f")"
+        done
+        wine_env "$WINE" wineserver -w >/dev/null 2>&1
+        echo "registry      : $n fixup file(s) applied to $PREFIX"
+        echo "            $(wine_env "$WINE" reg query 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' 2>/dev/null | grep -c 'REG_') font entries in the table now"
         ;;
 
     stop)

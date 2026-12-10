@@ -112,6 +112,47 @@ export)
   ok "skeleton: $(du -h "$TARBALL" | cut -f1) -> $TARBALL"
   ;;
 
+# ------------------------------------------------------ export-registry ----
+export-registry)
+  # The whole 677 MB skeleton is not what gates the login page. Measured 2026-12-10 with one runner build and
+  # one launcher payload held fixed: a from-nothing prefix paints 0.00% of the client area, the same prefix
+  # plus HKLM\\Software\\Microsoft\\Windows NT paints 16.84%, and the other arms came back negative (the four
+  # hives on their own: still blank; HKLM\\Software\\Classes: blank; Microsoft's DirectX dlls pinned: blank).
+  # So the reproducible artifact is a text registry subtree, not a prefix image. This writes those .reg files
+  # into core/registry/, install_mabi_debian.sh imports them into every prefix it builds from nothing, and
+  # `start_mabi.sh registry` re-applies them to a prefix that is already installed and blank.
+  #
+  #   core/golden_prefix.sh export-registry <working-gamedir> 'HKLM\Software\Microsoft\Windows NT' ...
+  SRC=${2:?export-registry needs a game folder whose login page paints}; shift 2
+  PFX=$SRC/pfx
+  [[ -d $PFX && -f $PFX/system.reg ]] || { bad "no prefix at $PFX"; exit 1; }
+  (( $# )) || { bad "name at least one subtree, e.g. 'HKLM\\Software\\Microsoft\\Windows NT'"; exit 1; }
+  out=$REPO/core/registry
+  mkdir -p "$out" "$PFX/drive_c/windows/tmp"
+  total=0
+  for sub in "$@"; do
+    slug=$(printf '%s' "${sub#HKLM\\}" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/_/g; s/__*/_/g; s/^_//; s/_$//')
+    rm -f "$PFX/drive_c/windows/tmp/$slug.reg"
+    MABI_GAMEDIR=$SRC "$REPO/core/start_mabi.sh" wine reg export "$sub" "C:\\windows\\tmp\\$slug.reg" >/dev/null 2>&1
+    srcf=$PFX/drive_c/windows/tmp/$slug.reg
+    [[ -s $srcf ]] || { bad "reg export answered nothing for $sub"; continue; }
+    # Wine writes UTF-16LE with a BOM. Commit UTF-8 with CRLF: reviewable in a diff, and `wine reg import`
+    # only takes the header seriously with DOS line endings (measured: an LF-only file imports as a no-op).
+    if [[ $(file -b --mime-encoding "$srcf") == utf-16le ]]; then
+      iconv -f UTF-16LE -t UTF-8 "$srcf" | sed '1s/^\xEF\xBB\xBF//' > "$out/$slug.reg"
+    else
+      cp -f "$srcf" "$out/$slug.reg"
+    fi
+    rm -f "$srcf"
+    grep -q 'Windows Registry Editor Version' "$out/$slug.reg" ||
+      { bad "$sub: exported file has no registry header -- skipping"; rm -f "$out/$slug.reg"; continue; }
+    printf '  ok    %-56s %9s bytes -> core/registry/%s.reg\n' "$sub" "$(stat -c %s "$out/$slug.reg")" "$slug"
+    total=$((total + $(stat -c %s "$out/$slug.reg")))
+  done
+  ok "registry fixups: $(ls "$out" 2>/dev/null | wc -l) file(s), $total bytes total"
+  note "install_mabi_debian.sh imports core/registry/*.reg into any prefix it builds from nothing"
+  ;;
+
 # --------------------------------------------------------------- restore ----
 restore)
   DEST=${2:?restore needs a destination game folder}
