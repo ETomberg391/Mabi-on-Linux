@@ -1195,7 +1195,7 @@ host_path_entries() { # host_path_entries - registry values whose data names thi
                 val = substr(line, p + 1)
                 sub(/^"/, "", val); sub(/"$/, "", val)
                 gsub(/\\\\/, "\\", val)
-                if (index(val, "Z:\\") == 0) next
+                if (substr(val, 1, 3) != "Z:\\" && substr(val, 1, 9) != "\\??\\unix\\") next
                 if (key !~ /[Ff]onts$/ && key !~ /SourceList|InstallProperties|Uninstall/) next
                 kind = (key ~ /[Ff]onts$/) ? "font" : "installer"
                 printf "%s\t%s\t%s\t%s\t%s\n", root, key, name, kind, val
@@ -1203,8 +1203,12 @@ host_path_entries() { # host_path_entries - registry values whose data names thi
         ' "$f"
     done
 }
-host_path_count() { # host_path_count - how many such values are still in the hives
-    grep -c '"Z:\\\\' "$PREFIX/system.reg" "$PREFIX/user.reg" 2>/dev/null |
+host_path_count() { # host_path_count - how many such values are still in the hives.
+    # The same fact has two spellings: Wine's dos-device form `Z:\...` and its object-manager form
+    # `\??\unix\...`. Matching only the first is what let a prefix hold 683 host-path font entries while
+    # every counter here reported zero -- measured 2026-12-10: mabi-v109 blank at 0.00 % with
+    # hostpath=683, while every prefix that paints holds 0 of them.
+    grep -cF -e '"Z:\\' -e '"\\??\\unix\\' "$PREFIX/system.reg" "$PREFIX/user.reg" 2>/dev/null |
         awk -F: '{ s += $NF } END { print s + 0 }'
 }
 scrub_host_paths() { # scrub_host_paths - move those values onto C: and hard-link the files they point at
@@ -1215,13 +1219,13 @@ scrub_host_paths() { # scrub_host_paths - move those values onto C: and hard-lin
     printf 'Windows Registry Editor Version 5.00\n\n' >"$regf"
     while IFS=$'\t' read -r root key name kind val; do
         n=$((n + 1))
-        [[ $val == '\\?\\'* ]] && val=${val:4}
+        [[ ${val:0:4} == '\??\' ]] && val=${val:4}   # object-manager form: \??\unix\... or \??\volume{...}
         printf '[%s\\%s]\n' "$root" "$key" >>"$regf"
         if [[ $kind = installer ]]; then
             pre=''; [[ $val == 'n;1;'* ]] && pre='n;1;'
             printf '"%s"="%sC:\\\\Windows\\\\Installer\\\\"' "$name" "$pre" >>"$regf"
         else
-            src=${val#Z:}; src=${src//\\//}; base=${src##*/}
+            src=${val#Z:}; [[ $src == unix\\* ]] && src=/${src#unix\\}; src=${src//\\//}; base=${src##*/}
             if [[ ! -f $src ]]; then stale=$((stale + 1)); printf '"%s"=-\n\n' "$name" >>"$regf"; continue; fi
             mkdir -p "$dir"
             [[ -e $dir/$base ]] || { ln "$src" "$dir/$base" 2>/dev/null || cp "$src" "$dir/$base"; links=$((links + 1)); }

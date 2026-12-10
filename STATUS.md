@@ -2985,3 +2985,32 @@ on demand. That arm is still open.
 is necessary (0.00 % -> 17.85 % on `mabi-e2e`), but a prefix built from nothing by the current installer can
 still come up blank through a second, hive-borne cause. Until that is isolated, "fresh box paints first try"
 is not verified -- `mabi-v109` is a counterexample produced by this project's own installer on this box.
+
+## 2026-12-10 10:05 -- scrub was blind to Wine's `\??\unix\` font entries (fixed), and that was not the blank cause
+The value-level hive diff between the blank `mabi-v109` and the painting prefixes named one concrete, real
+defect: Wine writes its font mirror as `"@AR PL UKai CN (TrueType)"="\\??\\unix\\usr\\share\\fonts\\..."`, and
+`host_path_entries` skipped anything that did not start with `Z:\` while `host_path_count` grepped only
+`"Z:\\`. So a hardened prefix (whose `z:` unix-root drive the installer deletes on purpose) keeps 683
+font-table entries -- 2049 counting the mirrors -- that point into a filesystem it cannot reach, and every
+counter here said 0. That is exactly the contradiction the second box reported as "28 moved / 16 left /
+status 0".
+
+Fixed: the filter accepts both spellings, the mapping turns `\??\unix\...` into the host path, and
+`host_path_count` counts both. Measured on `mabi-v109`:
+
+    host paths : 2049 registry values moved onto C: (522 font files hard-linked into drive_c/windows/Fonts,
+                 0 dead ones dropped). 0 values still name the host
+    NT font table: hostpath=0 C=689        (the painting prefixes measure C=683..687, hostpath=0)
+    faces in the prefix: 542
+
+The prefix now matches the working ones on the font table and on disk, and the launcher still captures at
+`bright-in-content= 0 (0.00%) -> blank`. So the host-path font table is a fingerprint/hygiene bug worth
+fixing, not the blank-login cause. Remaining known hive differences against e2e (which paints when its hives
+are dropped in): MSI `Installer\Products`/`SourceList`, `Classes\nxl` handler, `Image File Execution
+Options`, `SystemCertificates` + `Software\Wine\HostImportedCertificates` (150 values), `MMDevices` audio
+GUIDs, `WINEBUS`/`wineusb` enums, speech-voice tokens, and `DisplayVersion` 22H2 vs 21H1.
+
+Method note: the earlier `reg export`/`reg import` of `HKLM\Software\Classes` was a **no-op** here (key count
+18067 before and after), so it proved nothing; subtree bisection has to be redone with an import that is
+verified to change the key count. Also: after `reg import` the on-disk hives lag until `wineserver -w`, so
+count hives only after a flush -- reading them immediately showed 683 host paths that were already gone.
