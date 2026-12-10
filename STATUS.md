@@ -54,14 +54,53 @@ host-path entries)` on a good prefix and a `fix core/start_mabi.sh registry` lin
 main prefix), and the install path re-imports the table into any prefix whose values still name host paths, so an
 already-installed prefix heals on the next installer run.
 
+Precise about which arm is which: `mabi-e3` unpacked the **local** `dist/pfx-skeleton.tar.zst` (it is on disk here,
+so step 4 used it; its log says "clearing what the skeleton left"). The from-nothing proof is the arm table above
+(`mabi-v112`/`v118`/`v119`) and, decisively, a second machine -- below.
+
+**Confirmed on a second machine 2026-12-10 (i5-7500 + GTX 1080, repo assets only, no skeleton anywhere on it).**
+Its report: `runner-wine-12.0rc1-h4` fetched from the pinned `runner-*` tag, sha512 verified, 134 MB -> 663 MB; no
+`default_pfx` inside the tarball, so the prefix is plain wineboot; identity + SMBIOS + environment patches present
+in the hives; font table imported; core fonts fetched from Microsoft; 582 font entries; d3d pinned in both arch
+trees; DXVK v3.2-11; 0 host-path values left in the hives; launcher bootstrap 4 files, first run pulled `bin/`
+(321 files / 259 MB). Result: 1824x720 window, **16.70 % bright in the content band -- painted**. dGPU idle at
+2496 MiB on the GTX 1080, DXVK md5-matching the published copies in both bitnesses, no wined3d.
+
+**The one real bug that run exposed, fixed here.** The installer still carried the pre-font-table skeleton gate:
+`bad no prefix skeleton ... a from-nothing prefix starts the launcher but its login page never paints`, and
+`bad this prefix is not expected to paint its login page; re-run with --skeleton`. Both fired on every fresh
+install, both are false now, and `--check` exited **1** ("1 problem(s) found") on a prefix that paints -- which is
+exactly what the launcher window's health check reads, so a working install reported itself broken. Both claims and
+the `fetch_skeleton` download path are gone (a skeleton is never published anyway). Measured after the change:
+`--check` exits 0 with `ok font table registered against C:\windows\Fonts (0 host-path entries)`, and
+`mabi-launcher.sh cli deps` exits 0 with "nothing is missing".
+
+**Pin reference, the comparison the second box asked for.** Nothing in `core/` writes
+`HKCU\Software\Wine\DllOverrides`; the values a prefix ends up with are what ran on it.
+
+| prefix | route | `DllOverrides` |
+|---|---|---|
+| main `pfx` (plays; longest clean session 4h49m) | old installer: winetricks `vcrun2010/2012/2013/2015`, `d3dcompiler_43`, `d3dx9` | **34**: 7 `api-ms-win-crt-*`, `atl100/110/120/140`, `concrt140`, `msvcp100/110/120/140` + `_1`/`_2`/`_atomic_wait`/`_codecvt_ids`, `msvcr100/110/120`, `ucrtbase`, `vccorlib140`, `vcomp100-140`, `vcruntime140` + `_1` -- all `native,builtin`; plus `atiadlxx` and `nvcuda` **disabled** |
+| `mabi-e3` | skeleton unpacked, no winetricks | 34 (same set, inherited with the skeleton) |
+| `mabi-h4e2e` | from nothing, published h4, `--vc-verbs` | 42 |
+| second box | from nothing, published h4, no winetricks | **8**: `d3dcompiler_43 d3dcsx_43 d3dx10_43 d3dx11_43 d3dx9_43 d3dxoml_1 xapo1_5 xaudio1_7` = `native,builtin` -- the DirectX set, written by Nexon's own redist step during first run |
+
+So the 8 on the fresh box is not a missing step in our installer: it runs no winetricks verbs by default and writes
+no overrides at all. What the scripts guarantee is file placement, not registry pins -- `RUNTIME_DLLS`
+(`ucrtbase msvcp140 msvcp140_1 msvcp140_2 msvcp140_codecvt_ids vcruntime140 vcruntime140_1 vccorlib140 concrt140
+msvcr80 msvcr90 msvcr100 msvcr110 msvcr120 msvcr120_app`) is copied into **both** `system32` and `syswow64` on
+every play, and `GAME_OWNED='d3dx9_43'` puts the client's own copy where Wine would otherwise supply its builtin.
+Whether the extra VC/CRT *pins* matter to NGS is untested; the axis to pull is `install_mabi_debian.sh --vc-verbs`,
+and `atiadlxx`/`nvcuda` being `disabled` on this box is historical, not shipped.
+
 ## Where things stand
 
 | Area | State |
 |---|---|
-| `core/install_mabi_debian.sh` (0 → launcher bootstrap) | works; `--check` clean except "no client" (needs a login) |
+| `core/install_mabi_debian.sh` (0 → launcher bootstrap) | works; `--check` exits 0 with no findings on a machine that has no prefix skeleton (it used to fail two false skeleton gates there — see above) |
 | `core/start_mabi.sh` (play / stop / status / hud / cap / runner / gpupin / watch / probe) | works against a live prefix |
 | `mabi-launcher.sh` + `ui/` (own window, health check, install job, settings, log, folder setting) | verified in a real browser at `http://127.0.0.1:41788/` |
-| AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` | **published: v1.0.10** (tag `v1.0.10`, `releases/latest`) — 2,169,336 B AppImage, 1,296,972 B `.tar.gz` + `.sha512sum`, built by `./build/appimage.sh v1.0.10` (the version argument is mandatory). First build that carries `core/registry/*.reg` (the registry font table, the thing that makes a from-nothing prefix paint the login page) and the `registry` repair command; v1.0.9's `wine-12.0rc1-h4` default, `dosdevices/d:` fix and `directx` / `redist` verbs carry over. Runners live on their own tags: `runner-wine-12.0rc1-h4` / `-h3` / `-h1` |
+| AppImage `dist/Mabinogi-Launcher-x86_64.AppImage` | **published: v1.0.11** (tag `v1.0.11`, `releases/latest`) — 2,169,336 B AppImage, 1,296,605 B `.tar.gz` + `.sha512sum`, built by `./build/appimage.sh v1.0.11` (the version argument is mandatory). v1.0.10 carried `core/registry/*.reg` (the registry font table that makes the login page paint on a prefix built from nothing) and the `registry` repair command; v1.0.11 removes the skeleton gates that made a *working* fresh install report itself broken (`--check` and `cli deps` exited 1 on the second machine), and drops the never-published skeleton download. Runners live on their own tags: `runner-wine-12.0rc1-h4` / `-h3` / `-h1` |
 | Nexon launcher login window | **solved, on a prefix built from nothing.** Three causes, all script state: (1) 2026-12-04 — Wine's builtin i386 `d3d9.dll`/`dxgi.dll` in `SysWOW64`; both scripts had pinned only `system32`, `play` now re-pins both arch trees. (2) 2026-12-09 — the page asks for Arial / Times New Roman / Courier New / **Georgia by family name**, and Wine matches the family name stored inside the font file, so a prefix without those *files* paints the frame, footer and FPS HUD and no page; the installer fills `drive_c/windows/Fonts` from any Proton build on the box, else from Microsoft's own packages through `core/fetch_corefonts.sh`. (3) 2026-12-10 — the same names also have to be **registered** in `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts`, and registered against the prefix's own `C:\windows\Fonts\*.ttf`: a fresh prefix carries Wine's mirror of the host's fonts (682 values naming `\??\unix\...`), which draws 0.00 %; the shipped table (683 values, `core/registry/*.reg`) draws 16.84 %, and restoring `dosdevices/z:` changes nothing. `install_mabi_debian.sh` imports it, `--check` reports it, `start_mabi.sh registry` repairs an existing prefix |
 | 16 GB game client in the default folder | downloaded: `pfx/drive_c/Nexon/Library/mabinogi` (16 GB), launcher up and rendering on `GE-Proton11-16` |
 | 3D world once inside the game | **textured on `wine-12.0rc1` as well, 2026-12-06 01:09** — the untextured world is Wine's *builtin* `d3dx9_43` pulling `wined3d` into the client beside DXVK. The fix is **script state now** (`GAME_OWNED` + `link_game_dlls`, landed ~09:00): `status` reports `d3dx9_43 : 2401112 bytes, the client's own Windows copy, pinned native` and every route gets it |

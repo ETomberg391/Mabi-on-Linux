@@ -104,10 +104,11 @@ export)
     printf 'arch\t%s\n' "$(grep -m1 '#arch=' "$PFX"/system.reg 2>/dev/null)"
   } | tee "$MANIFEST" | sed 's/^/  /'
   tar --zstd -tf "$TARBALL" | grep -c 'NexonLauncher/' | sed 's/^/  leftover NexonLauncher entries (want 0): /'
-  # install_mabi_debian.sh's fetch_skeleton saves the asset it downloads as <tarball minus .tar.zst>.manifest
-  # and compares `sha256\t<hash>` from it, so the published pair must never disagree: a stale
-  # <tarball>.manifest next to a new tarball makes every fresh install print "skeleton sha256 mismatch --
-  # removing it" and fall back to the wineboot prefix, which is the path that cannot paint the login page.
+  # The manifest travels beside the tarball as <tarball>.manifest, and `restore` reads it from there, so the pair
+  # must never disagree: a stale manifest next to a new tarball makes every restore print "skeleton sha256
+  # mismatch -- removing it". A skeleton is local tooling and is never published -- the one this box captured
+  # carried the launcher payload and a login session -- and an install without one paints all the same, because
+  # the login page turns on with core/registry/*.reg (see export-registry below).
   cp -f "$MANIFEST" "$TARBALL.manifest"
   ok "skeleton: $(du -h "$TARBALL" | cut -f1) -> $TARBALL"
   ;;

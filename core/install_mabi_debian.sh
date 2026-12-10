@@ -694,42 +694,6 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
   ok "$name installed"
 }
 
-fetch_skeleton() { # fetch_skeleton <path> - the verified prefix skeleton, published as a release asset.
-  # Same candidate order as the runner, same reason: MABI_SKELETON_URL for a mirror or a private host, then
-  # a dedicated pfx-skeleton tag (a pin that never moves), then this project's newest release. The manifest
-  # golden_prefix.sh export writes travels beside it, and restore reads it from <tarball minus .tar.zst>.manifest,
-  # so fetching both is what makes a downloaded skeleton sha256-checked instead of taken on trust.
-  local path=$1 name=pfx-skeleton.tar.zst base url probe
-  local urls=()
-  base=https://github.com/ETomberg391/Mabi-on-Linux/releases
-  if [ -n "${MABI_SKELETON_URL:-}" ]; then urls=("$MABI_SKELETON_URL"); else
-    urls=("$base/download/pfx-skeleton/$name" "$base/latest/download/$name")
-  fi
-  url=''
-  for probe in "${urls[@]}"; do
-    curl -fsIL -m 30 -o /dev/null "$probe" && { url=$probe; break; }
-  done
-  [ -n "$url" ] || { note "no published prefix skeleton at: ${urls[*]}"; return 1; }
-  ok "published asset: $url"
-  mkdir -p "${path%/*}"
-  note "downloading $url (602 MB)"
-  curl -fsSL --retry 3 -m 3600 -o "$path.part" "$url" && mv "$path.part" "$path" ||
-    { rm -f "$path.part"; bad "download failed: $url"; return 1; }
-  if curl -fsSL -m 60 -o "${path%.tar.zst}.manifest" "$url.manifest"; then
-    if grep -qs " $(basename "$path")\$" "${path%.tar.zst}.manifest"; then
-      (cd "${path%/*}" && sha256sum -c "$(basename "$path").manifest" >/dev/null 2>&1)
-    fi
-    want=$(sed -n 's/^sha256\t//p' "${path%.tar.zst}.manifest" 2>/dev/null)
-    if [ -n "$want" ] && [ "$want" = "$(sha256sum "$path" | cut -d' ' -f1)" ]; then
-      ok "sha256 verified against the release manifest"
-    else
-      bad "skeleton sha256 mismatch -- removing it"; rm -f "$path" "${path%.tar.zst}.manifest"; return 1
-    fi
-  else
-    note "no manifest asset reachable; size $(stat -c %s "$path") bytes"
-  fi
-  return 0
-}
 fetch_runner "$RUNNER_NAME" || die "could not install $RUNNER_NAME"
 # A published runner carries its own DXVK copies, which is what makes it one download instead of two. Resolve
 # the GPU build to the wine build itself when it ships them -- unless --gpu-build named something else, which
@@ -789,21 +753,16 @@ fi
 
 # ------------------------------------------------------------------ 4 prefix
 say "4/6  prefix"
-# The prefix skeleton is load-bearing, not a convenience. Measured 2026-12-10 with one runner build and one
-# launcher payload held fixed (wine-12.0rc1-h1, nexon_client.exe md5 21bf97bc16ce, 310 files):
-#   prefix restored from dist/pfx-skeleton.tar.zst -> login page paints (20.29% bright in the client area)
-#   prefix built from nothing by the same runner  -> 0.00%, window maps, page never finishes
-# The skeleton's hives on their own, dropped onto a from-nothing prefix, carry the cure, so say up front
-# whether a skeleton is reachable instead of letting a user wait on a prefix that cannot paint.
+# A prefix skeleton is optional now: a local speed-up, nothing more. Measured 2026-12-10 with one runner build and
+# one launcher payload held fixed, what decides whether the login page paints is the registry font table -- a prefix
+# whose HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts names faces inside its own C:\windows\Fonts paints
+# (16.84% of the client area), one carrying Wine's mirror of the host's fonts under \??\unix\... does not (0.00%),
+# with or without a skeleton and with or without dosdevices/z:. Step 4 imports core/registry/*.reg to supply that
+# table and --check reports it, so "no skeleton on disk" is no longer a fault -- it is the published path. A
+# skeleton is also never published: the one this box captured held the launcher payload and a login session.
 SKELETON=${SKELETON:-$REPO/dist/pfx-skeleton.tar.zst}
 if [ -f "$SKELETON" ]; then
-  ok "prefix skeleton on disk: ${SKELETON##*/} ($(numfmt --to=iec "$(stat -c %s "$SKELETON")"))"
-elif curl -fsIL -m 30 -o /dev/null "${MABI_SKELETON_URL:-https://github.com/ETomberg391/Mabi-on-Linux/releases/download/pfx-skeleton/pfx-skeleton.tar.zst}"; then
-  note "no skeleton on disk, but the published asset answers -- step 4 will download it (~650 MB)"
-else
-  bad "no prefix skeleton on disk and none published: a from-nothing prefix starts the launcher but its login page never paints"
-  fix "pass --skeleton <pfx-skeleton.tar.zst>, or publish one: core/golden_prefix.sh export on a prefix whose page paints, then attach the tarball to the pfx-skeleton release tag"
-  [ "$CHECK_ONLY" = 1 ] && PROBLEMS=$((PROBLEMS + 1))
+  ok "prefix skeleton on disk: ${SKELETON##*/} ($(numfmt --to=iec "$(stat -c %s "$SKELETON")")) -- step 4 will use it"
 fi
 if [ -f "$PREFIX/system.reg" ]; then
   ok "prefix exists: $PREFIX"
@@ -815,38 +774,34 @@ else
     printf '\n%d problem(s) found; fix them and re-run without --check\n' "$((PROBLEMS + 1))" >&2
     exit 1
   fi
-  # Two ways to get a prefix, and the default is no longer the from-nothing one.
+  # Two ways to get a prefix. Both end up painting; the difference is only how much has to be downloaded.
   #
-  # A prefix built by wineboot (or seeded from the build's default_pfx) boots, starts the launcher,
-  # creates the login window at the right geometry, and never paints the page: `create_window => main`
-  # fires, the local `nxl://` tooltip page finishes, `did-finish-load main` never does, and the coreapp
-  # then exits with code 0 -- no crash, no dump. Measured against a byte-identical launcher payload
-  # (309 files, md5-equal), identical argv and environment, and six transplant arms that all came back
-  # negative: GE's default hives; ProgramData/Nexon + AppData/Local/{Temp,dxvk}; Common Files/Microsoft
-  # Shared/VC + redist/; the Electron profile with cookies and Local Storage; the patch blob plus the
-  # MSI/DirectX residue; the whole 16 GB client tree by symlink. The anti-cheat service is STOPPED in
-  # the prefix that works (sc query NGS -> STATE 1), so it is not the gate either. What is left is the
-  # Windows state the working prefix's own hives and system tree carry, which wineboot does not produce.
+  # A prefix built by wineboot (seeded from the build's default_pfx, then booted) needs one thing that wineboot
+  # does not produce: a Windows font table that names files the prefix can open. Without it the launcher boots,
+  # maps the login window at the right geometry, finishes its local `nxl://` page, and paints nothing -- 0.00% of
+  # the client area, `create_window => main` firing and `did-finish-load main` never doing so, the coreapp then
+  # exiting with code 0, no crash and no dump. Every arm that chased that blind came back negative (GE's default
+  # hives, ProgramData/Nexon + AppData/Local/{Temp,dxvk}, Common Files/Microsoft Shared/VC + redist/, the Electron
+  # profile, the patch blob plus the MSI/DirectX residue, the 16 GB client tree by symlink, Microsoft's DirectX
+  # dlls pinned native, restoring dosdevices/z:). The arm that worked was importing
+  # HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts (683 values naming C:\windows\Fonts\*.ttf against the
+  # 682 the fresh prefix inherits naming \??\unix\usr\share\fonts\...).
   #
-  # So the default unpacks a skeleton captured from a prefix whose login page does paint
-  # (core/golden_prefix.sh export), with the game content, the launcher runtime, the login session and
-  # every log stripped out -- Nexon's installer and the launcher's own first run still supply all of
-  # their bytes. --no-skeleton keeps the from-nothing path for A/B runs.
+  # So: a locally captured skeleton (core/golden_prefix.sh export) is unpacked when one happens to be on disk,
+  # because it skips the boot and the downloads; otherwise the prefix is built from nothing and step 4 imports
+  # core/registry/*.reg. Both paths were measured painting -- 16.84% on this box, 16.70% on a second machine.
   SKELETON=${SKELETON:-$REPO/dist/pfx-skeleton.tar.zst}
   USE_SKELETON=0
   if [ "${NO_SKELETON:-0}" != 1 ]; then
-    [ -f "$SKELETON" ] || fetch_skeleton "$SKELETON"
     [ -f "$SKELETON" ] && USE_SKELETON=1
   fi
   if [ "$USE_SKELETON" = 1 ]; then
     note "restoring $PREFIX from the verified prefix skeleton ${SKELETON##*/}"
     GOLDEN_TARBALL=$SKELETON GOLDEN_RUNNER=$RUNNER "$REPO/core/golden_prefix.sh" restore "$GAMEDIR" || die "skeleton restore failed"
   else
-    note "no prefix skeleton available, so this prefix is built from nothing. Measured: from nothing the"
-    note "launcher window maps but the page never paints (0.00%), and the same runner paints (20.29%) on a"
-    note "skeleton prefix. The Microsoft-named font faces installed in step 4 are necessary -- a prefix"
-    note "without them is blank too -- but they are not what closes this gap. Expect a blank login window."
-    bad "this prefix is not expected to paint its login page; re-run with --skeleton <tarball> for a working install"
+    note "no prefix skeleton on this box, so the prefix is built from nothing -- the published path: the"
+    note "default_pfx seed, wineboot, then core/registry/*.reg, which carries the registry font table the login"
+    note "page needs. Measured: 16.84% bright on this box, 16.70% on a second machine, no skeleton involved."
     SEED=$RUNNER/files/share/default_pfx
     if [ -d "$SEED" ]; then
       note "seeding $PREFIX from $RUNNER_NAME's default_pfx, then booting it"
