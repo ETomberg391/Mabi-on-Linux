@@ -3256,3 +3256,38 @@ answers `none`; `directx --check` output above is the main prefix unchanged.
 Still open on that box, unchanged: no long in-game timer yet (the 22m44s…4h49m28s samples are all the main box,
 main account, mouse with two macros), and its GPU is a GTX 1080 with no NVIDIA-specific testing beyond it
 working.
+
+## 2026-12-11 — **13 h in game, no kick**, on the second box, from a from-nothing v1.0.15 install
+
+User-reported, checked this morning: the second machine (Ryzen 5 5600 desktop, GTX 1080) with every mabi folder
+removed took one file (the v1.0.15 AppImage, right-click → *Allow Executing*), used the window's Install path
+(runner download + fresh prefix), logged in, **cancelled** the launcher's DirectX / VC++ window, went in game,
+sat there overnight and was **still in game after ~13 hours**. Main account.
+
+That replaces **4h49m28s** (main box, `wine-12.0rc1-h1`, 2026-12-06 20:02:26 → 2026-12-07 00:51:54) as the
+longest clean session this project has seen, and it is the first long sample that is: on a **second machine**,
+on a prefix **built from nothing by the shipped installer**, and on the **shipped h4 runner** (the earlier
+long runs were h1/h2 builds on the main box).
+
+Not controlled, stated plainly:
+
+- ~13 h is remembered, not measured: no `start_mabi.sh watch` census was running on that box, so there is no
+  `ngs-watch-*.csv`, no BlackCipher log cut and no verdict-burst check. Next sample there should start the
+  watcher (`./Mabinogi-Launcher.AppImage cli watch 5`) so the number is a file, not a memory.
+- Idle-ish: the character was left sitting. The 4h49m run was also largely idle, so the comparison is fair, but
+  it says nothing about active play.
+- Account: main, as in every long sample. Mouse macros on that box: unknown (the macros live in the mouse on the
+  main box; whether the second box used the same mouse was not recorded).
+- The prefix is h4-built, so this is also the first long sample of the `h4` hardening set (identity + SMBIOS +
+  withheld Unix environment) rather than h1/h2.
+
+One thing that fell out of it, worth recording because it contradicts our own guard: that fresh prefix answers
+the **default profile** `aero15-2019` — GIGABYTE AERO 15 X9, BIOS `FB11C`, a 2019 Coffee Lake-H laptop board —
+while its own `CentralProcessor\0` publishes an **AMD Ryzen 5 5600** (Family 25 Model 33). That is exactly the
+board/CPU disagreement `identity use` refuses when a *person* picks a profile, drawn automatically by the
+default, and 13 hours of game produced nothing from it. So: no evidence that SMBIOS/CPU agreement affects kick
+timing in either direction, and no reason to think the mismatch was harmless either.
+
+Recommendation for that box, without touching the running sample: if it gets restarted, `identity list` there
+will name `asrock-b550m-zen3` as the matching machine, and `identity use asrock-b550m-zen3` makes the answer
+self-consistent before the next timed run. Keep the current session untouched: it is the best sample we have.

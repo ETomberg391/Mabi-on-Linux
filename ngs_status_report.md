@@ -1039,3 +1039,39 @@ as lowercase `client.exe`, so `pgrep -f 'Client.exe'` printed "none" while the c
 and this client writes **no `*.log` file** at all — the only text file is `appdata/errorlog.txt`, whose 180 bytes
 date to 2020-06-15. A kick is therefore a process disappearance, a crash is `errorlog.txt` growing, and the
 watchers now watch exactly those two things.
+
+## 24. 2026-12-11 — ~13 h in game on the second box, from-nothing v1.0.15 install, no kick
+
+Reported by the user on 2026-12-11 morning; measured nothing on our side (see the caveat). Second machine:
+Ryzen 5 5600 desktop, GTX 1080. Every mabi folder had been deleted first. One file was used: the **v1.0.15**
+AppImage (right-click → *Allow Executing*, run). The window's Install path fetched the h4 runner and built the
+prefix; login worked; the launcher's DirectX / VC++ window was **cancelled** rather than allowed; the game came
+up and was **still in game ~13 hours later**, main account.
+
+| session | build | box | prefix origin | length | verdict |
+|---|---|---|---|---|---|
+| this one | h4 (v1.0.15 scripts) | second (Ryzen 5 5600 / GTX 1080) | from nothing, shipped installer | **~13 h** | still in, no kick reported |
+| R00-baseline | h1 | main (i7-9750H / RTX 2070) | main `pfx` | 4h49m28s | ended on the client's own terms, no revocation |
+| h2 spread | h2 | main | main `pfx` | 22m44s / ~30m / 1h55m / 2h36m / 4h49m28s | one verdict-burst kick at 22m44s |
+| wine 10 / 11 | unhardened | main | — | 27m58s / 43m21s / 95m30s; 5m56s … 12m29s | shorter, unhardened |
+
+Caveats, in order of how much they matter:
+
+1. **Remembered, not recorded.** No `start_mabi.sh watch` census ran on that box, so there is no
+   `logs/ngs-watch-*.csv`, no BlackCipher log cut, and no check for the `verdict` burst that marked the 22m44s
+   kick. The next run on that box should start `cli watch 5` first so the number is a file.
+2. **Idle-ish**, character left sitting — the same shape as the 4h49m run, so the two are comparable, but
+   neither speaks to active play.
+3. **Account: main**, as in every long sample. **Mouse macros on that box: not recorded.** The macro axis is
+   still only varied on the main box (the macros live in the mouse there).
+4. **First long sample of h4**, and the first on a prefix the shipped installer built from nothing — the two
+   variables that matter most for shipping, and both now have a long session behind them.
+
+Side finding, and it cuts against our own guard: that prefix answers the default machine profile
+`aero15-2019` (GIGABYTE AERO 15 X9, BIOS `FB11C`, a 2019 Coffee Lake-H laptop board) while its CPU string is an
+**AMD Ryzen 5 5600** (Family 25 Model 33). `identity use` refuses that pairing when a person picks it, and the
+default draws it anyway. 13 hours came of it with nothing, so there is still **no evidence either way** that
+SMBIOS/CPU agreement moves kick timing. On a restart there, `identity use asrock-b550m-zen3` makes the answer
+self-consistent; the running session is left alone because it is the best sample we have.
+
+Breaks NGS: unknown — this section changes no configuration. It records an outcome.

@@ -2,9 +2,16 @@
 
 ## Summary
 
-One wine-12 run survived **4h49m28s in world with no revocation** (2026-12-06 20:02:26 → 2026-12-07 00:51:54,
-pid 1780115, census `logs/ngs-watch-20261206-201715.csv` + `logs/ngs-watch-20261206-234009.csv`). It ended when
-the **client** closed its own connections, not when the server cut them (see the ordering test in step 6).
+**~13 h in game with no kick** is the current best, reported 2026-12-11: second machine (Ryzen 5 5600 desktop,
+GTX 1080), a prefix built from nothing by the **v1.0.15** installer on the **h4** runner, main account, the
+launcher's DirectX window cancelled, character left sitting. No watcher ran on that box, so it is a remembered
+number and **not** a new measured baseline — but it is the first long session on a second machine and the first
+on a from-scratch shipped install, which is what the release path has to be able to do.
+
+The best **measured** run survived **4h49m28s in world with no revocation** (2026-12-06 20:02:26 →
+2026-12-07 00:51:54, pid 1780115, census `logs/ngs-watch-20261206-201715.csv` +
+`logs/ngs-watch-20261206-234009.csv`). It ended when the **client** closed its own connections, not when the
+server cut them (see the ordering test in step 6).
 Every previous wine-12/wine-11 session was cut in the 5–25 min band (measured cut 21m16s, both game `:8002` and chat `:11021`
 endpoints disappearing in the same 2 s socket sample, no local crash). Between the 08:06 cut run and this one,
 **seven things changed**, so the survival is unattributed. This file turns those seven into one-variable-per-
@@ -12,8 +19,6 @@ session tests. Judge each session against the reference numbers: cut at **21m16s
 all-time best before that run **95m30s** (wine-10, unhardened), baseline now **4h49m28s**. A session cut under
 ~25 min by revocation means the variable you flipped matters; a session that survives ≥60 min means no effect
 was detected for that variable — both are results, record both.
-
-Only `wine-12.0rc1-h1` (and the `h2` build described at the end) is in scope. No wine-10 or wine-11 sessions.
 
 ## How the `Breaks NGS:` field works
 
