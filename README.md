@@ -221,6 +221,20 @@ set an override that cannot outlive the command.
 | the page says *launcher not answering* | the server already went down with the window or the Close button; start it again |
 | `Run` starts wine and nothing paints | the session-keys handoff did not happen (launcher started from a headless session, e.g. ssh): check that `$GAMEDIR/logs/web/env` has `DISPLAY` or `WAYLAND_DISPLAY` |
 | the window maps, the HUD paints, but the page body stays empty and nothing in it is clickable | the prefix has no font whose **family** is `Arial` / `Times New Roman` / `Courier New` / `Georgia`. `install` fetches them from Microsoft (`core/fetch_corefonts.sh`, on your machine, under Microsoft's EULA) and `play` prints the exact command; renaming Liberation or Noto files to those names does **not** fix it, because matching reads the family inside the file |
+### The launcher's own DirectX / VC++ offer: press Cancel
+
+After the client finishes downloading, the launcher pops a window offering to install DirectX and the Visual C++
+runtimes. **Cancel it.** That step is `dxwsetup.exe`, and it cannot finish under Wine: its first call is inseng's
+`RegisterInstallEngineCallback`, which no Wine build exports, so the window just sits there — 48 minutes in one
+measured run, three sockets open, no progress — and clicking Play later lands on a Nexon Security window saying
+*"An Error has occured while loading imports. Wrong DLL present."*
+
+Cancelling loses nothing, because this project places the runtime itself: the VC++/UCRT copies come from the wine
+build, the `d3dx9` / `d3dcsx` set from `core/fetch_directx.sh`, and every name the client imports is answered by a
+Microsoft copy or by a Wine builtin. `core/start_mabi.sh directx --check` prints which is which, and
+`core/start_mabi.sh directx` is the command to run if Play really does report *Wrong DLL present*. Measured
+2026-12-10 on a second box (Ryzen 5 5600, a from-nothing v1.0.14 install off one AppImage): allowing that window
+froze it, cancelling it went in-game on the first attempt.
 
 ## Repository layout
 

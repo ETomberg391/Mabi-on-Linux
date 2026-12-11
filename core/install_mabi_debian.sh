@@ -1151,6 +1151,17 @@ fi
     else
       ok "every DirectX name the client imports is a real Microsoft copy in this prefix"
     fi
+  # What to do when the launcher later offers to install DirectX / VC++ (it does, once the client has
+  # downloaded): Cancel, not Install. That step is `dxwsetup.exe`, and it cannot finish under Wine at all --
+  # its first call is inseng's RegisterInstallEngineCallback, exported by neither setupapi.dll nor inseng.dll
+  # in any build we ship, so it parks (48 min in ntsync_schedule) instead of failing. Measured again
+  # 2026-12-10 on the second box: a from-nothing v1.0.14 install (Ryzen 5 5600) went in-game on the first
+  # attempt with that window cancelled, and froze when it was allowed.
+  note "when the launcher offers to install DirectX / VC++ after the download: cancel that window, do not install"
+  note "  that step is dxwsetup.exe and cannot finish under Wine (inseng RegisterInstallEngineCallback is"
+  note "  exported by nothing we ship); every name the client imports is answered here already, by a"
+  note "  Microsoft copy or by a Wine builtin. 2026-12-10, second box: allowed it and the launcher froze,"
+  note "  cancelled it and the game came up on the first attempt"
   fi
 # The verbs above put Microsoft's UCRT/MSVCP copies into the prefix, and on those the launcher's
 # Electron coreapp dies inside its own startup (4 MiB stack overflow, 0xc00000fd, right after the

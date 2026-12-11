@@ -2229,7 +2229,7 @@ case $cmd in
         else echo "  winetricks: $RUNNER has none (vanilla builds carry no protonfixes/); the VC++ dlls come from the build itself, and core/fetch_directx.sh fetches an upstream winetricks when a verb is needed"
         fi
         rd=$(redist_state)
-        [[ $rd = none ]] || echo "redist      : launcher redist step $rd -- the DirectX runtime it fetches is what PLAY imports; 'directx --check' shows what this prefix holds, 'directx' places it from Microsoft's own package"
+        [[ $rd = none ]] || echo "redist      : launcher redist step $rd -- cancel that window in the launcher; it cannot finish under Wine (no inseng RegisterInstallEngineCallback). 'directx --check' shows what this prefix holds, 'directx' places it from Microsoft's own package"
         echo "dll trees   : $(tree_drift) in system32/syswow64 -- a healthy prefix is mostly links into $RUNNER"
         echo "prefix      : $PREFIX ($(du -sh "$PREFIX" 2>/dev/null | cut -f1))"
         o=$(env_oneoff); [[ -n $o ]] && echo "one-off     : $o (from the environment, nothing saved)"
@@ -2643,8 +2643,12 @@ case $cmd in
         echo "redist : $st"
         [[ $st == none ]] ||
             echo "  procs  : $(game_pids 'nexon_agent\.exe|dxwsetup\.exe|dsetup32\.exe' | paste -sd' ')"
-        [[ $st == stuck* ]] &&
-            echo "  fix    : core/start_mabi.sh stop, then core/start_mabi.sh directx --check, then directx"
+        [[ $st == stuck* ]] && {
+            echo "  fix    : cancel the launcher's DirectX / VC++ window (it cannot finish under Wine), then"
+            echo "           core/start_mabi.sh stop, core/start_mabi.sh directx --check, then directx"
+            echo "           -- 2026-12-10 on the second box, a from-nothing install went in-game first attempt"
+            echo "             with that window cancelled, and froze when it was allowed"
+        }
         # Nexon's own DirectX installer writes why it failed into drive_c/windows/logs/DXError.log, and no user
         # ever finds that file. The line that matters on a box where the step is wedged:
         #   dxwsetup.cpp:76 CDXWSetup::CDXWSetup - Failed API: RegisterInstallEngineCallback() (0x80004001)

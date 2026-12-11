@@ -3214,3 +3214,45 @@ Built as **v1.0.14** (`build/appimage.sh v1.0.14` → `dist/Mabinogi-Launcher-x8
 `MABI_GAMEDIR=/tmp/no-such-folder APPIMAGE_EXTRACT_AND_RUN=1 dist/Mabinogi-Launcher-x86_64.AppImage cli identity list`
 answered with the six shipped profiles resolved out of `…/appimage_extracted_…/core/identities/` — and `list`
 needs no prefix, so that works on a box that has never installed anything.
+
+## 2026-12-10 — second box from nothing on v1.0.14: in game first attempt; the launcher's DirectX offer is the trap
+
+User-reported run on the second machine (Ryzen 5 5600 desktop): every mabi folder removed, then one file — the
+v1.0.14 AppImage, right-click → *Allow Executing*, run — the window's Install path (runner download + fresh
+prefix), and the game came up on the **first** attempt. First end-to-end pass of the
+"one AppImage → install → play" route on a box that had nothing of the project on it; the earlier second-box
+passes began from a checkout or a copied prefix.
+
+The one thing that went wrong is Nexon's step, not ours: after the client download the launcher offers to
+install DirectX and the Visual C++ runtimes. **Allowing it froze the launcher; cancelling it went straight
+through.** Cancelling is safe because the prefix already answers those names — the VC++/UCRT copies come from
+the wine build, `d3dx9`/`d3dcsx` from `fetch_directx.sh`, and most of the eight resolve to Wine builtins that
+this project has run in game for hours. Read on the main prefix a minute later:
+
+```
+d3dx9_43   system32:MS 2401112B   syswow64:link<builtin>
+d3dcsx_43  system32:MS 1907552B   syswow64:MS 1868128B
+d3dcompiler_43 / d3dx10_43 / d3dx11_43 / xaudio2_7 / xactengine3_7 / xapofx1_5   link<builtin> both trees
+```
+
+Root cause is already on record above: `dxwsetup.exe`'s first call is inseng's `RegisterInstallEngineCallback`,
+exported by neither `setupapi.dll` nor `inseng.dll` in any build we ship, so the step parks (48 min in
+`ntsync_schedule`, three sockets) rather than failing. What was missing was that the *user* had to discover the
+Cancel button, so it is now said out loud:
+
+- `install_mabi_debian.sh` closes the DirectX check with `when the launcher offers to install DirectX / VC++
+  after the download: cancel that window, do not install`, and a line saying whether this prefix already answers
+  every name the client imports.
+- `status`'s `redist` line, and the `redist` subcommand's `fix` block, say to cancel that window and name the
+  missing export instead of implying a network problem.
+- `README.md` has a named subsection (*The launcher's own DirectX / VC++ offer: press Cancel*) and
+  `core/README.md` has a troubleshooting row beside the WinLicense one.
+
+Verified after the edits: `bash -n` clean on `core/start_mabi.sh` and `core/install_mabi_debian.sh`;
+`install_mabi_debian.sh --check --dir ~/Games/mabi-e3` prints `7 DirectX runtime name(s) absent here, or
+answered by a Wine builtin` followed by the new cancel lines; `start_mabi.sh redist` on an idle prefix still
+answers `none`; `directx --check` output above is the main prefix unchanged.
+
+Still open on that box, unchanged: no long in-game timer yet (the 22m44s…4h49m28s samples are all the main box,
+main account, mouse with two macros), and its GPU is a GTX 1080 with no NVIDIA-specific testing beyond it
+working.
