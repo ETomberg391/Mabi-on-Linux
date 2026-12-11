@@ -2,11 +2,14 @@
 
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
-Released: **v1.0.15** — the launcher's DirectX / VC++ offer has to be cancelled, and the installer, `status`,
-`redist` and both READMEs now say so (v1.0.14 added the machine profiles: `identity list|use|new`, the Settings
-dropdown, the CPU guard). Headline number: **~13 h in game with no kick** on the second machine, from a prefix
-the shipped installer built from nothing on the h4 runner (last section of this file); the best *measured* run
-stays 4h49m28s, and `HANDOFF-v1.0.12.md` is the last shareable write-up.
+Released: **v1.0.16** — a GPU fault now reports as one (`gpu faults :` in `status`, `xid`/`dev_lost` in the census,
+a block in every `ngs_snapshot`, `session.log` rotated instead of wiped), a fresh prefix draws the identity profile
+that fits its CPU, and `identity verify` runs anywhere because the probes ship in the AppImage (v1.0.15: cancel the
+launcher's DirectX/VC++ offer; v1.0.14: `identity list|use|new`, the Settings dropdown, the CPU guard). Headline
+numbers: **~13 h in game with no kick** on the second machine (user-reported, from-nothing prefix, h4 runner) and
+the longest **measured** run now **5h04m06s** — the third box (GTX 860M) after `options cheap`, 836 census rows,
+zero socket teardowns, zero kernel faults. `notes_to_devs.md` is that box's shareable write-up, answered item by
+item at its end.
 
 ## 2026-12-10 — blank login page on a from-nothing prefix: the Windows font *table*
 
@@ -3386,3 +3389,18 @@ Not changed, deliberately: `MABI_DLLOVERRIDES='d3d9=b'` stays a diagnostic route
 for a kick-timing baseline (it maps `wined3d` + `opengl32` into the client); `USERNAME` / `C:\users\<unix name>`
 stays the host's Unix login on every prefix, which the report itself calls an accepted baseline rather than a
 regression.
+
+## 2026-12-11 — v1.0.16 published, payload verified
+
+`build/appimage.sh v1.0.16` → `dist/Mabinogi-Launcher-x86_64.AppImage` (2 226 680 B, sha256
+`648889c5…667eb`) and the `.tar.gz` (1 360 123 B, `254cb051…b0ea`), plus `.sha512sum` sidecars, released as
+`v1.0.16`. Checked out of the built file, not the checkout:
+
+- `--appimage-extract` then `ls core/probe` → `smbscan32.exe`, `smbscan64.exe`; `ls core/identities` includes
+  `dell-precision-m4800.env`; `cat version` → `v1.0.16`; 14 hits for the new helper names
+  (`gpu_pin_gate dxvk_device gpu_fault_count ident_default rotate_log`).
+- the payload's own `core/start_mabi.sh identity verify` against this box's prefix, with a `logs/` copy of the
+  probes also present: it used the payload probe (no `probe: building` line) in 3.65 s and printed
+  `6 of 6 claimed SMBIOS strings … via x86_64` and `… via i386 (what the 32-bit client sees)`, no host DMI value.
+- offline backup `~/Documents/Mabi_hold` refreshed: repo cloned at the new HEAD, `releases/v1.0.16/` holds both
+  assets + both `.sha512sum` sidecars (`sha512sum -c` → `OK` for both) and `NOTES.md`; 699 MB total.
