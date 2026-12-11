@@ -3293,3 +3293,96 @@ timing in either direction, and no reason to think the mismatch was harmless eit
 Recommendation for that box, without touching the running sample: if it gets restarted, `identity list` there
 will name `asrock-b550m-zen3` as the matching machine, and `identity use asrock-b550m-zen3` makes the answer
 self-consistent before the next timed run. Keep the current session untouched: it is the best sample we have.
+
+## 2026-12-11 — third box (i7-4785T / **GTX 860M**, Ubuntu 26.04): two render faults, one game-side fix, **5h04m measured**
+
+`notes_to_devs.md` came back from that box with the full write-up; the project-relevant facts:
+
+- Install path worked from one v1.0.15 AppImage on a brand-new Ubuntu 26.04 (Wayland/GNOME, no repo checkout):
+  runner + prefix fetched, login painted, download completed, DirectX/VC++ window cancelled as documented.
+  No blank-login problem at all — the font-table fix from 2026-12-10 carried.
+- `client.exe` then **froze at Start game**. Two separate faults, one per GPU stack, neither of them the prefix:
+  NVK (Mesa 26.2.4, nouveau) died inside DXVK's own built-in pipeline creation
+  (`Failed to create built-in graphics pipeline: -13`, `Exception on CS thread!` → the CS thread is gone, so every
+  later D3D9 call blocks and nothing ever crashes); after switching to NVIDIA **580.196.07** (the last driver
+  branch that supports Maxwell), the kernel logged `Xid 13` shader exceptions against `pid=… name=client.exe`
+  50 s in and DXVK answered `VK_ERROR_DEVICE_LOST` x19. `vkcube` runs clean, the launcher's D3D11 GPU process runs
+  clean, and the client's own DXVK shader cache was 0 bytes — so the fault is in this game's shaders on GM107, not
+  in the card, not in our dll pins and not in the prefix.
+- **The fix is game-side and touched no renderer, prefix or identity:** `stop`, `start_mabi.sh options cheap`,
+  `Run`. That is `HKCU\Software\Nexon\Mabinogi`: `NoEffectOption 0→1`, `UseGlowEffect 1→0`, `Shadow 2→0`,
+  `UseWholeEffect 1→0`, `UseFootStepEffect 1→0`, `ReflectionDetail 2→0`, the two `Others*Effect`, and three
+  `*NameShow` keys. In world, HUD painting, 34 % GPU util at 789 MiB of 2 GiB, and the box is CPU-bound
+  (`load 10`: 94 % of one core) at 2.2 GHz, which matches our own single-thread finding.
+- **Longest instrumented session on the project: 5h04m06s, no kick, no GPU fault** — `client.exe` pid 457927,
+  836 census rows with `game=1` in every one, the game/chat/reporting endpoints present in 836/836 rows, **zero**
+  `CLOSE_WAIT`/`FIN_WAIT`/`LAST_ACK` in 184 528 socket samples, VRAM flat at ~1.04 GiB, `majflt` +70 over 5 h.
+  Read honestly, it is an *idle* session (`majflt` proves it), so it is a floor for a played one. Ordering against
+  our other samples: **~13 h** (second box, user-reported, no census) > **5h04m** (this box, fully instrumented,
+  so the longest *measured* run) > **4h49m28s** (main box, h1, measured).
+- Its own hardening audit, re-run after the driver install flipped the PRIME pin gate on: guest block 38 variables
+  with none of the Unix names, 0 `wined3d`/`opengl32` mappings in the client, 0 `VkLayer` mappings, `DXGI: Hiding
+  actual GPU` active, 0 registry host paths, disk serial drawn rather than host (`lsblk` disagrees with `status`),
+  unix-root hidden. Two gaps it found and what is now done about them: the guest block still carries
+  `WINECONFIGDIR/WINEDATADIR/WINEDLLDIR0/WINEHOMEDIR/WINELOADER` + `WINEUSERNAME` with real host paths
+  (unremovable — see the next section), and `identity verify` could not run there at all.
+- Anti-cheat delta for that box: only the option keys moved. Runner, DXVK pins (md5-matched), dll overrides,
+  identity profile and GPU dlls were unchanged, so its kick timer stays comparable to ours. Two deltas were never
+  exercised by an idle 5 h: the `aero15-2019`-next-to-Haswell contradiction (now fixed by default) and the missing
+  `/dev/ntsync`.
+
+## 2026-12-11 — the six tooling defects that report raised, and what changed
+
+All of them are in `core/start_mabi.sh`; each was checked by running the command on this box.
+
+1. **`status` invented a "no GPU" verdict.** `dxvk device` took `tail -1` of DXVK's `Found device:` list — the last
+   adapter *enumerated*, which is Mesa's llvmpipe on any box that installs `lvp_icd`. A healthy GTX 860M read
+   `CPU-rendered - the Vulkan ICD for your GPU is missing; the game will not run` two lines under its own
+   `Creating device:` block, and that is what sent the player down a dead end. It now reads the adapter under
+   `Creating device:` plus its `Driver:` line (`dxvk_device`), falling back to the last *hardware* `Found device:`.
+   Verified here: `dxvk device : NVIDIA GeForce RTX 2070 with Max-Q Design (NVIDIA 595.104.2)`.
+2. **`gpu pin` printed a static lie.** It named the PRIME/ICD pins even on a box where the gate was off, and even
+   though two of them never reach the guest block. `wine_env` and `status` now share one gate (`gpu_pin_gate`), and
+   status prints `applied on this box -> <resolved list>` or `not applied here (no /dev/nvidiactl, no
+   libGLX_nvidia)`.
+3. **`dGPU :` was blank without `nvidia-smi`**, which reads as broken on a nouveau box. It now names the reason and
+   points at `vulkaninfo --summary`.
+4. **Nothing anywhere captured a GPU fault,** so a driver fault was indistinguishable from a Nexon kick. Added:
+   `gpu_fault_count` (kernel `Xid` count from `journalctl -k -b`, `VK_ERROR_DEVICE_LOST` / `Exception on CS thread`
+   count from the session log) into `status` (`gpu faults :` line), into `ngs_snapshot` (a named block, with the
+   pids the kernel blamed), and two new `watch` columns `xid`/`dev_lost` fed by a `journalctl -k -f` sidecar
+   (`*-xid.txt`). Verified: header has 27 columns, sidecar created, `gpu faults : none this boot (0 kernel Xid, 0
+   DEVICE_LOST in session.log)` on this box.
+5. **`session.log` was truncated on every `play`,** which is how the first fault's evidence disappeared. `rotate_log`
+   keeps `session.log`, `.1`, `.2`, `.3`.
+6. **The identity default contradicted that CPU** (a 2019 GIGABYTE BIOS next to `Family 6 Model 60`, `status`
+   printing `cpu match : MISMATCH`), and no shipped profile fitted Haswell. Added
+   `core/identities/dell-precision-m4800.env` (Dell Inc. / Precision M4800 / BIOS A17) and made a fresh prefix draw
+   the *shipped* profile whose `MATCH_CPU` agrees with the CPU it reports (`ident_default`), with `aero15-2019`
+   still the fallback. Matrix checked by hand: Model 60 and `i7-4700HQ` → `dell-precision-m4800`; Model 158 and
+   `i7-9750H` → `aero15-2019` (verified boxes unchanged); Ryzen 5 5600 → `asrock-b550m-zen3`, which also clears the
+   second box's contradiction; Model 142 → fallback.
+7. **Guest-environment host paths** (`WINECONFIGDIR … WINELOADER`, `WINEUSERNAME`): *not* strippable the way the
+   report suggested — `build/wine-12.0rc1-env.patch` already records the measurement that gating that set off kills
+   a brand-new prefix at `could not load kernel32.dll, status c0000135`, because `loader.c` reads
+   `WINESYSTEMDLLPATH` back out of the same block. So instead of pretending coverage, `status` gained a `guest env`
+   line naming the seven carriers next to the registry count. Verified: `guest env   : WINECONFIGDIR WINEDATADIR
+   WINEDLLDIR0 WINEHOMEDIR WINELOADER WINEPREFIX WINEUSERNAME`.
+8. **`identity verify` could not run on an AppImage box** (no mingw), leaving the SMBIOS half of the story
+   unverifiable exactly where it mattered. The probes are now **built and shipped**: `core/probe/smbscan64.exe`
+   (PE32+) and `core/probe/smbscan32.exe` (PE32), tracked in git, carried by the AppImage through `cp -a core`, and
+   `identity verify` prefers them over any local copy, checks **one probe per arch** (the i386 one is what the
+   32-bit client sees), and still falls back to building from `build/probe/smbscan.c` in a checkout. Verified:
+   `6 of 6 claimed SMBIOS strings … via x86_64` and `… via i386 (what the 32-bit client sees)`, both with no host
+   DMI value in the table.
+9. **Its documentation correction of *us*, accepted:** the comment claiming `VK_LOADER_LAYERS_DISABLE` and
+   `VK_LOADER_DRIVERS_SELECT` "have never been live" was wrong. They never reach the *guest* block, but
+   `libvulkan.so.1` is a host library reading the inherited Unix environment, which is what `wine_env` sets — and
+   the box's own audit (0 `VkLayer` mappings inside the live client) proves it. The comment in `wine_env` now says
+   that, and the guest-visible trio (`DXVK_FILTER_DEVICE_NAME`, `__NV_*`, `__GLX_*`) stays in the patch allow-list
+   for the reason that actually holds.
+
+Not changed, deliberately: `MABI_DLLOVERRIDES='d3d9=b'` stays a diagnostic route and is documented as unsuitable
+for a kick-timing baseline (it maps `wined3d` + `opengl32` into the client); `USERNAME` / `C:\users\<unix name>`
+stays the host's Unix login on every prefix, which the report itself calls an accepted baseline rather than a
+regression.

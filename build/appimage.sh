@@ -55,14 +55,18 @@ if command -v gcc >/dev/null 2>&1; then
   gcc -O2 -o "$ROOT/mabi-webview" "$ROOT/webview.c" -ldl || die "could not compile webview.c"
 fi
 cp -a "$ROOT/core" "$APPDIR/core"
-# `identity verify` compiles build/probe/smbscan.c on the machine that runs it, so the payload has to carry
-# the source: an AppImage without it could only answer "no probe and no mingw", and a fresh box has neither.
-# The .exe stays out of the payload and out of git (.gitignore build/probe/*.exe) -- it is built into the
-# prefix's logs/ on demand, which is where wine_env can run it.
+# `identity verify` asks a Windows process what GetSystemFirmwareTable really says, so the payload has to carry a
+# probe. Both arches ship prebuilt under core/probe/ (they arrive with the `cp -a core` above and are tracked in
+# git): a fresh box has no mingw, and until now the command could only answer "no smbscan64.exe and no mingw to
+# build it" there, which left the SMBIOS half of the identity story unverifiable on exactly the machines the
+# AppImage is for. The .c goes in as well so a checkout can still rebuild it; build/probe/*.exe stays ignored.
 if ls "$ROOT"/build/probe/*.c >/dev/null 2>&1; then
   mkdir -p "$APPDIR/build/probe" && cp "$ROOT"/build/probe/*.c "$APPDIR/build/probe/"
 else
-  printf 'note: no build/probe/*.c in this checkout - identity verify will not be able to build its probe\n'
+  printf 'note: no build/probe/*.c in this checkout - identity verify will run only the prebuilt core/probe copies\n'
+fi
+if [ ! -x "$APPDIR/core/probe/smbscan64.exe" ]; then
+  printf 'note: core/probe/smbscan64.exe missing - identity verify will have to build its probe on the target box\n'
 fi
 # core/ collects scratch logs while it is being developed; they are not part of the product.
 rm -f "$APPDIR/core/nexon_updater_stdout.log" "$APPDIR/core/nexon_updater_stderr.log"

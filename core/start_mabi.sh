@@ -181,6 +181,16 @@ ARGS=(${MABI_ARGS:---no-sandbox --disable-gpu-sandbox --disable-features=Calcula
 # Chrome_InProcGpuThread) and the launcher window vanishes seconds after "Loading Nexon Launcher".
 ENVF="$GAMEDIR/mabi.env"
 LOG="$GAMEDIR/logs/session.log"   # one log per game folder: two prefixes on one box must not overwrite each other's session
+# A freeze or a GPU fault is diagnosed out of this file, and `play` truncates it: on the GM107M box the first
+# failure's DXVK block (`Failed to create built-in graphics pipeline: -13`) was gone before the second attempt
+# even started, so only the second fault survived to be read at all. Keep the last three attempts.
+rotate_log() { # rotate_log - $LOG -> $LOG.1 -> .2 -> .3, newest first, before a session overwrites it
+    local i n=3
+    [[ -f $LOG && -s $LOG ]] || return 0
+    rm -f "$LOG.$n"
+    for ((i = n - 1; i >= 1; i--)); do [[ -f $LOG.$i ]] && mv -f "$LOG.$i" "$LOG.$((i + 1))"; done
+    mv -f "$LOG" "$LOG.1"
+}
 # `export MABI_GAMEDIR=... MABI_RUNNER=...` is how an A/B is driven, but an export left behind in an
 # interactive shell silently moves every later run to another prefix and another wine build: the saved
 # config keeps saying one pair while the session is another. Name what is inherited, so a run can never
@@ -346,7 +356,27 @@ ident_profile() { # ident_profile -> the machine profile this game folder uses; 
     # per game folder and two game folders can answer as two different computers.
     local p=${MABI_IDENTITY:-}
     [[ -n $p ]] || p=$(ident_get PROFILE)
-    printf '%s' "${p:-$IDENT_DEFAULT_PROFILE}"; }
+    printf '%s' "${p:-$(ident_default)}"; }
+# The shipped default used to be one fixed machine -- the 2019 Coffee Lake-H laptop every verified session here
+# has run on -- which on a 2014 Haswell laptop puts a 2019 GIGABYTE BIOS next to `Family 6 Model 60`. That is the
+# exact contradiction `identity use` refuses when a person chooses it, drawn automatically by the default: read on
+# the GM107M box 2026-12-11 as `cpu match : MISMATCH`. A fresh prefix now draws the shipped profile whose
+# MATCH_CPU agrees with the CPU it sees, and keeps aero15-2019 when nothing fits, so an unknown CPU still gets a
+# complete table from a real machine rather than none. Existing prefixes are untouched: their PROFILE line is
+# already written, and `identity use` still overrules both.
+ident_default() { # ident_default -> the shipped profile that fits the CPU this prefix reports
+    local cpu f n m
+    [[ -z ${MABI_IDENTITY:-} ]] || { printf '%s' "$MABI_IDENTITY"; return 0; }
+    [[ -f $PREFIX/system.reg ]] || { printf '%s' "$IDENT_DEFAULT_PROFILE"; return 0; }
+    cpu=$(identity_cpu_string)
+    if [[ -n $cpu ]]; then
+        for f in "${0%/*}"/identities/*.env; do
+            [[ -f $f ]] || continue
+            m=$(sed -n 's/^MATCH_CPU=//p' "$f" | head -1)
+            [[ -n $m ]] && grep -Eq "$m" <<<"$cpu" && { n=${f##*/}; printf '%s' "${n%.env}"; return 0; }
+        done
+    fi
+    printf '%s' "$IDENT_DEFAULT_PROFILE"; }
 profile_file() { # profile_file NAME -> the file behind a profile, the game folder's own first. Names are
     # filtered to [A-Za-z0-9._-] because they come from a UI dropdown as well as a terminal.
     local d n=${1//[^A-Za-z0-9._-]/}
@@ -782,21 +812,47 @@ identity_verify() { # identity_verify - ask a Windows process what the firmware 
     # GetSystemFirmwareTable("RSMB") out of this host's DMI data: build/probe/smbscan.c shows what a client
     # sees, so the comparison has to be made there and not in the hive. Every claimed string has to appear in
     # the table, and every real value of this machine has to be absent from it.
-    local root exe src want host f bad=0 gone=0 n=0 out
+    #
+    # The probes ship prebuilt under core/probe/ (i386 and x86_64, ~45 KB each). They used to be compiled on
+    # the machine that ran this command, which left the AppImage's actual audience - a fresh box with no mingw -
+    # able to read only "no smbscan64.exe and no mingw to build it" (GM107M box, 2026-12-11), so the SMBIOS half
+    # of the identity story was unverifiable exactly where it mattered. Building from source stays as the
+    # checkout route, and MABI_PROBE=/path/to/exe still overrides everything.
+    #
+    # Both arches are checked when both are present: the game client is 32-bit, so the i386 answer is the one
+    # BlackCipher reads, and WOW6432Node is a separate view of the hive.
+    local root src probe p64='' p32=''
     root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-    exe=${MABI_PROBE:-$GAMEDIR/logs/smbscan64.exe}; src=$root/build/probe/smbscan.c
-    if [[ ! -x $exe ]]; then
-        if [[ ! -f $src ]]; then
-            echo "  probe   : no $exe and no source at $src -- this payload does not carry it. Run from a checkout, or point MABI_PROBE at a smbscan64.exe"
-            return 1
-        fi
+    src=$root/build/probe/smbscan.c
+    # one probe per arch, first candidate wins: the same probe usually exists in three places (the prefix's
+    # logs/, the payload's core/probe/, a checkout's build/probe/), and checking it twice says nothing new.
+    for probe in "${MABI_PROBE:-}" "${0%/*}/probe/smbscan64.exe" "$root/build/probe/smbscan64.exe" \
+                 "$GAMEDIR/logs/smbscan64.exe" "${0%/*}/probe/smbscan32.exe" \
+                 "$root/build/probe/smbscan32.exe" "$GAMEDIR/logs/smbscan32.exe"; do
+        [[ -x $probe ]] || continue
+        case $probe in *32.exe) [[ -n $p32 ]] || p32=$probe;; *) [[ -n $p64 ]] || p64=$probe;; esac
+    done
+    if [[ -z $p64$p32 ]]; then
+        [[ -f $src ]] ||
+            { echo "  probe   : no smbscan exe and no source at $src -- run from a checkout, or set MABI_PROBE=/path/to/smbscan64.exe"; return 1; }
         command -v x86_64-w64-mingw32-gcc >/dev/null ||
-            { echo "  probe   : no $exe and no mingw to build it -- sudo apt-get install -y gcc-mingw-w64-x86-64, or set MABI_PROBE=/path/to/smbscan64.exe"; return 1; }
-        x86_64-w64-mingw32-gcc -O2 -s -Wno-multichar -o "$exe" "$src" || { echo "  probe   : build failed"; return 1; }
-        echo "  probe   : built $exe"
+            { echo "  probe   : no smbscan exe and no mingw to build it -- sudo apt-get install -y gcc-mingw-w64-x86-64, or set MABI_PROBE=/path/to/smbscan64.exe"; return 1; }
+        x86_64-w64-mingw32-gcc -O2 -s -Wno-multichar -o "$GAMEDIR/logs/smbscan64.exe" "$src" ||
+            { echo "  probe   : build failed"; return 1; }
+        p64=$GAMEDIR/logs/smbscan64.exe
+        echo "  probe   : built $p64"
     fi
+    local bad=0
+    for probe in $p64 $p32; do
+        [[ -n $probe ]] && { identity_verify_one "$probe" || bad=$((bad + 1)); }
+    done
+    ((bad)) && return 1; return 0
+}
+identity_verify_one() { # identity_verify_one <exe> - one arch's answer, checked against the claimed table
+    local exe=$1 out want host f bad=0 gone=0 n=0 arch
     out=$(wine_env "$WINE" "$exe" 2>/dev/null | tr -d '\r')
     [[ -n $out ]] || { echo "  probe   : $exe answered nothing"; return 1; }
+    case $exe in *32.exe) arch='i386 (what the 32-bit client sees)';; *) arch='x86_64';; esac
     while IFS= read -r want; do
         [[ -n $want ]] || continue
         n=$((n + 1))
@@ -810,8 +866,8 @@ identity_verify() { # identity_verify - ask a Windows process what the firmware 
         grep -qF -- "$host" <<<"$out" &&
             { echo "  LEAK    : the table still carries this host's ${f##*/} = \"$host\""; bad=$((bad + 1)); }
     done
-    printf 'firmware    : %s of %s claimed SMBIOS strings present in GetSystemFirmwareTable("RSMB")%s\n' \
-        "$gone" "$n" "$( ((bad)) && echo '  -- PROBLEM, see above' || echo '  (and no host DMI value in it)')"
+    printf 'firmware    : %s of %s claimed SMBIOS strings in GetSystemFirmwareTable("RSMB") via %s%s\n' \
+        "$gone" "$n" "$arch" "$( ((bad)) && echo '  -- PROBLEM, see above' || echo '  (and no host DMI value in it)')"
     ((bad)) && return 1; return 0
 }
 
@@ -1321,6 +1377,47 @@ host_path_count() { # host_path_count - how many such values are still in the hi
     grep -cF -e '"Z:\\' -e '"\\??\\unix\\' "$PREFIX/system.reg" "$PREFIX/user.reg" 2>/dev/null |
         awk -F: '{ s += $NF } END { print s + 0 }'
 }
+# --- what the GPU actually did, read out of the session log and the kernel ---------------------
+# dxvk_device - the adapter DXVK created its device on, not the last one it enumerated. `Found device:` lists
+# every adapter and DXVK follows it with `Skipping: Software driver`, so the tail of that list is Mesa's
+# llvmpipe on any box that installs lvp_icd. Reading it that way told a healthy NVIDIA box (GM107M, 2026-12-11)
+# that its Vulkan ICD was missing, two lines below the log's own `Creating device:` / `NVIDIA GeForce GTX 860M:`
+# / `Driver: NVK`, and the player spent the afternoon chasing a prefix that was fine.
+dxvk_device() { # dxvk_device -> "adapter (driver)" from $LOG; empty when nothing has run yet
+    local name drv
+    name=$(sed -n '/Creating device:/{n;s/^info:[[:space:]]*//;s/:[[:space:]]*$//;p}' "$LOG" 2>/dev/null | tail -1)
+    drv=$(sed -n '/Creating device:/,$p' "$LOG" 2>/dev/null |
+          sed -n 's/^info:[[:space:]]*Driver[[:space:]]*:[[:space:]]*//p' | head -1)
+    if [[ -n $name ]]; then printf '%s%s' "$name" "${drv:+ ($drv)}"; return 0; fi
+    sed -n 's/^info:[[:space:]]*Found device: //p' "$LOG" 2>/dev/null |
+        grep -viE 'llvmpipe|lavapipe|swiftshader|softpipe|virtio|gfxstream' | tail -1
+}
+# gpu_fault_count - "<kernel Xid> <DXVK DEVICE_LOST/CS-thread>". A driver fault and a Nexon kick are identical
+# in the process table -- the picture stops, the client disappears minutes later -- and only these two sources
+# separate them: the kernel prints Xid lines carrying `pid=… name=client.exe`, DXVK answers with
+# VK_ERROR_DEVICE_LOST. `journalctl -k` needs no root on a stock Ubuntu; when the journal is not readable the
+# count comes back n/a, and the callers say so rather than claiming zero.
+gpu_fault_count() {
+    local j x='' d
+    if command -v journalctl >/dev/null 2>&1; then
+        j=$(journalctl -k -b --no-pager 2>/dev/null)
+        [[ -n $j ]] && x=$(grep -c 'Xid' <<<"$j")
+    fi
+    d=$(grep -c 'VK_ERROR_DEVICE_LOST\|Exception on CS thread' "$LOG" 2>/dev/null)
+    printf '%s %s' "${x:-n/a}" "${d:-0}"
+}
+# guest_env_host_paths - the host-path carrier `host paths :` does not look at. The registry is counted and
+# scrubbed, but Wine hands every Windows process WINECONFIGDIR / WINEDATADIR / WINEDLLDIR0 / WINEHOMEDIR /
+# WINELOADER / WINEPREFIX / WINEUSERNAME with real host paths in them (as `\??\unix\home\<user>\...` once
+# dosdevices/z: is unmounted). They cannot simply be dropped the way the Unix import was:
+# build/wine-12.0rc1-env.patch records the measurement -- dlls/ntdll/loader.c reads WINESYSTEMDLLPATH back out
+# of that same block, and gating the set off leaves a brand-new prefix dead at `could not load kernel32.dll,
+# status c0000135`. So report them, and stop `host paths : 0` from reading as full coverage.
+guest_env_host_paths() {
+    wine_env "$WINE" cmd /c set 2>/dev/null | tr -d '\r' |
+        sed -n 's/^\(WINECONFIGDIR\|WINEDATADIR\|WINEDLLDIR0\|WINEHOMEDIR\|WINELOADER\|WINEPREFIX\|WINESYSTEMDLLPATH\|WINEUSERNAME\)=.*/\1/p' |
+        sort -u | tr '\n' ' '
+}
 scrub_host_paths() { # scrub_host_paths - move those values onto C: and hard-link the files they point at
     local regf="$GAMEDIR/logs/host-paths.reg" root key name kind val src base
     local dir="$PREFIX/drive_c/windows/Fonts" n=0 links=0 stale=0 out
@@ -1410,6 +1507,13 @@ dll_overrides() { # dll_overrides - the names that must be native, plus MABI_DLL
     printf 'winemenubuilder.exe=d%s%s%s%s' "${ovr:+;$ovr=n}" "${vc:+;$vc=n,b}" ';atiadlxx=;nvcuda=' \
         "${extra:+;$extra}"
 }
+# One gate, two readers. wine_env applies the pins and `status` reports them; printing a fixed pin list when the
+# gate is off is how a nouveau box got told it was running NVIDIA filters (GM107M, 2026-12-11).
+gpu_pin_gate() { # gpu_pin_gate -> 0 when this box has an NVIDIA driver: the device node or its loader library,
+    # never lspci, so a VM that has the driver installed still reads as NVIDIA
+    [[ -e /dev/nvidiactl ]] || ldconfig -p 2>/dev/null | grep -q 'libGLX_nvidia'; }
+gpu_pin_list() { # gpu_pin_list -> the pins the gate applies, as one line, for the status report
+    printf '%s' "__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia __VK_LAYER_NV_optimus=NVIDIA_only VK_LOADER_DRIVERS_SELECT='*nvidia*' DXVK_FILTER_DEVICE_NAME=NVIDIA"; }
 wine_env() { # wine_env - the environment every Wine process in this prefix gets
     export_toggles
     # No DXVK_STATE_CACHE_PATH: it does nothing in this build. Measured with `DXVK_STATE_CACHE_PATH=$GAMEDIR/GLCache`
@@ -1427,14 +1531,16 @@ wine_env() { # wine_env - the environment every Wine process in this prefix gets
     # Intel-only box `DXVK_FILTER_DEVICE_NAME=NVIDIA` hides the one GPU there is, so nothing renders. Detection is
     # the driver's device node or its loader library, not lspci, so a VM with the driver installed still reads as
     # NVIDIA. The AMD/Intel route is still untested by this project; the gate only guarantees no vendor filter runs.
-    # Measured 2026-12-11, and it changes what two of these names do: the hardened h-series runners import nothing
-    # from the Unix environment (build/wine-12.0rc1-env.patch, WINE_HIDE_ENV on by default) and keep only a short
-    # list, so `wine cmd /c set` inside an h3/h4 prefix shows DXVK_FILTER_DEVICE_NAME and the three __NV/__GLX
-    # names but **no VK_LOADER_DRIVERS_SELECT and no VK_LOADER_LAYERS_DISABLE**. So the ICD filter has never been
-    # live, and the implicit-layer disable has never been live either - which is why Mesa's device-select layer
-    # still maps into Client.exe in the process census. Fixing that means keeping those two names in the patch and
-    # shipping a new runner build; until then only the names below have any effect.
-    if [[ -e /dev/nvidiactl ]] || ldconfig -p 2>/dev/null | grep -q 'libGLX_nvidia'; then
+    # Measured 2026-12-11 on the GM107M box, and this corrects what the comment here used to claim. The h-series
+    # runners import nothing from the Unix environment into the *guest* block (build/wine-12.0rc1-env.patch,
+    # WINE_HIDE_ENV on by default), so `wine cmd /c set` in an h3/h4 prefix never lists VK_LOADER_DRIVERS_SELECT
+    # or VK_LOADER_LAYERS_DISABLE. That does not make them dead: libvulkan.so.1 is a host library and reads the
+    # inherited Unix environment -- exactly what wine_env sets -- so the implicit-layer disable and the ICD
+    # filter ARE live. The audit proved it: 0 VkLayer mappings inside the live client, and the census no longer
+    # shows libVkLayer_MESA_device_select.so in it. What has to be guest-visible, because DXVK reads it with
+    # GetEnvironmentVariable, is DXVK_FILTER_DEVICE_NAME (and the __NV/__GLX trio), and those stay in the
+    # patch's allow-list for exactly that reason.
+    if gpu_pin_gate; then
         gpupins=(__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia
                  __VK_LAYER_NV_optimus=NVIDIA_only VK_LOADER_DRIVERS_SELECT='*nvidia*'
                  DXVK_FILTER_DEVICE_NAME=NVIDIA)
@@ -1494,6 +1600,14 @@ ngs_snapshot() { # reads w_start / w_game / w_game_end / w_launcher_end / w_last
         fi
         echo; echo "last 20 lines of $(basename "$LOG"):"; tail -20 "$LOG" 2>/dev/null
         echo; echo "err: lines in $(basename "$LOG"): $(grep -c '^err:' "$LOG" 2>/dev/null)"
+        echo; echo "GPU fault or Nexon kick (the two look the same in the process table):"
+        read -r sx sd < <(gpu_fault_count)
+        echo "  kernel Xid this boot: $sx"
+        journalctl -k -b --no-pager 2>/dev/null | grep -o 'pid=[0-9]*, name=[^,]*' |
+            sort | uniq -c | sed 's/^/    /'
+        echo "  DEVICE_LOST / CS-thread lines in $(basename "$LOG"): $sd"
+        grep -o 'Failed to create built-in graphics pipeline: [-0-9]*\|VK_ERROR_DEVICE_LOST' "$LOG" 2>/dev/null |
+            sort | uniq -c | sed 's/^/    /'
     } >"$stem.txt"
 }
 
@@ -1729,6 +1843,7 @@ case $cmd in
         echo "launching $EXE"
         echo "  wine $WINE ($("$WINE" --version 2>/dev/null))"
         o=$(env_oneoff); [[ -n $o ]] && echo "  one-off from the environment, nothing saved: $o"
+        rotate_log
         wine_env setsid "$WINE" "$EXE" "${ARGS[@]}" >"$LOG" 2>&1 </dev/null &
         # A live nexon_client.exe proves nothing: the Chromium children outlive a dead browser process,
         # and a windowless launcher sits there for minutes looking alive. What proves the launcher came up
@@ -2008,7 +2123,7 @@ case $cmd in
         # 6 h default; seconds or 15m/1h/2h -- 'watch 10 3600' is a one-hour probe
         cd "$GAMEDIR/logs" || die "no $GAMEDIR/logs"
         out=ngs-watch-$(date +%Y%m%d-%H%M%S)
-        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,bc_bytes,ngs_service,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age,sw_subopt,d3d_reset,gpu_mhz,gpu_util,majflt,swap_mb,cpu_cores\n' >"$out.csv"
+        printf 'epoch,launcher_s,game_s,procs,launcher_ui,game,launcher,bc_bytes,ngs_service,other_prefix,bc_mods,g_threads,g_tcp,g_sockets,aes_procs,g_peers,g_surfaces,cs_age,sw_subopt,d3d_reset,gpu_mhz,gpu_util,majflt,swap_mb,cpu_cores,xid,dev_lost\n' >"$out.csv"
         echo "watching $(basename "$PREFIX") every ${interval}s -> logs/$out.csv (+ $out-sockets.txt at 2s) (${limit}s, or until everything exits, or Ctrl-C)"
         w_start='' w_game='' w_game_end='' w_launcher_end='' w_lastps='' gprev=0 snaps=0 w_played=0
         w_t0=$(date +%s) w_warned=''
@@ -2028,6 +2143,13 @@ case $cmd in
               sleep 2
           done ) &
         sockpid=$!
+        # Kernel GPU faults on the census timeline. Xid lines naming `name=client.exe` say the driver dropped
+        # the client's context, which no other column here can see: on the GM107M box the census read a clean
+        # session right up to the freeze while the kernel logged three Xid 13 shader exceptions and DXVK logged
+        # 19 VK_ERROR_DEVICE_LOST lines. Read-only, host side, invisible to the game.
+        ( journalctl -k -f --no-pager 2>/dev/null | grep --line-buffered -E 'Xid|Graphics Exception' \
+              >>"$out-xid.txt" ) &
+        xidpid=$!
         end=$((SECONDS + limit))
         while (( SECONDS < end )); do
             sleep "$interval"
@@ -2117,6 +2239,9 @@ case $cmd in
             majflt=$(awk '/^pgmajfault/{print $2}' /proc/vmstat 2>/dev/null)
             swap_mb=$(awk '/^SwapTotal/{t=$2}/^SwapFree/{f=$2}END{print int((t-f)/1024)}' /proc/meminfo 2>/dev/null)
             majflt=${majflt:-0} swap_mb=${swap_mb:-0}
+            # GPU fault counters, same cumulative caveat as the swap counters: read the delta between rows.
+            xidn=$(wc -l <"$out-xid.txt" 2>/dev/null); xidn=${xidn:-0}
+            dlost=$(grep -c 'VK_ERROR_DEVICE_LOST\|Exception on CS thread' "$LOG" 2>/dev/null); dlost=${dlost:-0}
             # CPU as cores busy over the interval, not as accumulated ticks. The question a launcher frozen at
             # 0.2 fps asks is "still working, or stuck", and a sum of per-process utime+stime cannot answer it:
             # that number is dominated by processes that were already old when the sample began (wineserver
@@ -2129,14 +2254,14 @@ case $cmd in
                 cores=$(awk -v d="$dt" -v i="$interval" -v hz="$hz" 'BEGIN{printf "%.2f", d/(i*hz)}')
             else cores=0; fi
             pticks=${ticks:-0}
-            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
+            printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date +%s)" "$(( $(date +%s) - w_start ))" \
                 "$([[ -n $w_game ]] && echo "$(( $(date +%s) - w_game ))" || echo -1)" \
                 "$(printf '%s\n' $pids | wc -l)" "$(launcher_window && echo 1 || echo 0)" \
                 "$g" "$(game_pids "$LAUNCHER_ROLE" | grep -c .)" \
                 "$acbytes" "$(ngs_running && echo 1 || echo 0)" \
                 "$([[ -n $(other_sessions) ]] && echo 1 || echo 0)" \
                 "$bcmods" "$gthreads" "$gtcp" "$gsocks" "$aes" "$gpeers" "$gsurf" "$csage" \
-                "$subopt" "$dreset" "$gmhz" "$gutil" "$majflt" "$swap_mb" "$cores" >>"$out.csv"
+                "$subopt" "$dreset" "$gmhz" "$gutil" "$majflt" "$swap_mb" "$cores" "$xidn" "$dlost" >>"$out.csv"
             if (( gprev > 0 && g == 0 )); then          # the game client just died: that is the kick
                 w_game_end=$(date +%s); snaps=$((snaps + 1))
                 ngs_snapshot "$out-$snaps"
@@ -2156,8 +2281,8 @@ case $cmd in
         else
             echo "  $rows rows in $(( $(date +%s) - w_t0 ))s"
         fi
-        kill "$sockpid" 2>/dev/null
-        echo "ended: logs/$out.csv $out-sockets.txt $(ls "$out"-*.txt 2>/dev/null | tr '\n' ' ')"
+        kill "$sockpid" "$xidpid" 2>/dev/null
+        echo "ended: $(ls "$out.csv" "$out"-*.txt 2>/dev/null | tr '\n' ' ')"
         ;;
 
     probe)
@@ -2249,15 +2374,28 @@ case $cmd in
         echo "NGS service : $(ngs_installed && (ngs_running && echo "running (pid $(pgrep -x NGService.exe | tr '\n' ' '))" || echo "not running (BlackCipher runs without it)") || echo 'not installed -- Nexon own installer registers it when the game installs, nothing here ships or owes it')"
         other=$(other_sessions)
         [[ -z $other ]] || echo "other prefix: $other"
-        echo "dGPU        : $(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null)"
-        # Which adapter DXVK actually chose last session, because llvmpipe is a legal answer and a
-        # game-breaking one: it means the GPU driver's Vulkan ICD is not installed.
-        dev=$(sed -n 's/^info:[[:space:]]*Found device: //p' "$LOG" 2>/dev/null | tail -1)
+        dgpu=$(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null)
+        echo "dGPU        : ${dgpu:-nvidia-smi absent -- no NVIDIA driver tooling on this box; vulkaninfo --summary shows what Vulkan sees}"
+        # Which adapter DXVK actually built its device on, and what the GPU did about it. Both lines carry a
+        # verdict, so both have to name their evidence: the adapter comes from DXVK's `Creating device:` and not
+        # from the tail of `Found device:` (that misread called a working GTX 860M "CPU-rendered, the game will
+        # not run"), and the fault line is the kernel's Xid count against DXVK's own DEVICE_LOST reaction --
+        # which is how a driver fault stops being mistaken for a Nexon kick.
+        dev=$(dxvk_device)
         if [[ -n $dev ]]; then
           echo "dxvk device : $dev"
-          if [[ $dev == *llvmpipe* || $dev == *lavapipe* || $dev == *wiftshader* || $dev == *softpipe* ]]; then
-            echo "            : CPU-rendered - the Vulkan ICD for your GPU is missing; the game will not run"
+          if [[ $dev == *llvmpipe* || $dev == *lavapipe* || $dev == *swiftshader* || $dev == *softpipe* ]]; then
+            echo "            : CPU-rendered - the GPU's own Vulkan ICD is missing or was skipped; expect this to be unplayable"
           fi
+        else
+          echo "dxvk device : nothing in $(basename "$LOG") yet -- play once, or read the live list with vulkaninfo --summary"
+        fi
+        read -r xid devlost < <(gpu_fault_count)
+        if [[ $xid != 0 || $devlost != 0 ]]; then
+            echo "gpu faults  : kernel Xid $xid this boot, DEVICE_LOST/CS-thread $devlost in $(basename "$LOG")"
+            echo "            : a GPU fault is a driver problem, not Nexon -- journalctl -k -b 0 | grep Xid names the pid and the comm"
+        else
+            echo "gpu faults  : none this boot (0 kernel Xid, 0 DEVICE_LOST in $(basename "$LOG"))"
         fi
         # The engine runs its logic on one thread, so the clock that core gets is part of the
         # setup, not a detail: the stalls measured here were main-thread work overrunning the
@@ -2301,9 +2439,16 @@ case $cmd in
         ftab=$(wine_env "$WINE" reg query 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' 2>/dev/null)
         echo "font table  : $(grep -c 'REG_' <<<"$ftab") values under HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts, $(grep -cF '??\unix\' <<<"$ftab") of them naming this host's font files (the page paints only when they name C:\windows\Fonts)"
         echo "host paths  : $(host_path_count) registry values name this host's filesystem; $(host_path_entries | wc -l) of those are the font-table and Windows Installer entries that '$0 scrub' (or play) moves onto C:, the rest are other keys that scrub leaves alone on purpose"
+        geph=$(guest_env_host_paths)
+        echo "guest env   : ${geph:-none} -- Wine puts these in every process's environment with host paths in them, and they are not removable (loader.c reads WINESYSTEMDLLPATH back out of that block); the line above counts registry values only"
         export_toggles >/dev/null
         env | grep -E '^(DXVK|PROTON)_' | sort | sed 's/^/  /'
-        echo "  gpu pin   : VK_LOADER_DRIVERS_SELECT='*nvidia*' DXVK_FILTER_DEVICE_NAME=NVIDIA VK_LOADER_LAYERS_DISABLE='~implicit~' (eDP sits on the iGPU; Mesa's implicit layers stay out of the game process)"
+        if gpu_pin_gate; then
+            echo "  gpu pin   : applied on this box -> $(gpu_pin_list)"
+        else
+            echo "  gpu pin   : not applied here (no /dev/nvidiactl, no libGLX_nvidia) -- no vendor filter set, Vulkan answers for the GPU directly"
+        fi
+        echo "            : VK_LOADER_LAYERS_DISABLE='~implicit~' and VK_LOADER_DRIVERS_SELECT go on the Wine process itself: the Vulkan loader reads the inherited Unix environment, not the guest block, so they are live even though 'wine cmd /c set' never lists them"
         echo "  toggles   : $([[ -f $ENVF ]] && tr '\n' ' ' <"$ENVF" || echo '(none yet -- hud/cap write them)')"
         identity_show
         ;;

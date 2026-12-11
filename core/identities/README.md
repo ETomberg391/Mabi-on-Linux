@@ -18,3 +18,15 @@
 #
 # `identity list` shows these; `identity use NAME` applies one; `identity new NAME` copies the identity
 # this prefix currently answers with into $GAMEDIR/identities/NAME.env, where you can edit it.
+#
+# Which profile a first run draws (since 2026-12-11): the shipped one whose MATCH_CPU agrees with the CPU this
+# prefix reports. Before that the default was one fixed machine, so a 2014-era Haswell laptop answered with a
+# 2019 GIGABYTE AERO 15 BIOS next to a `Family 6 Model 60` identifier - the exact contradiction `identity use`
+# refuses when a person picks it. aero15-2019 stays the fallback, so a CPU nothing matches still gets a complete
+# table from a real model rather than none. `MABI_IDENTITY=NAME` overrides the choice, and a prefix whose
+# identity.env already has a PROFILE line keeps it: this only decides what a first run draws.
+#
+#   Intel64 Family 6 Model 60  (Haswell mobile: i7-4x00HQ/MQ, i7-4675T, i7-4785T)  -> dell-precision-m4800
+#   Intel64 Family 6 Model 158 (Coffee Lake-H: i7-8750H, i7-9750H)                 -> aero15-2019
+#   Family 23 Model 3x         (Zen+ / Zen2 mobile: Ryzen 4600H, 4800H)            -> asus-tuf-a15-zen2
+#   Family 25 Model 3x         (Zen3 desktop: Ryzen 5600, 5800X)                   -> asrock-b550m-zen3

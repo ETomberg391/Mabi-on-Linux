@@ -236,6 +236,34 @@ Microsoft copy or by a Wine builtin. `core/start_mabi.sh directx --check` prints
 2026-12-10 on a second box (Ryzen 5 5600, a from-nothing v1.0.14 install off one AppImage): allowing that window
 froze it, cancelling it went in-game on the first attempt.
 
+### The game freezes the moment it starts, on an older GeForce
+
+Symptom: login, download and Play all work, the client window appears, and then nothing renders — the window is
+frozen, nothing in it is clickable, and the process just sits there. This is a GPU fault, not a Nexon kick, and
+the tools now say which one it was:
+
+```
+start_mabi.sh status                         # gpu faults  : kernel Xid 3 this boot, DEVICE_LOST/CS-thread 19 …
+journalctl -k -b 0 | grep Xid                # names the pid and comm: pid=… name=client.exe
+```
+
+Measured 2026-12-11 on a third box (i7-4785T laptop, **GTX 860M** — first-generation Maxwell, 2 GiB): under
+Mesa's open-source NVK driver DXVK died creating one of its own pipelines, and under NVIDIA's 580 driver the
+kernel logged shader exceptions against `client.exe` 50 s into the run. What fixed it changed **nothing** in the
+renderer, the prefix or the identity — it set the game's own graphics options to their cheapest values:
+
+```
+start_mabi.sh stop
+start_mabi.sh options cheap      # prints the exact command that puts them back
+start_mabi.sh Run
+```
+
+That went in world and ran **5 h 04 m** with no new kernel fault and no anti-cheat action. The cheapest settings
+are shadows, reflections, glow, whole-screen effects and other-player effects; if you would rather keep some of
+them, `start_mabi.sh options show` lists every value and `options KEY=VALUE` sets one at a time. Older GeForce
+cards also lose driver support early — NVIDIA's 580 series is the last that supports Maxwell — so if Vulkan
+comes back missing on such a box, that is the first thing to check (`vulkaninfo --summary`).
+
 ## Repository layout
 
 ```
