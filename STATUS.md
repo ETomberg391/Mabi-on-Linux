@@ -1,10 +1,12 @@
-# Status — 2026-12-06 → 12-10
+# Status — 2026-12-06 → 12-11
 
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
-Released: **v1.0.14** — the machine-profile work in the last section (`identity list|use|new`, the Settings
-dropdown, the CPU guard), released with the AppImage and tarball attached. `HANDOFF-v1.0.12.md` is the last
-shareable write-up; §9.17 at the end of this file is the one new finding it adds to the font-table work.
+Released: **v1.0.15** — the launcher's DirectX / VC++ offer has to be cancelled, and the installer, `status`,
+`redist` and both READMEs now say so (v1.0.14 added the machine profiles: `identity list|use|new`, the Settings
+dropdown, the CPU guard). Headline number: **~13 h in game with no kick** on the second machine, from a prefix
+the shipped installer built from nothing on the h4 runner (last section of this file); the best *measured* run
+stays 4h49m28s, and `HANDOFF-v1.0.12.md` is the last shareable write-up.
 
 ## 2026-12-10 — blank login page on a from-nothing prefix: the Windows font *table*
 
