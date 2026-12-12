@@ -3718,7 +3718,9 @@ Pressing Check in the v1.0.19 launcher never came back. The installer was never 
 Fixes, each measured: `regq()` wraps every registry read in `timeout -k 5 ${MABI_REG_TIMEOUT:-20}` (harness with a
 never-answering Wine: cut at 3 s, rc 124); `probe` takes `flock -n` and answers `probe=busy` instead of stacking;
 the web api bounds the call at 45 s and replays `web/probe-cache` for a busy or cut-short reading so the panel
-keeps its numbers; the page skips a tick while a poll is in flight; the relink pass compares resolved paths —
+keeps its numbers — the busy answer is never cached, and with nothing cached yet the reply is `{"busy":true}`,
+which the page ignores instead of painting dashes; the page skips a tick while a poll is in flight. The relink
+pass compares resolved paths —
 warm probe 10.5 s → **3.4 s** with no relink line, while a deliberately planted GE-Proton `syswow64/kernel32.dll`
 link is still repaired (`relinked 1`) and silent the next time. `bash -n` clean both scripts; two concurrent
 `state` requests through the cgi both answered full state JSON, the second from the cache. Shipped as v1.0.20.

@@ -470,6 +470,7 @@ async function state(){
   if(stateBusy) return; stateBusy=1;
   try{
     st=await api('state');
+    if(st.busy) return;   // core is still reading this prefix on another tick: keep the current numbers
     // probe is where every number on the page comes from. When core refuses to read this prefix at all
     // -- a saved wine build that is no longer installed, say -- the page says that, instead of painting
     // dashes that look like a quiet, healthy prefix the terminal would have errored about.

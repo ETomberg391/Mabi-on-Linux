@@ -222,11 +222,19 @@ case $action in
     # keeps the numbers it has; only a refusal core actually produced (a build that is no longer installed)
     # reaches the page as an error.
     probe=$(timeout -k 5 45 "$START_SH" probe 2>&1); rc=$?
-    if [ $rc -eq 0 ] && [ -n "$probe" ]; then
-      printf '%s\n' "$probe" >"$PROBE_CACHE.tmp" 2>/dev/null && mv "$PROBE_CACHE.tmp" "$PROBE_CACHE"
-    elif [ $rc -eq 124 ] || [ "$probe" = probe=busy ]; then
+    if [ $rc -eq 124 ] || [ "$probe" = probe=busy ]; then
+      # Nothing was read this tick: core's one-at-a-time guard answered `probe=busy`, or the timeout cut a
+      # wedged read. Replay the last complete reading. A busy answer never goes into the cache, and one found
+      # there is ignored - the first version of this block cached it, which is how a tick could paint dashes.
       cached=$(cat "$PROBE_CACHE" 2>/dev/null || true)
-      [ -n "$cached" ] && { probe=$cached; rc=0; }
+      [ -n "$cached" ] && [ "$cached" != probe=busy ] && { probe=$cached; rc=0; }
+    elif [ $rc -eq 0 ] && [ -n "$probe" ]; then
+      printf '%s\n' "$probe" >"$PROBE_CACHE.tmp" 2>/dev/null && mv "$PROBE_CACHE.tmp" "$PROBE_CACHE"
+    fi
+    if [ "$probe" = probe=busy ]; then
+      # Nothing to replay either. Say so plainly: the page keeps the numbers it already shows instead of
+      # rendering an object with one key, which looks like a prefix whose sizes all went missing.
+      json "{\"busy\":true,\"gamedir\":\"$(jesc "$GAMEDIR")\"}"; exit 0
     fi
     if [ $rc -ne 0 ] || [ -z "$probe" ]; then
       # Every number the page paints comes out of `probe`, so when core refuses to answer -- a saved
