@@ -1308,6 +1308,66 @@ else
     bad "could not write $ENVF"
 fi
 
+# A 2 GiB card driving a 1080p panel is not hypothetical, it is box 3: five `Xid 13 ... Class 0000b097` faults
+# on a compute channel in nine minutes at 1920x1080, and two full playing sessions at a clamped pixel count with
+# the same runner, driver and DXVK build (notes-mabi-gpu-xid13.md, 2026-12-12 sections 1, 2 and 12). The preset
+# itself is core/start_mabi.sh's `options lowgpu`; all the installer decides is whether it is wanted, because
+# this is the one moment a new user has no idea their card is small. The values are written on the first `play`,
+# not here: Client.exe rewrites this whole option key when it exits, so an install-time write can be lost before
+# session one ever reads it (that report, section 10.4). Threshold is <=2048 MiB, not <2 GB: the card that fails
+# reports exactly 2048, and it is gated on the panel too, so a small card driving 1366x768 is left alone.
+vram_mib=
+if command -v nvidia-smi >/dev/null 2>&1; then
+  vram_mib=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null |
+             head -1 | tr -dc '0-9')
+fi
+if [ -z "$vram_mib" ]; then
+  for f in /sys/class/drm/card*/device/mem_info_vram_total; do        # amdgpu exposes it; Intel does not
+    [ -r "$f" ] && vram_mib=$(( $(cat "$f") / 1048576 )) && break
+  done
+fi
+panel_mpx=0
+case $p_res in [0-9]*x[0-9]*) panel_mpx=$(( ${p_res%x*} * ${p_res#*x} ));; esac
+low_res=$("$HERE/start_mabi.sh" display --low 2>/dev/null)
+MARK="${ENVF%/*}"
+px=$(awk -v p="$panel_mpx" 'BEGIN{printf "%.1f Mpx", p/1000000}')
+if [ -z "$vram_mib" ]; then
+  # An unidentified card is not penalised: say what could not be read and leave the game's own options alone.
+  note "card memory unknown (no nvidia-smi, no amdgpu sysfs) -- not touching the game's Width/Height or effects"
+elif [ "$panel_mpx" = 0 ]; then
+  # The preset's other half. Box 3's second Xid 13 report had no xrandr at all and had to fall back to a sysfs
+  # preferred mode, so a missing mode is expected on some boxes: refuse to guess a pixel count, but name the
+  # command that clamps anyway.
+  note "card ${vram_mib} MiB but no panel mode read -- not guessing a size; core/start_mabi.sh display probe shows both sources, 'options lowgpu' clamps on request"
+elif [ "$vram_mib" -le 2048 ] && [ "$panel_mpx" -gt 1000000 ]; then
+  if [ "$CHECK_ONLY" = 1 ]; then
+    note "card ${vram_mib} MiB driving a ${p_res} panel (${px}) -- 'options lowgpu' would clamp to ${low_res:-?} and turn effects off"
+  else
+    printf 'full\n' >"$MARK/.mabi-lowgpu-pending" &&
+      note "card ${vram_mib} MiB driving a ${p_res} panel (${px}) -- the first 'play' clamps the client to ${low_res:-a smaller size} and turns effects and nameplates off"
+    note "don't want it: rm $MARK/.mabi-lowgpu-pending    raise it later: core/start_mabi.sh options native    undo one preset: core/start_mabi.sh options restore logs/options-*.reg"
+  fi
+elif [ "$vram_mib" -le 2048 ]; then
+  # Small card, small panel: the pixel count is already kind to it, so only the effect and nameplate work is
+  # queued -- that part is drawn on the engine's single logic thread and the box's report calls it safe to drop
+  # for any <=2 GiB card at any panel size (notes-to-dev 2026-12-12, §10 refinement 2). The marker says `fx`,
+  # which tells the first `play` not to touch Width/Height.
+  if [ "$CHECK_ONLY" = 1 ]; then
+    note "card ${vram_mib} MiB driving a ${p_res} panel (${px}) -- at this size the preset would only turn effects and nameplates off"
+  else
+    printf 'fx\n' >"$MARK/.mabi-lowgpu-pending" &&
+      note "card ${vram_mib} MiB driving a ${p_res} panel (${px}) -- the first 'play' turns effects and nameplates off and leaves the panel's own size alone"
+    note "don't want it: rm $MARK/.mabi-lowgpu-pending    undo it: core/start_mabi.sh options restore logs/options-*.reg"
+  fi
+else
+  ok "card ${vram_mib} MiB driving a ${p_res} panel -- not a small card, leaving the game's own options at the panel's size"
+fi
+if [ -f "$MARK/.mabi-lowgpu-pending" ]; then
+  note "low-gpu preset pending ($(tr -dc 'a-z' <"$MARK/.mabi-lowgpu-pending" 2>/dev/null || echo full)) -- the next 'play' applies it and leaves .mabi-lowgpu-applied behind"
+elif [ -f "$MARK/.mabi-lowgpu-applied" ]; then
+  ok "low-gpu preset applied earlier -- 'core/start_mabi.sh options native' puts the panel's own size back"
+fi
+
 # The client itself comes off Nexon's CDN through the launcher, so there is no archive this script
 # could fetch; what it can settle is where the client goes. The launcher's install dialog takes a
 # path, spelled Z:\... inside Wine, and its default (C:\Nexon\Library\mabinogi) is inside the prefix.

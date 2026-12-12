@@ -1,15 +1,23 @@
-# Status — 2026-12-06 → 12-11
+# Status — 2026-12-06 → 12-12
 
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
-Released: **v1.0.16** — a GPU fault now reports as one (`gpu faults :` in `status`, `xid`/`dev_lost` in the census,
-a block in every `ngs_snapshot`, `session.log` rotated instead of wiped), a fresh prefix draws the identity profile
+Released: **v1.0.18** — the small-card preset box 3 asked for (`options lowgpu` / `options native`, the install
+that queues it on a ≤ 2 GiB card, `display --low`, the `gpuguard` log watcher, render-size and window-mode
+dropdowns, dark dropdown popups), on top of v1.0.17 (the frame cap follows the panel, `options K=V`, the
+game-option report pane), v1.0.16 (a GPU fault now reports as one: `gpu faults :` in `status`, `xid`/`dev_lost`
+in the census, a block in every `ngs_snapshot`, `session.log` rotated instead of wiped), a fresh prefix draws the
+identity profile
 that fits its CPU, and `identity verify` runs anywhere because the probes ship in the AppImage (v1.0.15: cancel the
 launcher's DirectX/VC++ offer; v1.0.14: `identity list|use|new`, the Settings dropdown, the CPU guard). Headline
 numbers: **~13 h in game with no kick** on the second machine (user-reported, from-nothing prefix, h4 runner) and
 the longest **measured** run now **5h04m06s** — the third box (GTX 860M) after `options cheap`, 836 census rows,
 zero socket teardowns, zero kernel faults. `notes_to_devs.md` is that box's shareable write-up, answered item by
 item at its end.
+That same box has since played two full sessions with the §8 small-card preset from `new_notes_to_dev.md`
+(1024x768-class pixel count, effects off, HUD left on): 0 `VK_ERROR_DEVICE_LOST` in the last two session logs,
+898/2048 MiB used, 17 % GPU utilisation, and no NGS action. Its five earlier `Xid 13` faults all predate the
+change.
 
 ## 2026-12-10 — blank login page on a from-nothing prefix: the Windows font *table*
 
@@ -3584,3 +3592,51 @@ Open next, in value order:
 4. **A Windows-looking `ComputerName`**, deferred on purpose: six hex chars reads synthetic to a human and to an
    auditor. Prefer a `MABI-`/`DESKTOP-`-style pattern that does not imply a copied name. Cosmetic for NGS on current
    evidence.
+
+## 2026-12-12 — the third box's Xid 13 report answered; the small-card preset shipped
+
+`new_notes_to_dev.md` is box 3's second write-up (GM107M GTX 860M, 2048 MiB, driver 580.196.07, launcher
+v1.0.17 on a fresh prefix). It closes the single-variable A/B that the 2026-12-11 open-next list asked for:
+the variable that decides whether that card survives is the **render size**, and adapter identity makes no
+difference — the fault reproduced identically with the real ids (§1, §2). Item by item, what it asked and what
+went in:
+
+| report § | ask | shipped | how it was checked today |
+|---|---|---|---|
+| §3 | `options K=V …` silently dropped the first pair, and had recorded a `WindowMode=1` in a comment that was never written | the action word is only an action word when it carries no `=`; one `opt_apply` writes the rest | `options WindowMode=1 Width=1024 Height=768` printed and wrote all three, with read-back on the next `show` |
+| §8, §10 | one low-GPU control: a ≤ 1 Mpx clamp *derived from the seat*, effects off, GPU ids untouched, snapshot plus one-command undo, offered at install | `options lowgpu` / `options native`; `LOWGPU_PX=1000000` with `low_mode` keeping the aspect; `OPT_LOW` covers the six keys `OPT_CHEAP` left out and `FSAA*`; `display --low` prints the size | `options lowgpu` → `panel 1920x1080 -> 1328x744`, 19 values written; `options restore <snap>` returned 1024x768 exactly |
+| §10.1 | threshold ≤ 2048 MiB, not < 2 GB; name nothing about an unidentifiable card | `[ "$vram_mib" -le 2048 ]`, read from `nvidia-smi` then amdgpu `mem_info_vram_total`; unknown → one note, no change | `--check` on this box: `card 8192 MiB driving a 1920x1080 panel -- not a small card, …` |
+| §10.2 | gate on VRAM **and** panel; the effect keys alone are safe at any panel size | the pending marker holds `full` or `fx`: small card + > 1 Mpx queues the clamp too, small card + small panel queues effects only | both branches written against the three card/panel shapes; `fx` path runs the same `opt_apply` with `lowgpu_pairs nores` |
+| §10.3 | announce it, keep the one-command undo, never a silent preset | install prints card, panel, megapixels, the chosen size and two ways back; the first `play` prints every `key old -> new` | the `--check` line above, plus the play run below |
+| §10.4 | an install-time write can be lost, because `Client.exe` rewrites the whole key on exit | nothing is written at install: the installer leaves `.mabi-lowgpu-pending`, `play` applies it once and stamps `.mabi-lowgpu-applied` so it never re-applies after the user edits their own settings | marker set in `~/Games/mabi-e2e`, `play` printed the preset lines and wrote `1328/744`, marker flipped, values read back from the registry |
+| §12 | keep the box's guard inside the launcher: on `VK_ERROR_DEVICE_LOST`, stop the wedged client, no root | `start_mabi.sh gpuguard`, started by `play` unless `MABI_GPU_GUARD=0`: watches `logs/session.log`, prints `wedged_note` (pid state, RSS, GPU memory used/total), writes `logs/gpu-fault`, stops the session; the next `play` names the fault and the preset one command away | guard exits 0 when no session is up; `wedged_note` and the refusal path were exercised through `options` while a session was up |
+| §11 | the `nv_drm_semsurf_fence_*` kernel errors are correlated with a fault, not proof of one | recorded in the `gpuguard` comment as deliberately not matched, so good sessions are not stopped | static |
+| §6 | the `running:` read-out should say state and memory, not just pids — a 2.7 GB `Ssl` client looked like a live game | `probe` adds `pidsnote=` (`pid state MiB` per game pid); the header pill and the Health card print it | `probe` verified against a stopped prefix (empty) and against `mabi-e2e` while its launcher was up |
+| §9 | every dropdown opened white-on-white, because WebKitGTK paints the popup list from the system palette | `color-scheme:dark` on `:root`, plus `select option` / `option:checked` rules | served page screenshotted in Chromium: dark-on-dark. The WebKitGTK popup itself is not exercised here; `color-scheme` is the documented lever for it |
+| §4, §5 | a windowed / resolution control in the panel, seeded from the panel; and the first session should not guess a size | `probe` adds `panelwh=` / `lowwh=`; Settings grows **Render size**, **Window mode** and **Apply to the game** (token-gated through the same `options` route); when the option key does not exist, `play` seeds `Width`/`Height` from the seat once | end to end against the throwaway prefix: list seeded with `1920x1080 (this panel)` and `1328x744 (small-card clamp)`; apply wrote `1280/720/WindowMode=1` and printed the whole-key snapshot's restore line |
+| §5 note | keep `dxvk.hud = fps` as the install default | unchanged — no preset touches the HUD, and `OPT_LOW` holds no HUD key | grep of `OPT_LOW` / `lowgpu_pairs` |
+
+Two latent bugs that testing turned up, both fixed — each of them was already affecting real output:
+
+* `link_builtins` printed `relinked 655 builtin dlls …` on **stdout**, and it runs at the top of every command.
+  A prefix that needed re-linking therefore pushed that sentence into `probe` (the page parses `key=value`
+  lines) and into the installer's `display --raw` read, where it landed inside the *panel mode*: `--check`
+  printed `panel relinked 655 @ builtin dlls … Hz` and then took the "no panel mode read" branch. Moved to
+  stderr; `display --raw` now answers `eDP-1 1920x1080 143.88` with nothing else, and `probe` emits only
+  `key=value` lines.
+* `opt_get` handed back Wine's CRLF value with its trailing `\r`, so every `options show` line and every
+  `old -> new` line carried an invisible CR that terminals rendered as a line break (it looked like a
+  two-line write). Stripped in the awk.
+
+The page wiring is proven at the HTTP layer, not just by reading the markup: `qparam` url-decodes
+`apply=Width%3D1280%20Height%3D720%20WindowMode%3D1` into exactly three argv words, and the browser drove
+the served page (`MABI_GAMEDIR` pointed at `~/Games/mabi-e2e`) through select → Apply → report.
+
+Known issue, user-reported 2026-12-12, no code change: with the launcher/patcher window still open after the
+game client starts, the DXVK FPS overlay sometimes reports nonsense; closing the patcher window fixes it and
+the client's own frame rate is unaffected. One HUD counting two windows' swapchains, not a client fault.
+
+Still open from that report: nothing the box asked for is left unimplemented except the Kepler/Nouveau path
+(unchanged, needs that hardware) and whether a 4 GiB card also wants the clamp, for which there is no data
+yet. `mabi-e2e` was left with its option key deleted and no preset markers, so the next run there starts from
+the "no key" state again.

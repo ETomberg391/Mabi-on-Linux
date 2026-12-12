@@ -5,7 +5,7 @@
 <meta name=viewport content="width=device-width,initial-scale=1">
 <title>Mabinogi Launcher</title>
 <style>
-  :root{
+  :root{color-scheme:dark;
     --bg:#14161A; --panel:rgba(255,255,255,.045); --panel2:rgba(255,255,255,.085);
     --line:rgba(255,255,255,.09); --line2:rgba(255,255,255,.2); --line3:rgba(255,255,255,.28);
     --fg:#EDEFF2; --muted:#A2A9B3; --faint:#8A919B; --well:rgba(0,0,0,.28);
@@ -16,7 +16,7 @@
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
   a{color:var(--accent)}
-  header{display:flex;align-items:center;gap:18px;padding:14px 22px;border-bottom:1px solid var(--line);
+  header{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:14px 22px;border-bottom:1px solid var(--line);
          background:linear-gradient(180deg,rgba(255,255,255,.05),transparent);border-bottom-color:var(--line2)}
   .brand{display:flex;align-items:center;gap:12px;min-width:0}
   .brand img{width:34px;height:34px;border-radius:9px}
@@ -27,7 +27,7 @@
   nav{display:flex;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:4px;margin-left:auto}
   nav button{background:none;border:0;color:var(--muted);padding:8px 16px;border-radius:999px;cursor:pointer;font:inherit}
   nav button.on{background:var(--panel2);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line2)}
-  .hright{display:flex;align-items:center;gap:10px}
+  .hright{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-left:auto}
   main{padding:26px 22px 40px;max-width:1080px;margin:0 auto}
   .tab{display:none}
   .tab.on{display:block}
@@ -67,6 +67,12 @@
   label{font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:6px}
   input[type=number],select{font:inherit;background:var(--panel2);color:var(--fg);border:1px solid var(--line2);
         border-radius:9px;padding:9px 11px;min-width:120px}
+  /* WebKitGTK paints a <select>'s popup list from the system palette, so with no declared colour scheme the
+     options come out as dark text on white over this dark page (box 3's report, 2026-12-12 §9: the wine-build
+     chooser was the worst case). `color-scheme:dark` on :root above is what makes the native popup follow the
+     theme; these two rules cover the option rows themselves. */
+  select option{background:var(--panel2);color:var(--fg)}
+  select option:checked{background:var(--line2);color:var(--fg)}
   .bar{height:6px;border-radius:999px;background:var(--panel2);overflow:hidden;margin:12px 0 4px}
   .bar i{display:block;height:100%;width:35%;border-radius:999px;background:linear-gradient(90deg,transparent,var(--accent),transparent);
          animation:slide 1.6s linear infinite}
@@ -188,8 +194,18 @@
         <button id=panelBtn>Cap to the panel</button>
         <label>FPS overlay<select id=hud><option>on</option><option>graph</option><option>full</option><option>off</option></select></label>
         <label>GPU reporting to the game<select id=gpu><option value=default>DXVK default (measured: D3D9 answers the real card, DXGI answers AMD)</option><option value=show>real ids everywhere</option><option value=hide>spoof as AMD everywhere</option></select></label>
+        <label>Render size<select id=res><option value="">(leave alone)</option></select></label>
+        <label>Window mode<select id=winmode><option value="">(leave alone)</option><option value=0>fullscreen</option><option value=1>windowed</option></select></label>
+        <button id=resBtn>Apply to the game</button>
+        <span class=pill id=resPill><i></i>—</span>
         <button id=saveBtn>Save</button>
       </div>
+      <p class=note>The two on the right are the game's own values (its registry key), not <code>mabi.env</code>:
+      they need the session stopped, they take effect on the next start, and the game's own Options dialog
+      overwrites them. The size list is seeded from the panel this seat reports plus the small-card clamp of it,
+      so a 1366x768 laptop is not offered 1920x1080. Window mode is left alone unless you pick it: every session
+      measured here, working and faulted, ran fullscreen, so windowed is offered but not recommended as a
+      default.</p>
       <pre id=setOut hidden></pre>
     </div>
     <div class=card>
@@ -241,13 +257,16 @@
   <section class=tab id=tab-diag>
     <div class=card>
       <h3>Game graphics options</h3>
-      <p class=note>The 11 values the game's own Options dialog keeps (<code>core/start_mabi.sh options</code>).
-      <b>Cheapest</b> puts them all at their cheapest — effects, shadows, reflections and other players'
-      nameplates, all of which are drawn on the engine's single logic thread — and prints the command that
-      puts them back. <code>Client.exe</code> writes every option back when it exits, so the CLI refuses to
-      change them while the game is up; that refusal is reported here instead of a button that looks like it
-      worked.</p>
-      <div class=row><button id=optBtn>Read the values</button><button id=optCheap>Set cheapest</button><span class=pill id=optPill><i></i>—</span></div>
+      <p class=note>The values the game's own Options dialog keeps (<code>core/start_mabi.sh options</code>).
+      <b>Cheapest</b> puts the effect set at its cheapest — effects, shadows, reflections and other players'
+      nameplates, all of which are drawn on the engine's single logic thread. <b>Small-card preset</b> does that
+      <i>and</i> clamps the render size to about a megapixel, which is what a 2 GB card driving a 1080p panel needs
+      (a GM107M box faulted five times in nine minutes at full size, then played two full sessions at this
+      setting); <b>Panel size</b> puts the screen's own size back. Every one of them snapshots the whole key first,
+      and the report prints the <code>restore</code> command that puts everything back, resolution included.
+      <code>Client.exe</code> writes every option back when it exits, so the CLI refuses to change them while the
+      game is up; that refusal is reported here instead of a button that looks like it worked.</p>
+      <div class=row><button id=optBtn>Read the values</button><button id=optCheap>Set cheapest</button><button id=optLow>Small-card preset</button><button id=optNative>Panel size</button><span class=pill id=optPill><i></i>—</span></div>
       <pre id=optOut hidden></pre>
     </div>
     <div class=card>
@@ -384,10 +403,12 @@ function renderState(){
   const s=st;
   $('#ver').textContent=s.version||'';
   const running=(s.pids||'').trim();
-  pill($('#runpill'),running?'ok':'',running?'running: '+running:'not running');
-  $('#cSession').textContent=running?('pids '+running):'nothing running';
+  const note=(s.pidsnote||'').trim();
+  pill($('#runpill'),running?'ok':'',running?('running'+(note?': '+note:'')):'not running');
+  $('#cSession').textContent=running?('pids '+running+(note?'  ('+note+')':'')):'nothing running';
   $('#cSessionPath').textContent=s.gpu?('dGPU '+s.gpu):'';
   if(s.other) $('#cSessionPath').textContent+=' · other prefix: '+s.other;
+  seedRes();
 
   const size=(v)=>String(v||'').split('\t');
   const [pPath,pSize]=size(s.prefix), [lPath,lFiles]=size(s.launcher), [cPath,cSize]=size(s.client);
@@ -699,6 +720,45 @@ $('#optCheap').onclick=async()=>{
   paintpre($('#optOut'),r.out||r.error||''); $('#optOut').hidden=false;
   toast(r.ok?'cheapest applied — the line that puts them back is in the report':(r.out||'the game refused'));
   pill($('#optPill'),r.ok?'ok':'warn',r.ok?'cheapest applied':'refused: see the report');
+};
+// The small-card preset and its opposite. The api passes `apply` straight to `options`, so both routes are the
+// same commands the CLI prints; core snapshots the whole option key before writing and prints the restore line,
+// which is why the report under the buttons is the record of what changed (a hand-set Width has to be
+// recoverable, per the GM107M box's A/B).
+for(const [id,what,label] of [['optLow','lowgpu','small-card preset'],['optNative','native','panel size']]){
+  $('#'+id).onclick=async()=>{
+    pill($('#optPill'),'','applying…');
+    const r=await api('options','?apply='+what);
+    paintpre($('#optOut'),r.out||r.error||''); $('#optOut').hidden=false;
+    toast(r.ok?label+' applied — the restore line is in the report below':(r.out||'the game refused'));
+    pill($('#optPill'),r.ok?'ok':'warn',r.ok?label+' applied':'refused: see the report');
+  };
+}
+// Render size and window mode: the game's own registry values, written through the same core command the CLI
+// prints (which refuses while a client is up, because Client.exe rewrites the key on exit) and snapshotted
+// first, so the report under the buttons carries the `options restore` line for the whole key.
+function seedRes(){
+  const s=st, panel=(s.panelwh||'').trim(), low=(s.lowwh||'').trim();
+  const sizes=[...new Set([panel,low,'1600x900','1366x768','1280x720','1024x768'].filter(Boolean))];
+  if(!sizes.length) return;
+  const sel=$('#res'), sig=sizes.join(',')+'|'+panel+'|'+low;
+  if(sel.dataset.seed===sig) return;           // renderState() polls; rebuilding would fight the user's pick
+  sel.dataset.seed=sig;
+  const keep=sel.value;
+  sel.innerHTML='<option value="">(leave alone)</option>'+sizes.map(v=>
+    `<option value="${v}">${v}${v===panel?' (this panel)':v===low?' (small-card clamp)':''}</option>`).join('');
+  if(keep) sel.value=keep;
+}
+$('#resBtn').onclick=async()=>{
+  const wh=$('#res').value, wm=$('#winmode').value, pairs=[];
+  if(wh){ const [w,h]=wh.split('x'); pairs.push('Width='+w, 'Height='+h); }
+  if(wm!=='') pairs.push('WindowMode='+wm);
+  if(!pairs.length){ toast('nothing chosen: pick a render size or a window mode'); return; }
+  pill($('#resPill'),'','writing…');
+  const r=await api('options','?apply='+encodeURIComponent(pairs.join(' ')));
+  paintpre($('#setOut'),r.out||r.error||''); $('#setOut').hidden=false;
+  toast(r.ok?'written — the snapshot and the restore line are in the report below':(r.out||'the game refused'));
+  pill($('#resPill'),r.ok?'ok':'warn',r.ok?('wrote '+pairs.join(' ')):'refused: see the report');
 };
 $('#loadBtn').onclick=async()=>{
   const s=$('#loadSec').value||'10', f=$('#loadFps').value;

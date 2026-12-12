@@ -67,7 +67,10 @@ A bare `./Mabinogi-Launcher-x86_64.AppImage` works on a FUSE3-only box: measured
 no `libfuse.so.2` and no `/usr/bin/fusermount`, only `fusermount3`, the unmodified AppImage mounted and ran
 (exit 0). The current appimagetool runtime speaks FUSE3, so the old "needs fuse2" caveat no longer applies.
 Take the tarball when there is no FUSE in reach at all (containers, some ssh and CI setups) or when the FUSE
-mount is slow: it is byte-for-byte the same payload with no runtime in front of it.
+mount is slow: it is byte-for-byte the same payload with no runtime in front of it. Where mounting is refused
+outright the failure reads as a success — `fusermount: mount failed: Operation not permitted` on stderr and
+nothing written (a test box hit exactly that on 2026-12-12) — so inside a container or sandbox use the tarball
+or `--appimage-extract-and-run`, and check the output rather than the exit status.
 
 **From a checkout** — `./mabi-launcher.sh` (the window), or `./mabi-launcher.sh cli deps` first.
 
@@ -266,10 +269,27 @@ cards also lose driver support early — NVIDIA's 580 series is the last that su
 comes back missing on such a box, that is the first thing to check (`vulkaninfo --summary`).
 
 The same box later stopped the fault a second time with a different combination — `gpu show` (stop hiding the
-NVIDIA ids), the HUD off, cheapest options, and the game windowed at 1024x768 — reaching character select with
-`VK_ERROR_DEVICE_LOST` count 0. Four things moved at once, so **which one matters is still open**; the single
-variable to try first is `gpu show`, then the window mode. What is settled: it is not the card, not driver 580,
-and not this project's prefix or identity.
+NVIDIA ids), the HUD off, cheapest options, and the game at 1024x768 — reaching character select with
+`VK_ERROR_DEVICE_LOST` count 0. That box has since separated the four (its 2026-12-12 write-up,
+`new_notes_to_dev.md` §1-2): what decides it is the **pixel count**, and adapter identity does nothing either
+way — the fault reproduced identically with the real ids handed out. Settled: not the card, not driver 580,
+not this project's prefix or identity, and not the GPU ids DXVK hands out. Two commands do the useful half:
+
+```
+start_mabi.sh stop
+start_mabi.sh options lowgpu    # clamps the render size to about a megapixel for this seat's panel, effects off
+start_mabi.sh options native    # puts the panel's own size back
+```
+
+Both snapshot the whole option key first and print the `options restore <file>` line that undoes resolution,
+window mode and effects together, and both refuse while the game is up because `Client.exe` owns that key and
+rewrites it when it exits. `options cheap` stays for the effects alone. The installer makes the same call for
+you: a card of 2048 MiB or less driving more than a megapixel queues the preset for the first start, prints
+what it chose and how to undo it, and a small card on a small panel gets the effects-only version instead.
+`start_mabi.sh display --low` prints the size it would pick, and the Settings page carries the same choice as
+**Small-card preset** / **Panel size**, next to render-size and window-mode dropdowns seeded from your panel.
+The first session no longer guesses a size either: with no option key yet, the first `play` writes the panel's
+own mode once, and after that the game's Options dialog is the authority.
 
 ### The frame cap follows the panel
 

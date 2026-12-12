@@ -6,7 +6,7 @@
 #   ./start_mabi.sh status                runner, prefix, install size, GPU, current toggles
 #   ./start_mabi.sh dxvk KEY VALUE      set one DXVK/dxgi option (bare `dxvk` lists what this build reads)
 #   ./start_mabi.sh cap 144|0|auto|N     DXVK frame cap (auto = the panel's refresh, 0 = uncapped)
-#   ./start_mabi.sh options [show|cheap|K=V..] the game's own graphics/entity options (game side)
+#   ./start_mabi.sh options [show|cheap|lowgpu|native|K=V..] the game's own graphics/entity options (game side)
 #   ./start_mabi.sh load [SECS] [HUDFPS]  how loaded the engine's single logic thread is
 #   ./start_mabi.sh wine CMD...           wine command in this prefix (winecfg, regedit, cmd...)
 #   ./start_mabi.sh winetricks VERB...    winetricks verb in this prefix (vcrun2015, d3dx9, ...)
@@ -18,7 +18,7 @@
 #   ./start_mabi.sh runner [NAME]      list the wine builds on this box, or pick one (re-pins the dlls)
 #   ./start_mabi.sh gpu show|hide|default  what GPU DXVK reports to the game (anti-cheat fingerprint A/B)
 #   ./start_mabi.sh gpucheck [SECS]  what GPU DXVK will report in this prefix, without playing
-#   ./start_mabi.sh display [probe]      what the monitor is set to, from the host and from inside the prefix
+#   ./start_mabi.sh display [probe|--low]  what the monitor is set to (--low = the small-card clamp), host and prefix
 #   ./start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi dlls
 #   ./start_mabi.sh identity [show|list|use NAME|new NAME|reset|apply|win10|win11|verify]
 #                       the machine this prefix answers as: hostname, disk, volume, firmware table and the
@@ -290,7 +290,10 @@ link_runner_dlls() { # link_runner_dlls - repoint builtin dll links that belong 
             fi
             ln -sf "$f" "$dst" && (( n++ ))
         done
-        (( n )) && printf 'relinked %d builtin dlls in %s to %s\n' "$n" "$dir" "$RUNNER"
+        # stderr, not stdout: this runs at the top of every command, including `probe` (the web interface parses
+        # key=value lines) and `display --raw` (the installer reads `OUTPUT RES HZ`), where a fresh prefix's
+        # relink notice was being read as part of the panel mode.
+        (( n )) && printf 'relinked %d builtin dlls in %s to %s\n' "$n" "$dir" "$RUNNER" >&2
         total=$(( total + n ))
     done
     return 0
@@ -308,18 +311,104 @@ OPT_KEYS='NoEffectOption UseWholeEffect OthersErgEffect OthersItemEnhanceEffect 
     UseFootStepEffect Shadow ReflectionDetail MonsterNameShow OthersGuildNameShow PetAndPartnerNameShow
     WindowMode Width Height FSAA FSAAQuality SelfErgEffect SelfItemEnhanceEffect UseMyEffect'
 # The last eight are listed so a person can SEE them in `options show` before changing them by hand: the
-# GM107M box had to set WindowMode/Width/Height by hand to get out of its fault, and `options cheap` then
-# printed a restore command that could not put that session back, because those keys were not tracked here.
+# GM107M box's fault turned on Width/Height being the deciding value (its 2026-12-12 report, section 2), and
+# `options cheap` used to print a restore command that could not put that session back, because those keys
+# were not tracked here. WindowMode is tracked but no preset touches it: every working and every faulted
+# session on that box ran WindowMode=0, so windowed mode is untested and stays the user's choice.
 # everything on that list at its cheapest: no effects at all, no shadows, no reflections, no
 # nameplate text for other players' guilds or pets (all done on the main thread, per player).
 OPT_CHEAP=(NoEffectOption=1 UseWholeEffect=0 OthersErgEffect=0 OthersItemEnhanceEffect=0
     UseGlowEffect=0 UseFootStepEffect=0 Shadow=0 ReflectionDetail=0 MonsterNameShow=0
     OthersGuildNameShow=0 PetAndPartnerNameShow=0)
+# The small-card preset. Box 3 (GM107M GTX 860M, 2048 MiB, driver 580.196.07, DXVK v3.2-11-ga541938e3-GE)
+# is the case this exists for: at its panel's 1920x1080 the client faulted five times in nine minutes with
+# `NVRM: Xid 13 ... Class 0000b097 ... Offset 000034a8` on a compute channel plus a VK_ERROR_DEVICE_LOST
+# loop, and with this set at a clamped pixel count it played two full sessions with 0 device-lost and
+# 898/2048 MiB used. Adapter identity is NOT part of it: the same report re-ran the fault with both
+# hideNvidiaGpu keys False and faulted identically, so this preset changes pixel count, effects and
+# nameplates and says nothing about the GPU ids the game is told.
+OPT_LOW=(NoEffectOption=1 UseWholeEffect=0 OthersErgEffect=0 OthersItemEnhanceEffect=0 UseGlowEffect=0
+    UseFootStepEffect=0 Shadow=0 ReflectionDetail=0 MonsterNameShow=0 OthersGuildNameShow=0
+    PetAndPartnerNameShow=0 SelfErgEffect=0 SelfItemEnhanceEffect=0 UseMyEffect=0 FSAA=0 FSAAQuality=0)
+LOWGPU_PX=${MABI_LOWGPU_PX:-1000000}   # the pixel ceiling the resolution half clamps to
 opt_get() { # opt_get KEY -> the value the game last wrote, empty if it never wrote one
-    wine_env "$WINE" reg query "$OPT_KEY" /v "$1" 2>/dev/null | awk -v k="$1" '$1 == k { print $3 }'
+    # Wine's reg query answers with CRLF lines, so the last field of the value line carries a trailing \r; that
+    # \r lands inside `options show` and inside the "old -> new" line, where the terminal renders it as a break.
+    wine_env "$WINE" reg query "$OPT_KEY" /v "$1" 2>/dev/null |
+        awk -v k="$1" '$1 == k { sub(/\r$/, "", $3); print $3 }'
 }
 opt_set() { # opt_set KEY VALUE
     wine_env "$WINE" reg add "$OPT_KEY" /v "$1" /t REG_SZ /d "$2" /f >/dev/null 2>&1
+}
+
+opt_apply() { # opt_apply KEY=VALUE... - write each value and print the old one next to it
+    local kv k v old
+    for kv in "$@"; do
+        k=${kv%%=*}; v=${kv##*=}; old=$(opt_get "$k")
+        opt_set "$k" "$v"; printf '  %-24s %s -> %s\n' "$k" "${old:-<unset>}" "$v"
+    done
+}
+
+opt_snapshot() { # opt_snapshot -> reg-export the whole option key into logs/ and print its path
+    # The whole key, not just the values a command touches: resolution and window mode live in the same key,
+    # and a restore that cannot put them back is what made the box's A/B one-way.
+    # `absent` when the key is not there, nothing when the export itself failed. A fresh prefix has no option
+    # key at all and reg export fails exactly as an error does, which is the every-time case for the preset the
+    # installer queues on a new install -- so the two are told apart instead of reported as one failure.
+    local snap="$GAMEDIR/logs/options-$(date +%Y%m%d-%H%M%S).reg"
+    if ! wine_env "$WINE" reg query "$OPT_KEY" >/dev/null 2>&1; then printf 'absent'; return 0; fi
+    if wine_env "$WINE" reg export "$OPT_KEY" 'C:\windows\tmp\mabi-options.reg' /y >/dev/null 2>&1 &&
+       [[ -s "$PREFIX/drive_c/windows/tmp/mabi-options.reg" ]]; then
+        cp -f "$PREFIX/drive_c/windows/tmp/mabi-options.reg" "$snap"
+        rm -f "$PREFIX/drive_c/windows/tmp/mabi-options.reg"
+        printf '%s' "$snap"
+    fi
+}
+
+opt_undo() { # opt_undo SNAP [INDENT] -> how to get back, for each way a snapshot can end
+    local snap=$1 ind=${2:-}
+    case $snap in
+        absent) printf '%sno option key yet, so nothing to snapshot -- the values above are what the game starts from\n' "$ind" ;;
+        '')     printf '%ssnapshot failed (reg export answered nothing) -- undo value by value with the lines above\n' "$ind" ;;
+        *)      printf '%sback to what it was: %s options restore %s\n' "$ind" "$0" "$snap" ;;
+    esac
+}
+
+panel_px() { # panel_px -> "W H" of the mode this box is displaying; host first, the prefix's D3D9 answer if not
+    local out res hz
+    read -r out res hz < <(host_mode) || true
+    [[ -n $res ]] || read -r res hz < <(probe_mode 32) || true
+    [[ $res =~ ^([0-9]+)x([0-9]+)$ ]] && printf '%s %s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    return 0
+}
+
+low_mode() { # low_mode -> the panel mode clamped to LOWGPU_PX, aspect kept, both sides a multiple of 8
+    local pw ph
+    read -r pw ph < <(panel_px) || true
+    [[ $pw =~ ^[0-9]+$ && $ph =~ ^[0-9]+$ ]] || return 1
+    awk -v w="$pw" -v h="$ph" -v t="$LOWGPU_PX" 'BEGIN{
+        if (w*h <= t) { nw=w; nh=h } else { k=sqrt(t/(w*h)); nw=int(w*k/8)*8; nh=int(h*k/8)*8 }
+        if (nw < 640) { nw=640; nh=int(640*h/w/8)*8 }
+        printf "%dx%d\n", nw, nh }'
+}
+
+lowgpu_pairs() { # lowgpu_pairs -> the KEY=VALUE list the small-card preset writes, resolution first
+    local wh
+    if [[ ${1:-} != nores ]] && wh=$(low_mode); then
+        printf 'Width=%s\nHeight=%s\n' "${wh%x*}" "${wh#*x}"
+    fi
+    printf '%s\n' "${OPT_LOW[@]}"
+}
+
+wedged_summary() { # wedged_summary -> "pid state MiB" per game pid, for the panel's running line
+    local p st rss out=''
+    for p in $(game_pids); do
+        [[ -r /proc/$p/stat ]] || continue
+        st=$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)
+        rss=$(awk '/VmRSS/{print $2}' "/proc/$p/status" 2>/dev/null)
+        out+="${p} ${st:-?} $(( ${rss:-0} / 1024 ))M "
+    done
+    printf '%s' "${out% }"
 }
 
 watch_limit() { # watch_limit VALUE -> sets WATCH_LIMIT to seconds; bare number = seconds, s/m/h allowed.
@@ -1900,6 +1989,46 @@ case $cmd in
         else
             scrub_host_paths
         fi
+        # A client that entered DXVK's device-lost loop does not exit: box 3 measured one holding 2.7 GB RSS and
+        # ~450 MiB of a 2 GiB card for half an hour, and the compositor's fence path then took the whole desktop
+        # down. So the fault is recorded when it happens (gpuguard writes the marker) and named here, where the
+        # user is about to start another session, with the preset that fixed it one command away.
+        if [[ -f $GAMEDIR/logs/gpu-fault ]]; then
+            echo "  note: the last session logged VK_ERROR_DEVICE_LOST (logs/gpu-fault) -- if this one faults at the"
+            echo "        same place, '$0 options lowgpu' clamps pixel count and effects and prints the way back"
+        fi
+        # An install that found a small card leaves the decision pending rather than writing it now: Client.exe
+        # rewrites this whole key when it exits, so a value written before session one can be lost before it is
+        # ever read (box 3, 2026-12-12 section 10.4).
+        if [[ -f $GAMEDIR/.mabi-lowgpu-pending ]]; then
+            # The marker says how far to go: `full` (small card driving a big panel) clamps the pixel count too,
+            # `fx` (small card on a small panel) only takes the effects and nameplates off, which the box's report
+            # calls safe for any ≤2 GiB card regardless of panel size (notes-to-dev 2026-12-12, §10 refinement 2).
+            kind=$(<"$GAMEDIR/.mabi-lowgpu-pending"); kind=${kind:-full}
+            snap=$(opt_snapshot)
+            if [[ $kind == fx ]]; then
+                echo "  low-gpu   : install found a small card -- turning effects and nameplates off before the first session"
+                opt_apply $(lowgpu_pairs nores)
+            else
+                echo "  low-gpu   : install found a small card -- applying the preset before the first session"
+                opt_apply $(lowgpu_pairs)
+            fi
+            rm -f "$GAMEDIR/.mabi-lowgpu-pending"; : >"$GAMEDIR/.mabi-lowgpu-applied"
+            opt_undo "$snap" '            : '
+        # A first session with no option key at all is not reproducible: across two installs one box saw the
+        # client pick 1024x768 once and 1920x1080 once, with no input from the panel (notes-to-dev 2026-12-12 §5).
+        # Write the panel's own size once, when the game has not chosen anything yet; after the client has run it
+        # owns the key and this never fires again. WindowMode stays alone -- every session measured there, working
+        # and faulted, ran WindowMode=0, so windowed mode is untested as a default.
+        elif ! wine_env "$WINE" reg query "$OPT_KEY" >/dev/null 2>&1; then
+            read -r sw sh < <(panel_px) || true
+            if [[ $sw =~ ^[0-9]+$ && $sh =~ ^[0-9]+$ ]]; then
+                echo "  seed      : the game has no option key yet -- writing its render size from the panel (${sw}x${sh})"
+                opt_apply "Width=$sw" "Height=$sh"
+            else
+                echo "  seed      : no option key and no panel mode to seed it from -- the game picks its own first size"
+            fi
+        fi
         other=$(other_sessions)
         [[ -z $other ]] ||
             echo "warning: another launcher session is up ($other) -- the two can coexist, but run '$0 stop' in that folder first if this one dies early or its download stalls"
@@ -1951,6 +2080,12 @@ case $cmd in
             grep -E '^(DXVK_|PROTON_)' "$ENVF" | sed 's/^/  /'
             grep -q 'err:virtual:virtual_setup_exception' "$LOG" &&
                 echo "note: a helper thread faulted (see $LOG) -- the launcher itself is up"
+            # Started here rather than at launch: play restarts the launcher once when its window misses (that
+            # stop would otherwise kill the guard too), and a client is not up until the launcher is.
+            if [[ ${MABI_GPU_GUARD:-1} != 0 ]] && ! pgrep -f "$0 gpuguard" >/dev/null 2>&1; then
+                setsid "$0" gpuguard >>"$GAMEDIR/logs/gpu-guard.log" 2>&1 &
+                echo "  guard: watching $LOG for VK_ERROR_DEVICE_LOST while the session lives (MABI_GPU_GUARD=0 to skip)"
+            fi
             exit 0        # that grep is a note, not a verdict: without this a good start exits 1
         else
             echo "the launcher's processes are up but nothing was ever drawn -- last lines of $LOG:" >&2
@@ -2387,6 +2522,9 @@ case $cmd in
         printf 'launcher=%s\t%s files\n' "$ld" "$(find "$ld" -type f 2>/dev/null | wc -l)"
         read -r p_out p_res p_hz < <(host_mode) || true
         printf 'display=%s %s @ %s Hz\n' "${p_out:-output}" "${p_res:-unknown}" "${p_hz:-?}"
+        # The page's resolution control needs the two numbers it can write; `display` above spells the same thing
+        # out in a sentence for a person reading the terminal.
+        [[ -n $p_res ]] && printf 'panelwh=%s\nlowwh=%s\n' "$p_res" "$(low_mode 2>/dev/null)"
         printf 'client=%s\t%s\n' "$gi" "$(du -sh "$gi" 2>/dev/null | cut -f1)"
         printf 'wine=%s\n' "$("$WINE" --version 2>/dev/null)"
         printf 'winebuild=%s\n' "${RUNNER##*/}"
@@ -2394,6 +2532,7 @@ case $cmd in
         printf 'dxvk=%s\n' "$(sed -n 's/.* dxvk (\(.*\))/\1/p' "$GPU_BUILD/files/lib/wine/dxvk/version" 2>/dev/null)"
         printf 'ntsync=%s\n' "$([[ -e /dev/ntsync ]] && echo present || echo absent)"
         printf 'pids=%s\n' "$(game_pids | tr '\n' ' ')"
+        printf 'pidsnote=%s\n' "$(wedged_summary)"
         rd=$(redist_state); printf 'redist=%s\n' "$rd"
         printf 'trees=%s\n' "$(tree_drift)"
         printf 'other=%s\n' "$(other_sessions)"
@@ -2637,6 +2776,31 @@ case $cmd in
         echo "next '${0##*/} play' runs ${want##*/}"
         ;;
 
+    gpuguard)
+        # Containment for a GPU fault, without root: the box's own guard was
+        # `timeout 1500 journalctl -b 0 -k -f | grep --line-buffered -m1 'NVRM: Xid' && start_mabi.sh stop`, and
+        # what it was waiting for was a wedged client holding VRAM until the desktop died. The session log
+        # carries DXVK's `Command submission failed: VK_ERROR_DEVICE_LOST` for the same event, so watching that
+        # gives the same stop with no privileges. Exits when the last game process is gone.
+        # One signature deliberately NOT matched here: `[drm:nv_drm_semsurf_fence_wait_ioctl] *ERROR* Attempt to
+        # wait on invalid sync FD: -24` and its `Failed to create sync file from fence` companion. The box logged
+        # both with no Xid and no VK_ERROR_DEVICE_LOST in a session that kept playing and kept its desktop up, so
+        # they are correlated with a fault, not proof of one. Matching them would stop good sessions.
+        log="$GAMEDIR/logs/session.log"
+        while :; do
+            if grep -q 'VK_ERROR_DEVICE_LOST' "$log" 2>/dev/null; then
+                printf '%s VK_ERROR_DEVICE_LOST in %s -- stopping the client before it wedges the desktop\n' \
+                    "$(date '+%F %T')" "$log"
+                wedged_note "$(game_pids | tr '\n' ' ')"
+                : >"$GAMEDIR/logs/gpu-fault"
+                "$0" stop
+                exit 0
+            fi
+            [[ -n $(game_pids) ]] || exit 0
+            sleep 2
+        done
+        ;;
+
     gpu)
         # The GPU-identity hypothesis stays as a switch because it is one config line, but it is measured now.
         # Both boxes that ran the probe disagree with the older note here, and agree with each other: with the
@@ -2650,6 +2814,9 @@ case $cmd in
         # so no game is being told it has DXVK's fake card's 24 GiB. Read the answer back with
         # '${0##*/} gpucheck [SECS]'; it needs DXVK's info log level, and an inherited DXVK_LOG_LEVEL=error
         # silences those lines entirely.
+        # That agreement across two different chips (TU106 and GM107M) is the point: whether the Auto rule hides
+        # is a property of the DXVK build and driver in force, not of the card, so what a user sees in
+        # `Found device:` and what the game is told cannot be predicted from the GPU model alone.
         CFG=$(read_cfg)
         case ${2:-show} in
             show)    cfg_set dxgi.hideNvidiaGpu "False"; cfg_set d3d9.hideNvidiaGpu "False" ;;
@@ -2817,6 +2984,8 @@ case $cmd in
         # `display --raw` is the machine-readable form the installer reads for its frame-cap default:
         # OUTPUT WxH HZ, with HZ empty when only a sysfs preferred mode is known.
         [[ ${2:-} == --raw ]] && { host_mode; exit $?; }
+        # `display --low` is the clamped mode the small-card preset would write, for the installer and the page.
+        [[ ${2:-} == --low ]] && { low_mode || { echo "no panel mode to clamp" >&2; exit 1; }; exit 0; }
         # Both sides of the same question: what the compositor is driving, and what the game is told.
         # `display probe` pays the wine start to ask the prefix itself, which is the only way on Wayland
         # and the answer that matters if a second monitor runs at another rate.
@@ -2841,7 +3010,10 @@ case $cmd in
         ;;
 
     options)
-        act=${2:-show}
+        # Only a known word is an action. `options WindowMode=1 Width=1024 Height=768` used to take the first
+        # pair as the action word, apply only the rest, and print nothing about it (box 3, 2026-12-12 section 3);
+        # the comment above OPT_CHEAP then recorded a WindowMode that was never written.
+        act=${2:-show}; [[ $act == *=* ]] && act=set
         gp=$(game_pids | tr '\n' ' ')
         if [[ $act != show && $act != restore && -n $gp ]]; then
             echo "the game is up -- Client.exe writes every option back when it exits, so a change here is lost:"
@@ -2855,36 +3027,41 @@ case $cmd in
         case $act in
             show)
                 for k in $OPT_KEYS; do printf '  %-24s %s\n' "$k" "$(opt_get "$k")"; done
-                echo "'options cheap' takes a snapshot of this whole key, then puts the effect set at its cheapest."
-                echo "'options restore FILE' puts the whole key back -- that covers WindowMode / Width / Height /"
-                echo "FSAA set by hand, which the per-value command cannot. 'options K=V ...' sets single values"
-                echo "with reg add, the route the game itself uses."
+                echo "'options cheap' puts the effect set at its cheapest; 'options lowgpu' also clamps the pixel"
+                echo "count to ~1 Mpx for a small card and 'options native' puts the panel's own size back. Both"
+                echo "take a snapshot of this whole key first, and 'options restore FILE' puts that key back,"
+                echo "WindowMode / Width / Height / FSAA included. 'options K=V ...' sets single values with reg"
+                echo "add, the route the game itself uses."
                 ;;
             cheap)
-                # Snapshot the whole key, not just the values this command touches. The GM107M box had to set
-                # WindowMode=1 Width=1024 Height=768 by hand to get out of its Xid 13 fault, and the old restore
-                # line only carried the twelve effect values, so it could not put that session back.
-                snap="$GAMEDIR/logs/options-$(date +%Y%m%d-%H%M%S).reg"
-                if wine_env "$WINE" reg export "$OPT_KEY" "$TMPWIN" /y >/dev/null 2>&1 && [[ -s $TMPHOST ]]; then
-                    cp -f "$TMPHOST" "$snap"; rm -f "$TMPHOST"
-                else
-                    snap=''
-                fi
-                keep=()
-                for kv in "${OPT_CHEAP[@]}"; do
-                    k=${kv%%=*}; v=${kv##*=}; old=$(opt_get "$k"); keep+=("$k=${old:-0}")
-                    opt_set "$k" "$v"; printf '  %-24s %s -> %s\n' "$k" "${old:-<unset>}" "$v"
-                done
-                echo "back out value by value: $0 options ${keep[*]}"
-                if [[ -n $snap ]]; then
-                    echo "or put the whole key back, resolution and window mode included:"
-                    echo "  $0 options restore $snap"
-                else
-                    echo "snapshot failed (reg export answered nothing) -- the per-value line above is all there is" >&2
-                fi
+                snap=$(opt_snapshot)
+                opt_apply "${OPT_CHEAP[@]}"
+                echo "back out value by value: $0 options ${OPT_CHEAP[*]}"
+                printf 'or the whole key back (resolution and window mode included): '
+                opt_undo "$snap"
+                ;;
+            lowgpu)
+                # Pixel count and effects only; GPU ids left alone, because the box proved adapter identity makes
+                # no difference to this fault. The resolution is derived from the panel and clamped, never
+                # hardcoded: a 1366x768 panel needs nothing lowered, a 2560x1440 panel needs a lot.
+                snap=$(opt_snapshot)
+                echo "low-gpu   : panel $(panel_px | awk '{print $1"x"$2}') -> $(low_mode 2>/dev/null || echo 'unknown, leaving Width/Height alone')"
+                opt_apply $(lowgpu_pairs)
+                : >"$GAMEDIR/.mabi-lowgpu-applied"; rm -f "$GAMEDIR/.mabi-lowgpu-pending"
+                opt_undo "$snap" '          : '
+                ;;
+            native)
+                # The other half of the preset: put the panel's own mode back. Effects stay as the user left them.
+                read -r pw ph < <(panel_px) || true
+                [[ $pw =~ ^[0-9]+$ ]] || die "no panel mode to write -- '${0##*/} display' shows both sources"
+                snap=$(opt_snapshot)
+                opt_apply "Width=$pw" "Height=$ph"
+                rm -f "$GAMEDIR/.mabi-lowgpu-pending" "$GAMEDIR/.mabi-lowgpu-applied"
+                echo "native    : ${pw}x${ph} -- effects untouched, GPU ids untouched"
+                opt_undo "$snap" '          : '
                 ;;
             restore)
-                [[ -f ${3:-} ]] || die "usage: ${0##*/} options restore FILE  (a logs/options-*.reg from 'options cheap')"
+                [[ -f ${3:-} ]] || die "usage: ${0##*/} options restore FILE  (a logs/options-*.reg from 'options cheap' or 'lowgpu')"
                 cp -f "$3" "$TMPHOST" || die "cannot stage $3 inside the prefix"
                 out=$(wine_env "$WINE" reg import "$TMPWIN" 2>&1)
                 rm -f "$TMPHOST"
@@ -2893,11 +3070,13 @@ case $cmd in
                 for k in $OPT_KEYS; do printf '  %-24s %s\n' "$k" "$(opt_get "$k")"; done
                 ;;
             *)
-                for kv in "${@:3}"; do
-                    [[ $kv == *=* ]] || die "usage: ${0##*/} options [show|cheap|restore FILE|KEY=VALUE ...]"
-                    k=${kv%%=*}; v=${kv##*=}; old=$(opt_get "$k")
-                    opt_set "$k" "$v"; printf '  %-24s %s -> %s\n' "$k" "${old:-<unset>}" "$v"
-                done
+                [[ -n ${2:-} ]] || die "usage: ${0##*/} options [show|cheap|lowgpu|native|restore FILE|KEY=VALUE ...]"
+                # Snapshot first, like the presets: the page's render-size and window-mode controls write single
+                # values through this branch, and a hand-picked Width with nothing behind it is exactly how the
+                # box's own A/B became one-way (notes-to-dev 2026-12-12 §3).
+                snap=$(opt_snapshot)
+                opt_apply "${@:2}"
+                opt_undo "$snap"
                 ;;
         esac
         ;;
