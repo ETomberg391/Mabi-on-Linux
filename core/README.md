@@ -505,3 +505,48 @@ In all three states the strings stay `nvd3dum.dll`, `NVIDIA GeForce RTX 2070 wit
 application. `gpucheck` prints a verdict per probe and adds a disagreement note when the two layers answer
 differently, and it judges on the ids the probe was handed rather than on DXVK's header lines, which can appear in
 either log.
+
+### Which distribution family, and what the host really owes (2026-12-12)
+
+Stage 1 used to end the run on anything but Debian. It now resolves a **package family** — `apt`, `dnf`,
+`pacman`, `rpm-ostree` or `unknown` — from `ID`/`ID_LIKE`, confirmed against the manager that actually exists,
+with `/run/ostree-booted` marking a read-only rpm-ostree image (Bazzite, Aurora, Silverblue). An unknown family
+is checked, not refused: the checks are the contract, the package manager is only how a missing piece gets
+filled in. `MABI_PKG`, `MABI_OS_RELEASE` and `MABI_OSTREE_MARK` override the three inputs, which is how the other
+families were exercised on a Debian box.
+
+Stage 2 stopped reading `dpkg-query` and asks for the thing instead: `command -v` for curl, tar, xz, zstd,
+cabextract, vulkaninfo and busybox; the CA bundle path in either spelling; `libvulkan.so.1` in the loader cache;
+`libwebkit2gtk-4.1.so` in the loader cache, and *any* `*.json` in `icd.d` for the Vulkan driver. `pkg_words`
+maps a requirement to this family's package name, `install_words` runs the family's transaction (`apt-get`,
+`dnf -y`, `pacman -Sy --noconfirm`), `install_line` prints that transaction as one line to paste — and on an
+rpm-ostree image it is printed only, never run, because those distributions' own docs warn that layering can
+block updates.
+
+Two facts the rewrite settled:
+
+- **The runner's glibc floor is 2.38** for every build this project names. Measured by taking the highest
+  versioned symbol imported across all ELF files of `wine-12.0rc1-h3`, `-h4`, `GE-Proton11-16` and
+  `dwproton-11.0-17`: all four `GLIBC_2.38`. Stage 1 compares `ldd --version` against it, because the alternative
+  is downloading 134 MB of runner and building a prefix before wine exits without a word.
+- **32-bit host libraries are a property of the build, not of the game.** `multilib_check` reads the build's
+  layout: `files/lib/wine/i386-unix` present means the i386 `.so` files link the system i386 libc (measured on
+  GE-Proton11-16: `i386-unix/crypt32.so → /lib/i386-linux-gnu/libc.so.6`) and multiarch is mandatory; absent
+  means Wine's WoW64 layer runs the PE32 images on the 64-bit host and there is nothing to install. The published
+  `h3`/`h4` builds are the second case, proven in the running prefix:
+  `wine 'C:\windows\syswow64\reg.exe' query HKLM\Software\Wine\Drivers` answers `Audio REG_SZ winepulse.drv`
+  through a PE32 image. It runs from stage 2 when the build is already on disk and again from stage 3 after a
+  download, with `MULTILIB_DONE` so it reports once.
+
+One bug fell out of the requirement probes: the Vulkan-driver check was
+`ls /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json`, and `ls` exits non-zero when *one* of its arguments
+does not exist — so this box, which has Mesa's json and no `/etc/vulkan/icd.d`, was reported as having no Vulkan
+driver and `--check` failed a machine that plays. Each directory is tested on its own now.
+
+Verified 2026-12-12 on this box, all `--check` only: the apt path against a capture taken before the change
+(identical verdicts, plus the glibc line, and the three i386 lines replaced by the WoW64 line, exit 0); a Fedora
+43 `os-release` printing the dnf wording; a Bazzite `os-release` with the ostree mark printing the read-only-image
+branch; an Arch `os-release` with `MABI_PKG=pacman` printing the pacman wording; and that last combination with
+`MABI_RUNNER=GE-Proton11-16-x86_64` stopping at exactly one named problem — *a build with an i386 unix side needs
+the [multilib] repository* — exit 1. No real Arch, Fedora or Bazzite machine has run the full install-and-play yet;
+`NON_DEBIAN.md` is the user-facing version of this section and says so.

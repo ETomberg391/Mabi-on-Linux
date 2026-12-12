@@ -416,13 +416,49 @@ pfx_settle() { # pfx_settle - wineserver writes the registries when its clients 
 # ------------------------------------------------------------------ 1 platform
 say "1/6  platform"
 [ "$(id -u)" != 0 ] || die "run as your normal user (sudo is used where needed)"
-[ -r /etc/os-release ] || die "/etc/os-release missing - not a Debian-family system"
-. /etc/os-release
+OSR=${MABI_OS_RELEASE:-/etc/os-release}
+[ -r "$OSR" ] || die "$OSR missing - this script cannot read the distribution"
+. "$OSR"
+# The package backend, read from os-release and then confirmed against what is on the box. Every privileged
+# transaction and every "fix" line this script prints goes through PKG, so supporting another family is one
+# case line plus one row in pkg_words -- not a rewrite of stage 2.
+# PKG is the package family this box gets judged by. MABI_PKG overrides the map for a distribution this
+# script misreads (and is what the map is tested with); MABI_OSTREE_MARK points at the file that marks a
+# read-only rpm-ostree image, which is /run/ostree-booted on every real one.
+PKG=${MABI_PKG:-}
+case $PKG in apt|dnf|pacman|rpm-ostree|unknown) ;; *) PKG='' ;; esac
+if [ -z "$PKG" ]; then
 case " ${ID:-} ${ID_LIKE:-} " in
-  *debian*|*ubuntu*|*pop*) ok "${PRETTY_NAME:-Debian}" ;;
-  *) die "${PRETTY_NAME:-unknown distro} is not Debian-family; this script only handles apt systems" ;;
+  *debian*|*ubuntu*|*pop*)                                  PKG=apt ;;
+  *fedora*|*rhel*|*centos*|*coreos*|*silverblue*|*kinoite*|*bazzite*|*aurora*) PKG=dnf ;;
+  *arch*|*cachyos*|*garuda*|*endeavouros*|*manjaro*)         PKG=pacman ;;
 esac
-command -v apt-get >/dev/null || die "apt-get not found"
+# An rpm-ostree image (Bazzite, Aurora, Silverblue, Kosmik): /usr is the deployed image and is read-only, and
+# the distro's own docs warn that layering packages can block updates. This installer never layers by itself.
+[ -e "${MABI_OSTREE_MARK:-/run/ostree-booted}" ] && PKG=rpm-ostree
+case $PKG in
+  apt)    command -v apt-get >/dev/null 2>&1 || PKG=unknown ;;
+  dnf)    if command -v dnf >/dev/null 2>&1; then PKG=dnf; elif command -v rpm-ostree >/dev/null 2>&1; then PKG=rpm-ostree; else PKG=unknown; fi ;;
+  pacman) command -v pacman >/dev/null 2>&1 || PKG=unknown ;;
+esac
+fi
+case $PKG in
+  apt)    ok "${PRETTY_NAME:-Debian}" ;;
+  dnf)    ok "${PRETTY_NAME:-Fedora} -- dnf; the package names this stage prints are the ones this family uses" ;;
+  pacman) ok "${PRETTY_NAME:-Arch} -- pacman; the package names this stage prints are the ones this family uses" ;;
+  rpm-ostree)
+    ok "${PRETTY_NAME:-an rpm-ostree image} -- read-only system image, so this installer installs nothing"
+    note "  the kernel driver, the Vulkan loader and the GPU's Vulkan ICD are already in the image, which is all"
+    note "  the game needs from the host: the wine build carries its own wine, DXVK, VC++ and font files. Stage 2"
+    note "  checks the host instead of writing to it and prints the rpm-ostree line for anything genuinely absent."
+    ;;
+  *)
+    ok "${PRETTY_NAME:-unknown distro} -- no package backend this script knows: it checks the host and changes nothing"
+    note "  what the host has to supply: the Vulkan loader (libvulkan.so.1) and a Vulkan driver for the GPU,"
+    note "  x86_64 glibc 2.38+, libX11, and curl/xz/zstd (cabextract only for --vc-verbs). Everything else,"
+    note "  including wine itself, comes from the runner this installer downloads."
+    ;;
+esac
 # The published runner is an x86_64 build: files/lib/wine carries x86_64-unix .so files and
 # x86_64-windows / i386-windows PE images, nothing for arm64 or armhf. On such a kernel wine cannot
 # start at all, and if binfmt/Box64 gets a session up anyway, the launcher paints its own window frame
@@ -435,6 +471,27 @@ case $(uname -m) in
     [ "$CHECK_ONLY" = 1 ] && PROBLEMS=$((PROBLEMS+1)) || die "wrong architecture for the published runner"
     ;;
 esac
+# The published runner is one x86_64 build compiled against one glibc, and this box's copies of all four
+# builds we name measure the same floor: the highest versioned symbol any of their ELF files imports is
+# GLIBC_2.38. An older host does not run wine at all, and the symptom is a session that dies before anything
+# is drawn -- so say it here, before a 340 MB download and a prefix build.
+GLIBCV=$( { ldd --version 2>/dev/null || echo; } | head -1 | grep -oE '[0-9]+\.[0-9]+' | head -1 )
+if [ -n "$GLIBCV" ]; then
+  if printf '%s\n2.38\n' "$GLIBCV" | sort -V | head -1 | grep -qx 2.38; then
+    ok "glibc $GLIBCV -- every runner this project names needs GLIBC_2.38 at most (Ubuntu 24.04+, Debian 13+, Fedora 40+, Arch since 2023-12)"
+  else
+    bad "glibc $GLIBCV: every runner this project names needs 2.38 or newer, and this host cannot run them"
+    fix "a newer system, or a wine build compiled against this release's glibc (build/wine12-h1.sh documents the build)"
+    [ "$CHECK_ONLY" = 1 ] && PROBLEMS=$((PROBLEMS+1)) || die "this release's glibc is too old for the published runner"
+  fi
+fi
+# Fedora-family boxes run SELinux enforcing, including the rpm-ostree images. Nothing this project installs
+# needs a policy change, but the AppImage has to mount its payload, and that is the one step SELinux and
+# containers are known to refuse: the tarball next to it needs no mount at all.
+if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce 2>/dev/null)" = Enforcing ]; then
+  note "SELinux is enforcing on this box: if the AppImage is refused instead of starting, run the tarball form or"
+  note "  the AppImage with --appimage-extract-and-run; neither mounts anything, and both are the same launcher"
+fi
 # Three ways to get the administrator password, in this order. Everything privileged goes through
 # as_root, so this is the one place that decides how.
 #   terminal            started from a terminal: sudo prompts there, as always
@@ -516,23 +573,94 @@ fi
 
 # ------------------------------------------------------------------ 2 host packages
 say "2/6  host packages"
-PKGS_MIN=(curl ca-certificates tar xz-utils zstd cabextract libvulkan1 mesa-vulkan-drivers vulkan-tools)
-MISSING=()
-for p in "${PKGS_MIN[@]}"; do
-  grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" || MISSING+=("$p")
+# Requirement first, package name second. Each probe below asks for the thing the runner actually calls -- a
+# command, a library in the loader cache, a registered Vulkan ICD -- and only then maps the requirement to a
+# package name for this box's family, so a Fedora/Arch/Bazzite box is judged on what it has rather than on
+# Debian spellings. The list is what the shipped runner's ELF headers ask the host for: libc, libm and
+# libgcc_s come from the host's glibc (checked in step 1), libX11/libXext come with any desktop, and
+# libvulkan.so.1 is dlopened by winevulkan/win32u. Audio (libpulse / libasound) is dlopened as well and is in
+# every desktop image, so it is not a requirement here.
+req_have() {                        # req_have <requirement> -> 0 when this host already answers it
+  case $1 in
+    curl)          command -v curl >/dev/null 2>&1 ;;
+    ca-certs)      [ -e /etc/ssl/certs/ca-certificates.crt ] || [ -e /etc/pki/tls/certs/ca-bundle.crt ] ;;
+    tar)           command -v tar  >/dev/null 2>&1 ;;
+    xz)            command -v xz   >/dev/null 2>&1 ;;
+    zstd)          command -v zstd >/dev/null 2>&1 ;;
+    cabextract)    command -v cabextract >/dev/null 2>&1 ;;
+    vulkan-loader) grep -q 'libvulkan\.so\.1' <<<"$(ldconfig -p 2>/dev/null)" ;;
+    vulkan-tools)  command -v vulkaninfo >/dev/null 2>&1 ;;
+    mesa-vulkan)   # any registered Vulkan ICD counts: Mesa puts its json in /usr/share, the NVIDIA driver
+                   # in /etc, a hand-installed driver in /usr/local. One absent directory is normal, so each
+                   # is tested on its own -- `ls a/*.json b/*.json` exits non-zero when b does not exist, and
+                   # that made this box (Intel json present, no /etc/vulkan/icd.d) read as having no driver.
+                   for d in /usr/share/vulkan/icd.d /etc/vulkan/icd.d /usr/local/share/vulkan/icd.d; do
+                     ls "$d"/*.json >/dev/null 2>&1 && return 0
+                   done
+                   return 1 ;;
+    busybox)       command -v busybox >/dev/null 2>&1 ;;
+    webkit)        grep -q 'libwebkit2gtk-4\.[01]\.so' <<<"$(ldconfig -p 2>/dev/null)" ;;
+    *)             return 1 ;;
+  esac
+}
+pkg_words() {                       # pkg_words <requirement> -> this family's package name(s)
+  local r=$1
+  case $PKG in
+    apt)  case $r in curl) echo curl;; ca-certs) echo ca-certificates;; tar) echo tar;; xz) echo xz-utils;;
+                zstd) echo zstd;; cabextract) echo cabextract;; vulkan-loader) echo libvulkan1;;
+                vulkan-tools) echo vulkan-tools;; mesa-vulkan) echo mesa-vulkan-drivers;;
+                busybox) echo busybox;; webkit) echo libwebkit2gtk-4.1-0;; esac ;;
+    dnf|rpm-ostree)
+          case $r in curl) echo curl;; ca-certs) echo ca-certificates;; tar) echo tar;; xz) echo xz;;
+                zstd) echo zstd;; cabextract) echo cabextract;; vulkan-loader) echo vulkan-loader;;
+                vulkan-tools) echo vulkan-tools;; mesa-vulkan) echo mesa-vulkan-drivers;;
+                busybox) echo busybox;; webkit) echo webkit2gtk4.1;; esac ;;
+    pacman)
+          case $r in curl) echo curl;; ca-certs) echo ca-certificates;; tar) echo tar;; xz) echo xz;;
+                zstd) echo zstd;; cabextract) echo cabextract;; vulkan-loader) echo vulkan-icd-loader;;
+                vulkan-tools) echo vulkan-tools;; mesa-vulkan) echo mesa;;
+                busybox) echo busybox;; webkit) echo webkit2gtk-4.1;; esac ;;
+  esac
+  return 0
+}
+install_words() {                   # install_words <pkg...> - the family's install transaction
+  case $PKG in
+    apt)    as_root apt-get update -qq && as_root apt-get install -y --no-install-recommends "$@" ;;
+    dnf)    as_root dnf -y install "$@" ;;
+    pacman) as_root pacman -Sy --noconfirm "$@" ;;
+    *)      return 1 ;;
+  esac
+}
+install_line() {                    # install_line <pkg...> - that transaction as one line to paste
+  case $PKG in
+    apt)        printf 'sudo apt-get install -y --no-install-recommends %s' "$*" ;;
+    dnf)        printf 'sudo dnf -y install %s' "$*" ;;
+    pacman)     printf 'sudo pacman -S --noconfirm %s' "$*" ;;
+    rpm-ostree) printf 'rpm-ostree install %s   (then reboot, or add --apply-live)' "$*" ;;
+    *)          printf 'the host needs: %s' "$*" ;;
+  esac
+}
+REQ_MIN=(curl ca-certs tar xz zstd cabextract vulkan-loader mesa-vulkan vulkan-tools)
+MISSING=(); WORDS=()
+for r in "${REQ_MIN[@]}"; do
+  req_have "$r" || { MISSING+=("$r"); w=$(pkg_words "$r"); [ -n "$w" ] && WORDS+=("$w"); }
 done
 if [ ${#MISSING[@]} -eq 0 ]; then
-  ok "curl, ca-certificates, tar, xz-utils, zstd, cabextract, libvulkan1, mesa-vulkan-drivers, vulkan-tools"
+  ok "curl, CA trust, tar, xz, zstd, cabextract, the Vulkan loader, a registered Vulkan driver, vulkan-tools"
 else
-  if [ "$CHECK_ONLY" = 1 ]; then bad "missing: ${MISSING[*]}"; fix "sudo apt-get install -y --no-install-recommends ${MISSING[*]}"; PROBLEMS=$((PROBLEMS+1));
+  if [ "$CHECK_ONLY" = 1 ]; then bad "missing: ${MISSING[*]}"; fix "$(install_line "${WORDS[@]}")"; PROBLEMS=$((PROBLEMS+1))
+  elif [ "$PKG" = rpm-ostree ]; then
+    note "read-only image: installing nothing. ${MISSING[*]} would need a layered package:"
+    fix "$(install_line "${WORDS[@]}")"
+    note "  the image normally already carries the Vulkan loader and the GPU driver, so check whether that line"
+    note "  is really needed before layering anything -- core/start_mabi.sh runs the game without the extras"
   elif [ -z "$SUDO_MODE" ]; then
     note "run this yourself, then re-run the installer:"
-    fix "sudo apt-get install -y --no-install-recommends ${MISSING[*]}"
+    fix "$(install_line "${WORDS[@]}")"
     die "missing host packages"
   else
-    note "installing: ${MISSING[*]}"
-    as_root apt-get update -qq || die "apt-get update failed"
-    as_root apt-get install -y --no-install-recommends "${MISSING[@]}" || die "package install failed"
+    note "installing: ${WORDS[*]}"
+    install_words "${WORDS[@]}" || die "package install failed on a $PKG box"
   fi
 fi
 
@@ -541,13 +669,17 @@ fi
 # working box broken. Never fatal: the terminal actions and play need no httpd at all.
 if command -v busybox >/dev/null 2>&1; then
   ok "busybox answers the launcher interface ($(command -v busybox))"
-elif [ "$CHECK_ONLY" = 1 ]; then bad "busybox missing - the launcher interface needs it"; fix "sudo apt-get install -y --no-install-recommends busybox"; PROBLEMS=$((PROBLEMS+1))
+elif [ "$CHECK_ONLY" = 1 ]; then bad "busybox missing - the launcher interface needs it"; fix "$(install_line busybox)"; PROBLEMS=$((PROBLEMS+1))
+elif [ "$PKG" = rpm-ostree ]; then
+  note "the launcher's page is served by busybox httpd, and a read-only image has no busybox to find:"
+  fix "$(install_line busybox)"
+  note "  or leave it out and use the terminal actions (core/start_mabi.sh play, status, options, ...) -- they need no httpd"
 elif [ -z "$SUDO_MODE" ]; then
   note "the launcher interface needs busybox; the terminal actions work without it. To get the interface:"
-  fix "sudo apt-get install -y --no-install-recommends busybox"
+  fix "$(install_line busybox)"
 else
   note "installing busybox (the interface's httpd)"
-  as_root apt-get install -y --no-install-recommends busybox ||
+  install_words busybox ||
     note "busybox still missing - the interface will not start; core/start_mabi.sh play works regardless"
 fi
 
@@ -558,59 +690,112 @@ fi
 # as soon as it matches and the producer then dies of SIGPIPE -- the pipeline reports failure even though
 # the match was there. That is how this box, with libwebkit2gtk-4.1-0 installed, was told it had no
 # WebKitGTK and was sent to apt-get for a package it already had.
-if ! grep -q 'libwebkit2gtk-4\.[01]\.so' <<<"$(ldconfig -p 2>/dev/null)"; then
+if ! req_have webkit; then
   note "no WebKitGTK: the launcher will open in a browser window instead of its own"
-  fix "sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0"
+  fix "$(install_line webkit)"
 fi
-# 32-bit matters here: NexonLauncherSetup.exe, nexon_launcher.exe, nexon_client.exe and
-# Mabinogi.exe are all PE32 (only the newer Client.exe is PE32+). The build ships i386 unix-side
-# host libraries (files/lib/wine/i386-unix/*.so) and they link the system i386 libc
-# (ldd files/lib/wine/i386-unix/crypt32.so -> /lib/i386-linux-gnu/libc.so.6), so multiarch is
-# not optional. The rest only matter if a 32-bit guest actually loads them: this box plays with
-# no libopenal1:i386 at all, so those are notes rather than failures.
-if ! grep -qx i386 <<<"$(dpkg --print-foreign-architectures 2>/dev/null)"; then
-  if [ "$CHECK_ONLY" = 1 ]; then bad "i386 multiarch not enabled"; fix "sudo dpkg --add-architecture i386 && sudo apt-get update"; PROBLEMS=$((PROBLEMS+1));
-  else
-    note "enabling i386 multiarch (the launcher and Mabinogi.exe are 32-bit)"
-    [ -n "$SUDO_MODE" ] || { fix "sudo dpkg --add-architecture i386 && sudo apt-get update"; die "need the administrator password to add the i386 architecture"; }
-    as_root dpkg --add-architecture i386 && as_root apt-get update -qq
+# 32-bit: does THIS wine build need 32-bit host libraries at all? Two build layouts look identical from the
+# outside and only one of them needs the distro's multilib set:
+#   {i386-windows, x86_64-unix}         Wine's WoW64 layer: the 32-bit PE images run on the 64-bit unix host,
+#       so no i386 libc is ever loaded. wine-12.0rc1-h3/h4 (what this project publishes) are built this way --
+#       files/lib/wine holds i386-windows PE images, x86_64-unix .so files and no i386-unix at all, and
+#       files/bin holds a single `wine`. Proven in the verified prefix: `wine 'C:\windows\syswow64\reg.exe'
+#       query HKLM\Software\Wine\Drivers` answers through a PE32 image on that host today.
+#   {i386-unix, i386-windows}           the classic layout: the i386 .so files link the system i386 libc
+#       (measured on GE-Proton11-16: i386-unix/crypt32.so -> /lib/i386-linux-gnu/libc.so.6), so multiarch is
+#       mandatory. GE-Proton and dwproton carry it, which is why this stage used to assume it unconditionally.
+# Called from step 2 when the build is already on disk and again from step 3 right after a download.
+MULTILIB_DONE=0
+multilib_check() { # multilib_check - the i386 host libraries, only for a build that carries an i386 unix side
+  [ $MULTILIB_DONE = 1 ] && return 0
+  if [ ! -d "$RUNNER/files/lib/wine" ]; then
+    note "32-bit: checked in step 3, once $RUNNER_NAME is on disk"; return 0
   fi
-else ok "i386 multiarch enabled (the build's 32-bit host libraries link the system i386 libc)"
-fi
-CORE32=(libc6:i386 libx11-6:i386)
-EXTRA32=(libgl1:i386 libvulkan1:i386 mesa-vulkan-drivers:i386 libasound2t64:i386
-         libgnutls30t64:i386 libgcrypt20:i386 libgpg-error0:i386 libosmesa6:i386
-         libopenal1:i386 libncurses6:i386)
-for p in "${CORE32[@]}"; do
-  if grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)"; then
-    [ "$CHECK_ONLY" = 1 ] && ok "$p installed"
-    continue
+  if [ ! -d "$RUNNER/files/lib/wine/i386-unix" ]; then
+    MULTILIB_DONE=1
+    ok "no i386 unix libraries in ${RUNNER##*/}: the 32-bit PE code runs on the 64-bit host (Wine's WoW64 layer), so this build needs no multilib"
+    return 0
   fi
-  if [ "$CHECK_ONLY" = 1 ]; then bad "missing $p (the build's i386 host libraries need it)"; fix "sudo apt-get install -y --no-install-recommends $p"; PROBLEMS=$((PROBLEMS+1)); continue; fi
-  [ -n "$SUDO_MODE" ] || { bad "no way to get the administrator password for $p"; fix "sudo apt-get install -y --no-install-recommends $p"; continue; }
-  as_root apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
-    die "could not install $p - the wine build's 32-bit side cannot work without it"
-  ok "$p"
-done
-for p in "${EXTRA32[@]}"; do
-  grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" && continue
-  if [ "$CHECK_ONLY" = 1 ]; then note "$p absent (only needed if a 32-bit guest loads it)"; continue; fi
-  as_root apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
-    note "$p not installed (package name differs on this release, or no administrator password) - continuing"
-done
-# Ubuntu's nvidia-driver-* meta does not pull the 32-bit multilib set (Pop!_OS's does), so an
-# NVIDIA box can have a working 64-bit driver and nothing for a 32-bit process.
-NV64=$(dpkg -l 'libnvidia-gl-*' 2>/dev/null | awk '/^ii/{split($2,a,":"); if (a[2]!="i386") {print a[1]; exit}}')
-if [ -n "$NV64" ] && [ ! -e /usr/lib/i386-linux-gnu/libGLX_nvidia.so.0 ]; then
-  if [ -n "$SUDO_MODE" ] && as_root apt-get install -y --no-install-recommends "$NV64:i386" >/dev/null 2>&1; then
-    ok "32-bit NVIDIA multilib installed: $NV64:i386"
-  else
-    note "NVIDIA driver looks 64-bit only"
-    fix "sudo apt-get install -y $NV64:i386"
-  fi
-fi
-[ -e /dev/ntsync ] && ok "/dev/ntsync present (Wine uses it directly)" ||
-  note "/dev/ntsync absent - Wine falls back to esync/fsync (optional; Pop ships it, elsewhere: ntsync-dkms)"
+  MULTILIB_DONE=1
+  note "${RUNNER##*/} carries i386-unix host libraries, which link the system's 32-bit libc"
+  case $PKG in
+    apt)
+      if ! grep -qx i386 <<<"$(dpkg --print-foreign-architectures 2>/dev/null)"; then
+        if [ "$CHECK_ONLY" = 1 ]; then bad "i386 multiarch not enabled"; fix "sudo dpkg --add-architecture i386 && sudo apt-get update"; PROBLEMS=$((PROBLEMS+1));
+        else
+          note "enabling i386 multiarch (the launcher and Mabinogi.exe are 32-bit)"
+          [ -n "$SUDO_MODE" ] || { fix "sudo dpkg --add-architecture i386 && sudo apt-get update"; die "need the administrator password to add the i386 architecture"; }
+          as_root dpkg --add-architecture i386 && as_root apt-get update -qq
+        fi
+      else ok "i386 multiarch enabled (the build's 32-bit host libraries link the system i386 libc)"
+      fi
+      CORE32=(libc6:i386 libx11-6:i386)
+      EXTRA32=(libgl1:i386 libvulkan1:i386 mesa-vulkan-drivers:i386 libasound2t64:i386
+               libgnutls30t64:i386 libgcrypt20:i386 libgpg-error0:i386 libosmesa6:i386
+               libopenal1:i386 libncurses6:i386)
+      for p in "${CORE32[@]}"; do
+        if grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)"; then
+          [ "$CHECK_ONLY" = 1 ] && ok "$p installed"
+          continue
+        fi
+        if [ "$CHECK_ONLY" = 1 ]; then bad "missing $p (the build's i386 host libraries need it)"; fix "sudo apt-get install -y --no-install-recommends $p"; PROBLEMS=$((PROBLEMS+1)); continue; fi
+        [ -n "$SUDO_MODE" ] || { bad "no way to get the administrator password for $p"; fix "sudo apt-get install -y --no-install-recommends $p"; continue; }
+        as_root apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
+          die "could not install $p - the wine build's 32-bit side cannot work without it"
+        ok "$p"
+      done
+      for p in "${EXTRA32[@]}"; do
+        grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" && continue
+        if [ "$CHECK_ONLY" = 1 ]; then note "$p absent (only needed if a 32-bit guest loads it)"; continue; fi
+        as_root apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
+          note "$p not installed (package name differs on this release, or no administrator password) - continuing"
+      done
+      # Ubuntu's nvidia-driver-* meta does not pull the 32-bit multilib set (Pop!_OS's does), so an
+      # NVIDIA box can have a working 64-bit driver and nothing for a 32-bit process.
+      NV32DIR=/usr/lib/i386-linux-gnu
+      NV64=$(dpkg -l 'libnvidia-gl-*' 2>/dev/null | awk '/^ii/{split($2,a,":"); if (a[2]!="i386") {print a[1]; exit}}')
+      if [ -n "$NV64" ] && [ ! -e "$NV32DIR/libGLX_nvidia.so.0" ]; then
+        if [ -n "$SUDO_MODE" ] && as_root apt-get install -y --no-install-recommends "$NV64:i386" >/dev/null 2>&1; then
+          ok "32-bit NVIDIA multilib installed: $NV64:i386"
+        else
+          note "NVIDIA driver looks 64-bit only"
+          fix "sudo apt-get install -y $NV64:i386"
+        fi
+      fi
+      ;;
+    dnf|rpm-ostree)
+      # Fedora keeps 32-bit libraries in /usr/lib and 64-bit in /usr/lib64, the other way round from Debian.
+      for p in glibc.i686 libX11.i686; do
+        if rpm -q "$p" >/dev/null 2>&1; then [ "$CHECK_ONLY" = 1 ] && ok "$p installed"; continue; fi
+        if [ "$CHECK_ONLY" = 1 ]; then bad "missing $p ($RUNNER_NAME's i386 host libraries need it)"; PROBLEMS=$((PROBLEMS+1)); continue; fi
+        if [ "$PKG" = rpm-ostree ]; then note "read-only image: $RUNNER_NAME's 32-bit side would need $p layered"; continue; fi
+        [ -n "$SUDO_MODE" ] || { bad "no way to get the administrator password for $p"; fix "$(install_line glibc.i686 libX11.i686)"; continue; }
+        as_root dnf -y install "$p" >/dev/null 2>&1 ||
+          die "could not install $p - the wine build's 32-bit side cannot work without it"
+        ok "$p"
+      done
+      [ -e /usr/lib/libGLX_nvidia.so.0 ] || [ "$NV_DRIVER" = 0 ] ||
+        note "NVIDIA driver looks 64-bit only; a build with an i386 unix side also wants the .i686 driver libraries"
+      ;;
+    pacman)
+      bad "a build with an i386 unix side needs the [multilib] repository: uncomment it in /etc/pacman.conf, sudo pacman -Sy, then install lib32-glibc lib32-libx11"
+      [ "$CHECK_ONLY" = 1 ] && PROBLEMS=$((PROBLEMS+1)) || die "enable [multilib] and re-run"
+      [ -e /usr/lib32/libGLX_nvidia.so.0 ] || [ "$NV_DRIVER" = 0 ] ||
+        note "and lib32-nvidia-utils, for the 32-bit side of the NVIDIA driver"
+      ;;
+    *) note "no package map for a $PKG box: $RUNNER_NAME's i386 unix side needs a 32-bit libc and libX11" ;;
+  esac
+}
+multilib_check
+[ -e /dev/ntsync ] && ok "/dev/ntsync present (Wine uses it directly)" || {
+  note "/dev/ntsync absent - Wine falls back to esync/fsync, which every session measured here has played on"
+  case $PKG in
+    apt)    note "  Debian family: the distribution kernel provides it on Ubuntu 25.04+ and Pop!_OS 24.04 (this box has it); the module has been in Linux itself since 6.14" ;;
+    dnf|rpm-ostree)
+            note "  Fedora family: the module has been in the kernel since 6.14, and Fedora 44+ pulls it in for Wine and Steam" ;;
+    pacman) note "  Arch family: the module has been in linux since 6.14 -- sudo modprobe ntsync, then a line in /etc/modules-load.d/ntsync.conf to keep it" ;;
+  esac
+}
 if command -v vulkaninfo >/dev/null 2>&1; then
   VKDEV=$(vulkaninfo --summary 2>/dev/null | sed -n 's/^[[:space:]]*deviceName[[:space:]]*=[[:space:]]*//p')
   DEV=$(printf '%s\n' "$VKDEV" | grep -c .)
@@ -622,7 +807,7 @@ if command -v vulkaninfo >/dev/null 2>&1; then
     # attached - the launcher draws its frame and a DXVK HUD at ~0.2 fps and the login page never arrives.
     if [ "${HWDEV:-0}" -eq 0 ]; then
       bad "no hardware Vulkan device: every device above is CPU-rendered, and DXVK would run the game on the CPU"
-      fix "NVIDIA (GTX 10-series is supported through the 580 branch): sudo apt-get install -y nvidia-driver-580 libnvidia-gl-580   |   AMD/Intel: sudo apt-get install -y mesa-vulkan-drivers"
+      fix "NVIDIA: Debian family nvidia-driver-580 + libnvidia-gl-580 (the 580 branch is where GTX 10-series support ends) | Fedora family RPM Fusion akmod-nvidia, though Bazzite's nvidia image already carries the driver | Arch nvidia-open.   AMD/Intel: the Mesa Vulkan driver ($(pkg_words mesa-vulkan))"
       PROBLEMS=$((PROBLEMS+1))
     fi
   else
@@ -748,6 +933,9 @@ fi
 [ -x $WINE ] || die "no wine at $WINE -- installed builds: $(ls "$RUNNERS" 2>/dev/null | tr '\n' ' '); pick one with --runner NAME"
 WVER=$("$WINE" --version 2>/dev/null)
 ok "wine: $WVER"
+# The i386 question can only be answered from the build's own file layout, so it is asked again here: step 2
+# may have run before this build was downloaded.
+multilib_check
 # Whether the runner can answer the identity keys at all is a property of the build: an unpatched one makes
 # `start_mabi.sh identity` inert, which is worth saying before someone plays a hour and gets cut.
 if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x86_64-windows/iphlpapi.dll" 2>/dev/null; then

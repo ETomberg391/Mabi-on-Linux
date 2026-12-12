@@ -109,8 +109,8 @@ if ((REVERT)); then
     exit 0
 fi
 
-command -v cabextract >/dev/null || { echo "  FAIL cabextract is missing (sudo apt-get install -y cabextract)"; exit 1; }
-command -v file >/dev/null || { echo "  FAIL file(1) is missing (sudo apt-get install -y file)"; exit 1; }
+command -v cabextract >/dev/null || { echo "  FAIL cabextract is missing (apt: sudo apt-get install -y cabextract | dnf: sudo dnf -y install cabextract | pacman: sudo pacman -S cabextract)"; exit 1; }
+command -v file >/dev/null || { echo "  FAIL file(1) is missing (apt: sudo apt-get install -y file | dnf: sudo dnf -y install file | pacman: sudo pacman -S file)"; exit 1; }
 
 pkg=""
 for c in "$CACHE/directx9/$PKG" "$HOME/.cache/winetricks/directx9/$PKG"; do

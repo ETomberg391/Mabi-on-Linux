@@ -3642,3 +3642,51 @@ Still open from that report: nothing the box asked for is left unimplemented exc
 (unchanged, needs that hardware) and whether a 4 GiB card also wants the clamp, for which there is no data
 yet. `mabi-e2e` was left with its option key deleted and no preset markers, so the next run there starts from
 the "no key" state again.
+
+## 2026-12-12 — the installer stops being apt-only: Arch, Fedora and Bazzite hosts judged by what they answer
+
+A Bazzite user asked whether this runs there. It did not: stage 1 read `/etc/os-release` and died with *"is not
+Debian-family; this script only handles apt systems"*. Note the premise correction first — **Bazzite is not an Arch
+derivative**, it is a Fedora Atomic (Universal Blue) image: ostree deployment, read-only `/usr`, `rpm-ostree`
+layering that its own docs warn against, software expected as Flatpak/AppImage/`distrobox`.
+
+Before writing any code, the actual host contract was measured off the shipped runner rather than guessed:
+
+- `objdump -p` across every ELF in `wine-12.0rc1-h4/files`: the host owes `libc`/`libm`/`libgcc_s`, `libX11` +
+  `libXext` (`winex11.so`), and `libvulkan.so.1` (dlopened by `win32u.so`/`winex11.so`). Everything else in the
+  list — `libpulse`, `libasound`, gstreamer, gphoto2, sane, pcap, udev — is one optional nservice each. Wine,
+  DXVK, VC++, the fonts and the prefix layout all come from the download, which is why a read-only image needs
+  **nothing** layered.
+- **glibc floor 2.38** for every build this project names (`h3`, `h4`, GE-Proton11-16, dwproton-11.0-17 — all four
+  identical by highest imported versioned symbol). Stage 1 now says it before the download; the floor means
+  Ubuntu 23.10+, Debian 13+, Fedora 39+, Arch 2024-on, and rules out Debian 12 / Ubuntu 22.04.
+- **32-bit host libraries are a property of the wine build.** `h3`/`h4` ship `i386-windows` + `x86_64-unix` and no
+  `i386-unix`: PE32 images run on the 64-bit host through WoW64, proven live
+  (`syswow64\reg.exe query HKLM\Software\Wine\Drivers` → `Audio REG_SZ winepulse.drv`). GE-Proton and dwproton ship
+  `i386-unix`, whose `crypt32.so` links `/lib/i386-linux-gnu/libc.so.6`. So the ~14 i386/multilib installs the old
+  stage forced were never needed by the published runner — and on Arch that whole `[multilib]` argument is gone.
+
+What changed: stage 1 maps a package family (`apt`/`dnf`/`pacman`/`rpm-ostree`/`unknown`) and never refuses an
+unknown one; `/run/ostree-booted` marks rpm-ostree images, where the installer installs nothing and only prints
+`rpm-ostree install …`. Stage 2 probes the requirement (command, loader-cache soname, CA bundle path, any
+`icd.d/*.json`) and maps to names per family through `pkg_words` / `install_words` / `install_line`;
+`multilib_check` decides the 32-bit question from the build's layout, from stage 2 or stage 3. Found and fixed on
+the way: the Vulkan-driver probe `ls a/*.json b/*.json` exits non-zero if **one** directory is absent, which made
+this box read as having no Vulkan driver; `mabi-launcher.sh`'s busybox message was apt-only and its `cli` action
+list still said `options [show|cheap]`; `core/fetch_directx.sh` told every family to run `apt-get`.
+
+Docs: **`NON_DEBIAN.md`** (the user-facing version: the measured contract table, the 32-bit layout table, the
+rpm-ostree/SELinux/ntsync/Wayland notes, per-family copy-paste commands, and the walls no packaging fixes —
+arm64, glibc &lt; 2.38, drivers older than DXVK 3.x's minimum); a `core/README.md` section for the script detail;
+two README rows.
+
+Verified 2026-12-12, `--check` only, nothing mutated: the apt path against a pre-change capture — same verdicts,
+exit 0, plus the glibc line, and the three i386 lines replaced by one WoW64 line; Fedora 43 `os-release` → dnf
+wording, all `ok`; Bazzite `os-release` + the ostree mark → the read-only-image branch; Arch `os-release` +
+`MABI_PKG=pacman` → pacman wording, and with `MABI_RUNNER=GE-Proton11-16-x86_64` exactly one FAIL
+(*"needs the [multilib] repository"*), exit 1. `bash -n` clean on both scripts.
+
+**Not verified:** a real install-and-play on Arch, Fedora or Bazzite hardware — the branches are exercised, the
+machine is not. From whoever tries it, the useful artifacts are `…/Mabinogi-Launcher-x86_64.AppImage cli deps`
+output and which lines printed `FAIL`. Also still untested project-wide: AMD/Intel GPUs (every session measured
+here is NVIDIA) and a Wayland-only session (the runner ships `winex11.so` only, so it runs through XWayland).

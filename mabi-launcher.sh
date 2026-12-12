@@ -146,10 +146,13 @@ act_log() {
 need_httpd() {
   command -v busybox >/dev/null 2>&1 && return 0
   die "the interface needs busybox (its httpd serves the page):
-    sudo apt-get install -y busybox
-  (the AppImage bundles its own busybox; this message means you are running the repository scripts)
+    Debian family:  sudo apt-get install -y busybox
+    Fedora family:  sudo dnf install busybox        (an rpm-ostree image: rpm-ostree install busybox, then reboot)
+    Arch family:    sudo pacman -S busybox
+  (the AppImage and the tarball bundle a static busybox and put it first on PATH; this message means you are
+   running the repository scripts from a checkout)
 or run the same actions in a terminal:
-    $0 cli deps | install | stats | run | stop | log | cap N|auto | hud on|graph|full|off | display [probe] | options [show|cheap] | load [SECS] [FPS] | watch [EVERY [UNTIL]] | dir [PATH] | runner [NAME] | gpupin [NAME]"
+    $0 cli deps | install | stats | run | stop | log | cap N|auto | hud on|graph|full|off | display [probe|--low] | options [show|cheap|lowgpu|native|restore FILE] | load [SECS] [FPS] | watch [EVERY [UNTIL]] | dir [PATH] | runner [NAME] | gpupin [NAME] | gpu | gpucheck | identity | gpuguard"
 }
 
 # A wine session started by the CGI inherits busybox httpd's stripped environment: no display, no

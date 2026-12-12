@@ -55,7 +55,7 @@ installed or running. The numbers the page shows come from `core/start_mabi.sh p
 **Releases** — the same payload in two forms. The tarball needs no mount at all; the AppImage mounts itself.
 
 ```bash
-# tarball: no AppImage runtime, no mount, no root (Ubuntu 22.04+, Debian, ssh, containers)
+# tarball: no AppImage runtime, no mount, no root (any x86_64 Linux, ssh, containers)
 tar xzf Mabinogi-Launcher-x86_64.tar.gz -C mabi && cd mabi && ./AppRun
 
 # AppImage, extracting instead of mounting
@@ -89,15 +89,17 @@ creates lives in `~/Games/mabinogi`, so replacing the AppImage never touches an 
 |---|---|---|
 | the window | `libwebkit2gtk-4.1-0`, `libgtk-3-0` (already present on most desktops) | falls back, see *The window* |
 | the page's server | `busybox` — the AppImage and the tarball **carry their own** and put it first on `PATH` | the launcher says so and points at `cli`; the game and every terminal action still work without it |
-| the game | the installer's own list — `curl xz-utils zstd cabextract libvulkan1 mesa-vulkan-drivers vulkan-tools`, i386 multiarch with `libc6:i386`/`libx11-6:i386`, NVIDIA 32-bit multilib on hybrid boxes, optional `/dev/ntsync` | `cli deps`, or *Check everything*, names exactly what is missing |
+| the game | four things the host must answer: the **Vulkan loader** (`libvulkan1` / `vulkan-loader` / `vulkan-icd-loader`), a **Vulkan driver for the GPU**, `curl`/`tar`/`xz`/`zstd`, and **glibc 2.38+**. `cabextract` and `vulkan-tools` are for the checks and the optional DirectX step only. 32-bit host libraries (`libc6:i386`, `glibc.i686`, `lib32-*`) are needed **only** by a wine build that ships an `i386-unix` side — the published `wine-12.0rc1-h4` does not, and the installer now reads the build's own layout to decide | `cli deps`, or *Check everything*, names exactly what is missing, in this distribution family's package names |
+| which distributions | Debian family (`apt`), Fedora family (`dnf`), **rpm-ostree images** — Bazzite, Aurora, Silverblue — and the Arch family (`pacman`). Anything else is checked and left alone rather than refused. Details, per-family commands and the known walls (arm64, glibc < 2.38, drivers older than DXVK 3.x): [`NON_DEBIAN.md`](NON_DEBIAN.md) | the installer never runs a package transaction it has not named first, and on a read-only image it installs nothing at all |
 | building the AppImage | `curl`, `squashfs-tools`; `gcc` optional | `appimagetool` is fetched into `build/tools/`; without `gcc` the committed `mabi-webview` is used as-is |
 
 Where a package is missing the installer needs the administrator password: in a terminal that is the normal
 `sudo` prompt, and when it was started from the window or the AppImage — where there is no terminal at all —
 a **password window opens on your desktop**. It is asked only when something is actually missing, validated
-once, kept in memory and piped to `sudo -S`, and cleared when the installer exits. Only `apt-get`/`dpkg`
-calls are ever elevated, so the prefix and every game file stay yours. If neither a terminal nor a window is
-possible, the installer prints the exact `sudo apt-get install …` line and stops rather than guessing.
+once, kept in memory and piped to `sudo -S`, and cleared when the installer exits. Only the package
+transaction for this box's family is ever elevated (`apt-get`, `dnf`, `pacman`), so the prefix and every game
+file stay yours. If neither a terminal nor a window is possible, the installer prints that exact line —
+`sudo apt-get install …`, `sudo dnf -y install …`, `sudo pacman -S …` — and stops rather than guessing.
 
 ## The launcher
 
