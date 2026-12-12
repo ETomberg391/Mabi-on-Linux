@@ -3521,3 +3521,66 @@ Three bugs the real runs caught, all now fixed and worth remembering: `xrandr` m
 `\*$` found no current mode and every host read fell through to sysfs; `${d%/##*/}` is one bad expansion rather
 than basename-after-strip; and a helper whose output has no trailing newline makes `read` return non-zero (the
 `if read …` branch then reports "answered nothing" even though the variables were assigned).
+
+## 2026-12-11 (late) — three more dated sessions, and v1.0.17 published
+
+`watch` on the main account, no options changes (hud on, `dxvk.maxFrameRate=144`, `dxgi.maxFrameLatency=2`,
+in-process GPU, xalia on, ntsync on), identity profile **S5** as recorded in the session log:
+
+| started | uptime |
+|---|---|
+| 12-10 21:53 | **13 h 32 m** |
+| 12-11 11:53 | **5 h 47 m** — user-initiated exit, not a kick |
+| 12-11 15:32 | **19 h 44 m 06 s**, no NGS line of any kind |
+
+Kick timestamps in `logs/session.log*`: `12-10 10:17:00`, `15:28:35`, `16:10:51`, `17:31:59`, `17:51:33`,
+`19:30:14`, `20:08:14`, `21:52:58`. Nothing after `21:52:58` but `watch: alive` lines, latest `12-11 11:16:57` =
+19 h 44 m 06 s.
+
+**What the runner actually was on this box**, checked rather than assumed, because the docs had drifted:
+`status` resolves `wine = ~/Games/runners/wine-12.0rc1-h3/files/bin/wine` and `gpu dlls from:
+~/Games/runners/GE-Proton11-16-x86_64 -- pinned`, and `session.log`/`session.log.1` both print
+`DXVK: v3.2-11-ga541938e36e0587-GE-Proton(dirty)`. So all three long sessions above ran **h3** with the GE-Proton
+DXVK set — h4 is the published runner asset that the second and third boxes installed, not what this box is on.
+There is also no `dxvk.conf` anywhere inside h3 or h4, and the four in-prefix `dxvk.conf` files hold only
+`dxvk.maxFrameRate = 144` plus the HUD line: no `hideNvidiaGpu` key is set by anything we ship. The string exists in
+those trees only inside the DXVK DLLs themselves, as the parsed option name. So the shipped state is DXVK's own
+default, which is the measured row: DXGI answers the fake pair, D3D9 answers the real card.
+
+**Timing is not a binary.** h1's samples run 22 m 44 s to 4 h 49 m; these run 5 h 47 m to 19 h 44 m, and two 12-09
+rows were 55 m and 4 h 50 m. Only h1's *short* samples cluster near an hour. That fits a periodic check whose
+outcome depends on what else is being observed, not on a fixed timer, and it reinforces the 13 h h3 sample already
+recorded rather than contradicting it. No further Wine change is warranted on this evidence: the axes never varied
+here are the mouse macros (this box's mouse has two macro buttons, enabled throughout) and a second account.
+
+**v1.0.17 published** — <https://github.com/ETomberg391/Mabi-on-Linux/releases/tag/v1.0.17> — tag on `ade7b71`
+(`90ee170` the code and probes, `a9b123c` the Maxwell box report kept verbatim, `ade7b71` the answers to it).
+
+| asset | bytes | sha256 |
+|---|---|---|
+| `Mabinogi-Launcher-x86_64.AppImage` | 3 197 432 | `0a7bad37107d82b2508d64132afb4d4a6263189752b5228337999bdfe90c4152` |
+| `Mabinogi-Launcher-x86_64.tar.gz` | 2 414 011 | `7c21290c8065efc00b0cd05336481273b9bc15e3e0d2c9bf71cfc7c7efe33dcc` |
+
+Payload verified after extraction: `version` = `v1.0.17`; `core/probe/` holds all ten PE probes including the four new
+adapter ones; `ui/index.html` carries the corrected GPU dropdown label; and the payload's own
+`start_mabi.sh display --raw` answers `eDP-1 1920x1080 143.88` with no prefix in sight, which proves the new panel
+read works from the shipped artifact and not just from the working tree.
+
+One process note, because it cost work: this section had been written earlier in the day and was lost. Another
+session committed a `STATUS.md` rewrite (`def8de2`) while this text sat uncommitted in the worktree, and the
+replay dropped it. Anyone appending here should commit the append before moving on.
+
+Open next, in value order:
+
+1. **The Maxwell box's single-variable A/B**, in their order: `gpu hide` alone, then `WindowMode=0` alone. They now
+   have `cli gpucheck`, so the first number worth having back is the D3D9 line on the 860M: if it answers their real
+   `0x10de:0x1392`, the fake pair lived only in the launcher's GPU process and their `gpu show` fix acted on the
+   client through the in-prefix `dxvk.conf` that `gpu show` wrote.
+2. **The two axes still never varied here**: mouse macros off, and a second account. Everything else has now been
+   held constant across a clean 19 h 44 m run.
+3. **Nouveau fallback.** Decided, not implemented: detect `nouveau` via `lsmod`/`lspci -k` → install DXVK **2.1.2**
+   beside 3.2 in the runner → point `GPUBUILD` at the 2.x set. The runtime switch already exists (`gpupin`,
+   `GPUBUILD`); nothing on the Kepler path has been built or tested, and it needs a Kepler box.
+4. **A Windows-looking `ComputerName`**, deferred on purpose: six hex chars reads synthetic to a human and to an
+   auditor. Prefer a `MABI-`/`DESKTOP-`-style pattern that does not imply a copied name. Cosmetic for NGS on current
+   evidence.
