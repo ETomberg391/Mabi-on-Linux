@@ -1745,7 +1745,14 @@ wine_env() { # wine_env - the environment every Wine process in this prefix gets
 # per poll, the httpd children queued behind them, and the page's "Checking this machine" dialog spun forever.
 # So a read gets MABI_REG_TIMEOUT seconds (default 20, generous for a cold wineserver plus a 1.9 MB user.reg)
 # and a killed read looks like empty output, which every caller here already treats as "not answered".
-regq() { timeout -k 5 "${MABI_REG_TIMEOUT:-20}" wine_env "$WINE" reg query "$@" 2>/dev/null; }
+# The command list goes through `wine_env` as an argument, not as the wrapped command: /usr/bin/timeout cannot
+# exec a shell function, so `timeout ... wine_env wine ...` - the shape this line had from 2026-12-12 16:05 until
+# this fix - died with rc 127 and no output, which every caller read as "the key is not there". Measured with a
+# script and the system timeout: `timeout: failed to run command 'wine_env': No such file or directory`, rc=127.
+# So `status` printed "font table: 0 values", "windows build -- the registry answers 64-bit none / 32-bit none",
+# an empty `cpu match`, and `options show` told a prefix that holds the game's settings key that it holds none.
+# Passing `timeout` to wine_env instead is the shape `net stop NGS` (line 2251) already uses.
+regq() { wine_env timeout -k 5 "${MABI_REG_TIMEOUT:-20}" "$WINE" reg query "$@" 2>/dev/null; }
 
 # ngs_snapshot <stem> - the evidence block written the moment the game client goes away, which is when a
 # server-side kick lands. BlackCipher's log *contents* are encrypted, so what the host can prove is sizes
@@ -3048,7 +3055,19 @@ case $cmd in
         TMPHOST="$PREFIX/drive_c/windows/tmp/mabi-options.reg"
         case $act in
             show)
-                for k in $OPT_KEYS; do printf '  %-24s %s\n' "$k" "$(opt_get "$k")"; done
+                # Client.exe writes this whole key itself, when it exits cleanly. A prefix whose client was always
+                # killed (launcher stop, a GPU fault) holds no key at all, and nineteen blank columns read exactly
+                # like "the setting I changed is not taking" - so name that, and mark each value. One read for the
+                # whole key: the old loop paid a separate `wine reg query` per value, about 0.3 s each.
+                ovals=$(regq "$OPT_KEY"); orc=$?
+                (( orc )) &&
+                    echo '  nothing to read yet: Client.exe writes HKCU\Software\Nexon\Mabinogi when it exits' \
+                         'cleanly, and a read that runs past MABI_REG_TIMEOUT looks the same from here.'
+                ovals=${ovals//$'\r'/}
+                for k in $OPT_KEYS; do
+                    v=$(awk -v k="$k" '$1 == k && $2 ~ /^REG_/ { print $3; exit }' <<<"$ovals")
+                    printf '  %-24s %s\n' "$k" "${v:-<unset>}"
+                done
                 echo "'options cheap' puts the effect set at its cheapest; 'options lowgpu' also clamps the pixel"
                 echo "count to ~1 Mpx for a small card and 'options native' puts the panel's own size back. Both"
                 echo "take a snapshot of this whole key first, and 'options restore FILE' puts that key back,"

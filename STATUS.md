@@ -3741,3 +3741,35 @@ confirmed within a second or two rather than on the next 5 s tick. Measured on t
 `gpu?hide` → the poll answers `busy` and the retry confirms; `cap?n=auto` resolves `1920x1080 @ 143.88 Hz
 (host) -> capping at 144`. Restored afterwards: `hud=graph cap=144 gpumode=default`, no `WINEDLLOVERRIDES` line.
 Shipped as v1.0.21.
+
+## 2026-12-12 (later still) — every registry read had been failing since the timeout wrapper: `/usr/bin/timeout` cannot exec a shell function
+
+`regq()` was `timeout -k 5 20 wine_env "$WINE" reg query "$@"`. `wine_env` is a bash function, and the system
+`timeout` can only exec programs, so every call died at rc 127 with no output. Reproduced with a script:
+`timeout: failed to run command 'wine_env': No such file or directory`, `rc=127`. Every caller here treats empty
+output as "not answered", so nothing surfaced the failure:
+
+| consumer | printed with the bug | prints now |
+|---|---|---|
+| `status` font table (line 2143) | `0 values under HKLM\...\Fonts` | `709 values` |
+| `status` windows build (786/797) | `the registry answers 64-bit none / 32-bit none` | `64-bit 19045 / 32-bit 19045` |
+| `status` cpu match (507) | blank | `Intel64 Family 6 Model 158 Stepping 10 -- fits profile aero15-2019` |
+| `options show` on `mabi-e2a` | "no game options in this prefix yet" | the game's own values (`Shadow 1`, `UseGlowEffect 0`, …) |
+| play's seed branch (2046) | fired on **every** start | fires only when the key is really absent |
+| `opt_snapshot` (365) | `absent`, so no backup was taken | exports the key |
+
+Two of those are behaviour, not reporting. The seed branch asks "has the game written its option key yet?" to
+decide whether to write the panel's render size once; with the read always failing it rewrote `Width`/`Height` at
+**every** launch — the mechanism behind box 3's §5 note that the client "picked 1024x768 once and 1920x1080 once,
+with no input from the panel". And `opt_snapshot` printed `absent` instead of backing the key up, which is the same
+report's complaint that a restore could not put a session back.
+
+Fix: hand `timeout` to `wine_env` as the command, the shape `net stop NGS` (2251) already used —
+`wine_env timeout -k 5 "${MABI_REG_TIMEOUT:-20}" "$WINE" reg query "$@" 2>/dev/null`. The guard is still live: with
+`MABI_REG_TIMEOUT=0.05` the 709-value font query is killed and answers 0 while the small keys answer inside the
+budget. Warm probe is 2.0 s with the reads doing real work.
+
+`options show` also reads the key **once** instead of once per value (19 Wine calls → 1, 2.7 s) and marks gaps:
+this prefix after the seed prints `Width 1920` / `Height 1080` with `<unset>` for the rest, `mabi-e2a` prints the
+game's values, `mabi-ship` says there is nothing to read yet. Shipped as v1.0.22 — box 2 and box 3 want it, because
+their v1.0.21 `status` / `--check` counts were under-reported by the same failure.
