@@ -13,7 +13,9 @@ launcher's DirectX/VC++ offer; v1.0.14: `identity list|use|new`, the Settings dr
 numbers: **~13 h in game with no kick** on the second machine (user-reported, from-nothing prefix, h4 runner) and
 the longest **measured** run now **5h04m06s** — the third box (GTX 860M) after `options cheap`, 836 census rows,
 zero socket teardowns, zero kernel faults. `notes_to_devs.md` is that box's shareable write-up, answered item by
-item at its end.
+item at its end, and so is its 2026-12-12 follow-up `new_notes_to_dev.md`. Release:
+https://github.com/ETomberg391/Mabi-on-Linux/releases/tag/v1.0.18 (AppImage, `tar.gz`, both `.sha512sum`); the local
+backup of every release plus a repo clone sits at `~/Documents/Mabi_hold`, current through v1.0.18.
 That same box has since played two full sessions with the §8 small-card preset from `new_notes_to_dev.md`
 (1024x768-class pixel count, effects off, HUD left on): 0 `VK_ERROR_DEVICE_LOST` in the last two session logs,
 898/2048 MiB used, 17 % GPU utilisation, and no NGS action. Its five earlier `Xid 13` faults all predate the
