@@ -294,6 +294,42 @@ looks as if it succeeded while writing nothing. `--appimage-extract-and-run cli 
 Worth a line in the docs, and worth making the CLI fail loudly when the payload never
 mounted.
 
+---
+
+## Developer answer — 2026-12-12, shipped in launcher v1.0.18
+
+All of it is in `main` and in the **v1.0.18** AppImage and tarball. The runner is unchanged (h4), so this is a
+launcher-only update: replace the AppImage, keep the prefix.
+
+| your § | status | how to see it |
+|---|---|---|
+| 1, 2 | believed, and now the basis of the preset. Nothing about adapter identity changed — the `gpu` switch stays and `lowgpu` deliberately does not touch it | `start_mabi.sh gpu show`, `gpucheck` as before |
+| 3 | fixed: an action word counts as one only when it carries no `=` | `start_mabi.sh options WindowMode=1 Width=1024 Height=768` prints three lines and writes three values, and the next `options show` reads them back |
+| 4 | shipped: **Render size** and **Window mode** dropdowns in Settings, seeded from the panel this seat reports; `options K=V` is the CLI form | your panel is also 1920x1080, so the list will hold `1920x1080 (this panel)` and `1328x744 (small-card clamp)` — the clamp depends on pixel count only, not on the 60 Hz refresh |
+| 5 | shipped: the first `play` on a prefix with no option key writes the panel's own `Width`/`Height` once. `WindowMode` is still never defaulted, and the HUD stays on | `play` prints `seed      : the game has no option key yet -- writing its render size from the panel (…)` |
+| 6 | shipped: the header pill and the Health card show `pid state MiB` per game process, and the wedge report prints RSS plus `nvidia-smi` used/total | `start_mabi.sh probe` now carries a `pidsnote=` line |
+| 7 | added to the `gpu` comment: whether DXVK's `Auto` rule hides is a property of the DXVK build and driver in force, not of the chip — your GM107M and this box's TU106 agree | — |
+| 8 | shipped as `options lowgpu` / `options native`: clamp derived from `display --raw` with the ceiling in `MABI_LOWGPU_PX` (default 1,000,000 px), aspect kept, sides rounded to a multiple of 8, never below 640 wide; the six keys you listed plus `FSAA*` are in it; `WindowMode` untouched; the HUD untouched; a whole-key snapshot taken first and the `options restore FILE` line printed every time | `start_mabi.sh stop && start_mabi.sh options lowgpu`, then the `restore` line it prints |
+| 9 | fixed: `color-scheme: dark` on `:root`, plus `select option` and `option:checked` rules | reload the page and open the wine-build dropdown |
+| 10 | shipped with all four refinements: ≤ 2048 MiB rather than < 2 GB; gated on the panel as well; announced, with the undo printed; and applied on the first `play`, not at install time, marker-stamped so it never re-applies after you edit the settings yourself. Small card plus small panel queues the effects-only form (`fx`), small card plus big panel queues the clamp too (`full`); an unidentifiable card or an unreadable panel mode changes nothing and says so | `install --check` prints the reading; the marker is `<game dir>/.mabi-lowgpu-pending`, the applied stamp `.mabi-lowgpu-applied`, snapshots `logs/options-*.reg` |
+| 11 | recorded in the guard's comment as deliberately not matched, so a session that logs those fence errors is not stopped | — |
+| 12 | the guard is inside the launcher now: `play` starts `gpuguard`, which watches `logs/session.log` for `VK_ERROR_DEVICE_LOST`, prints the wedge report, writes `logs/gpu-fault` and stops the client. The next start names the fault and points at `options lowgpu`. `MABI_GPU_GUARD=0` turns it off | `start_mabi.sh gpuguard` by hand, or watch `logs/gpu-guard.log` |
+| packaging nit | documented in the README. The loud failure cannot come from inside the payload: when the runtime cannot mount, `AppRun` never runs. The README now names the signature (`fusermount: mount failed: Operation not permitted`, nothing written) and points at the tarball or `--appimage-extract-and-run` | — |
+
+Measured on the main box, not yet on yours: `options lowgpu` answers `low-gpu : panel 1920x1080 -> 1328x744`,
+writes 19 values, and `options restore` puts `1024x768` back exactly; `install --check` answers
+`card 8192 MiB driving a 1920x1080 panel -- not a small card, leaving the game's own options at the panel's size`;
+the queued path was exercised on a throwaway prefix — marker, first `play`, values read back out of the registry,
+marker flipped to applied. The install-time read also caught two bugs in this project's own plumbing on a prefix
+that needed re-linking: the relink notice went to stdout and was being parsed as the panel mode, and every
+`options` value carried Wine's trailing CR. Both fixed, which is also why the installer's own `panel …` line
+sometimes reported "no panel mode read" on a fresh box.
+
+Still open, in the order that would help most on your box: (1) whether the clamp threshold should move for a
+4 GiB card, for which there is no data; (2) whether `fx` alone is ever enough on a 2 GiB card driving a small
+panel — that path is now queued automatically, and if such a box faults the log will say so via `gpu faults` in
+`status`; (3) windowed mode remains untested as a default, exactly as you asked.
+
 
 
 
