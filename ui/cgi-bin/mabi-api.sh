@@ -60,6 +60,7 @@ ENVF=$WEB/env
 JOBPID=$WEB/jobpid
 JOBEXIT=$WEB/jobexit
 JOBLOG=$WEB/install.log
+PROBE_CACHE=$WEB/probe-cache   # the last complete `probe` output, replayed while core is still reading
 # The census a page started for *this* prefix: a pidfile and the log of what the loop printed (it names its
 # own CSV, its snapshots and why it ended). Both sit beside the CSVs the census writes, the way session.log
 # does, because two prefixes on one box each get their own census -- one shared pidfile here would make the
@@ -213,8 +214,21 @@ case $action in
     ;;
 
   state)
-    probe=$("$START_SH" probe 2>&1); rc=$?
-    if [ $rc -ne 0 ]; then
+    # `probe` reads the prefix through Wine, so this call is time-bounded and served one at a time. Measured
+    # 2026-12-12 on a prefix that recorded the old h3 build: one registry read burned 12 s of CPU and died in
+    # a stack overflow, each 5 s poll added another probe process, the httpd children queued behind them, and
+    # the page's "Checking this machine" dialog spun forever. A probe that is already running (core answers
+    # `probe=busy`) or one cut short by the timeout is served from the last complete output, so the panel
+    # keeps the numbers it has; only a refusal core actually produced (a build that is no longer installed)
+    # reaches the page as an error.
+    probe=$(timeout -k 5 45 "$START_SH" probe 2>&1); rc=$?
+    if [ $rc -eq 0 ] && [ -n "$probe" ]; then
+      printf '%s\n' "$probe" >"$PROBE_CACHE.tmp" 2>/dev/null && mv "$PROBE_CACHE.tmp" "$PROBE_CACHE"
+    elif [ $rc -eq 124 ] || [ "$probe" = probe=busy ]; then
+      cached=$(cat "$PROBE_CACHE" 2>/dev/null || true)
+      [ -n "$cached" ] && { probe=$cached; rc=0; }
+    fi
+    if [ $rc -ne 0 ] || [ -z "$probe" ]; then
       # Every number the page paints comes out of `probe`, so when core refuses to answer -- a saved
       # build that is no longer installed, for example -- that refusal *is* the state. Saying so beats a
       # grid of dashes that looks like a quiet, healthy prefix, and it is the same sentence a terminal

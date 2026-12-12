@@ -920,8 +920,20 @@ fetch_runner "$RUNNER_NAME" || die "could not install $RUNNER_NAME"
 # the GPU build to the wine build itself when it ships them -- unless --gpu-build named something else, which
 # is how the wine A/B stays one variable.
 if [ $GPU_GIVEN = 0 ] && [ "$GPU_NAME" != none ] && [ -f "$RUNNERS/$RUNNER_NAME/files/lib/wine/dxvk/version" ]; then
-  GPU_NAME=$RUNNER_NAME; GPU=$RUNNERS/$RUNNER_NAME
-  ok "the wine build ships its own DXVK ($(sed -n 's/.*dxvk (\(v[^)]*\)).*/\1/p' "$GPU/files/lib/wine/dxvk/version" | head -1)): no second download"
+  # Unless the prefix already records the build that owns its d3d set. `start_mabi.sh` reads
+  # $PREFIX/.mabi-gpu first, so resolving somewhere else here measures a working prefix against copies no
+  # one is going to put there: measured 2026-12-12, a wine-12.0rc1-h4 prefix pinned to GE-Proton11-16 read as
+  # "prefix d3d dlls are not wine-12.0rc1-h4's copies" for all six libvkd3d entries, while core's own probe
+  # said gpupin=GE-Proton11-16-x86_64 and re-pinned from GE. Both builds carry vkd3d-2.2-59-g323e5888c and
+  # different bytes for it, which is exactly why the md5s disagree.
+  rec=$(cat "$PREFIX/.mabi-gpu" 2>/dev/null)
+  if [ -n "$rec" ] && [ -f "$rec/files/lib/wine/dxvk/version" ]; then
+    GPU=$rec; GPU_NAME=${rec##*/}
+    ok "the prefix pins its d3d set to ${GPU_NAME} (.mabi-gpu); that build's copies are the reference here"
+  else
+    GPU_NAME=$RUNNER_NAME; GPU=$RUNNERS/$RUNNER_NAME
+    ok "the wine build ships its own DXVK ($(sed -n 's/.*dxvk (\(v[^)]*\)).*/\1/p' "$GPU/files/lib/wine/dxvk/version" | head -1)): no second download"
+  fi
 fi
 # The GPU build is a second download (~340 MB) only when it is not the wine build; a build someone named
 # that is not on disk is a mistake worth naming rather than a step-4 failure on a missing dll source.

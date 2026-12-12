@@ -3690,3 +3690,35 @@ wording, all `ok`; Bazzite `os-release` + the ostree mark → the read-only-imag
 machine is not. From whoever tries it, the useful artifacts are `…/Mabinogi-Launcher-x86_64.AppImage cli deps`
 output and which lines printed `FAIL`. Also still untested project-wide: AMD/Intel GPUs (every session measured
 here is NVIDIA) and a Wayland-only session (the runner ships `winex11.so` only, so it runs through XWayland).
+
+## 2026-12-12 — "Checking this machine" spun forever: one h3 registry read, and a relink pass that never settled
+
+Pressing Check in the v1.0.19 launcher never came back. The installer was never at fault — no
+`install_mabi_debian.sh` process existed at all. Two independent bugs in the *status* path:
+
+1. `start_mabi.sh probe` reads the registry through Wine with no bound, and the page polls it every 5 s. On the
+   prefix that still recorded **h3**, `reg query HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0 /v Identifier`
+   burned 12.5 s of CPU, died in `virtual:virtual_setup_exception stack overflow 2944 bytes`, and answered nothing
+   (rc 1); the same key answers in 3.9 s under h4. Six polls meant six hung `wine reg query` clients (all parked
+   in `ntsync_schedule`, 0 % CPU) with the httpd children queued behind them. **h3 is superseded — it cannot read
+   the CPU identity key; the shipped runner stays h4.** This prefix now runs h4 (`runner wine-12.0rc1-h4`,
+   sampled links verified inside h4, `.mabi-runner` = h4).
+2. `link_runner_dlls` compared `readlink -f "$dst"` against the *unresolved* `$src`, and `~/Games/runners` is
+   itself a symlink (→ `~/Games/ship-runners`), so the containment test never matched and every command re-linked
+   all 1318 builtin links: 7.4 s of system time per poll, against a prefix that was already correct.
+3. A third, independent one in the report itself: stage 3 resolved the GPU build by "a published runner ships
+   its own DXVK", ignoring `$PREFIX/.mabi-gpu`, so this h4 prefix pinned to GE-Proton11-16 read as
+   *"prefix d3d dlls are not wine-12.0rc1-h4's copies"* for all six vkd3d entries while core's own probe said
+   `gpupin=GE-Proton11-16-x86_64` and re-pinned from GE. Both builds carry `vkd3d-2.2-59-g323e5888c` with
+   different bytes, which is why the md5s disagreed. The check now reads the prefix record first (an explicit
+   `--gpu-build` still wins): `--check` exits 0 with *"the prefix pins its d3d set to
+   GE-Proton11-16-x86_64"*, a record-less folder still prints *"ships its own DXVK"*, and the explicit
+   `--gpu-build GE-…` run is unchanged.
+
+Fixes, each measured: `regq()` wraps every registry read in `timeout -k 5 ${MABI_REG_TIMEOUT:-20}` (harness with a
+never-answering Wine: cut at 3 s, rc 124); `probe` takes `flock -n` and answers `probe=busy` instead of stacking;
+the web api bounds the call at 45 s and replays `web/probe-cache` for a busy or cut-short reading so the panel
+keeps its numbers; the page skips a tick while a poll is in flight; the relink pass compares resolved paths —
+warm probe 10.5 s → **3.4 s** with no relink line, while a deliberately planted GE-Proton `syswow64/kernel32.dll`
+link is still repaired (`relinked 1`) and silent the next time. `bash -n` clean both scripts; two concurrent
+`state` requests through the cgi both answered full state JSON, the second from the cache. Shipped as v1.0.20.

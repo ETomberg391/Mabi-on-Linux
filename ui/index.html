@@ -462,7 +462,12 @@ function renderState(){
   if(s.gpumode) $('#gpu').value=s.gpumode;   // setting .value does not fire onchange, so this cannot write back
 }
 
+let stateBusy=0;
 async function state(){
+  // One request at a time. `probe` reads the prefix through Wine, and a 5 s tick over a slow probe stacked
+  // request after request onto the same read (core now refuses the second one anyway). A tick that finds a
+  // request in flight is skipped: the panel keeps the numbers it already shows.
+  if(stateBusy) return; stateBusy=1;
   try{
     st=await api('state');
     // probe is where every number on the page comes from. When core refuses to read this prefix at all
@@ -477,6 +482,7 @@ async function state(){
     }
     renderState();
   }catch(e){ pill($('#runpill'),'err','launcher not answering'); }
+  finally{ stateBusy=0; }
 }
 
 const STAGE_NAMES=['platform','host packages','wine build','prefix','Nexon Launcher','config'];

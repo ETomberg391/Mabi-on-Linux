@@ -262,11 +262,17 @@ GAME_OWNED='d3dx9_43'
 # installer put there is left alone, and dlls that are simply absent are left for Wine to create itself.
 # The GPU set is the exception inside the exception -- see GPU_OWNED below.
 link_runner_dlls() { # link_runner_dlls - repoint builtin dll links that belong to another runner
-    local pair dir arch src dst f target n total=0 name
+    local pair dir arch src src_r dst f target n total=0 name
     for pair in 'system32 x86_64' 'syswow64 i386'; do
         dir=${pair% *}; arch=${pair#* }
         src=$RUNNER/files/lib/wine/$arch-windows
         [[ -d $src ]] || continue
+        # Compare resolved paths. `~/Games/runners` on this box is itself a symlink (-> ~/Games/ship-runners),
+        # so a link written as $RUNNER/... resolves outside the unresolved $src and the test below matched
+        # nothing: measured 2026-12-12, the pass re-linked all 1318 builtin links on *every* command, 7.4 s of
+        # system time inside each 5 s page poll, and it kept doing it to a prefix that was already correct.
+        # Resolving $src once makes a warm prefix a no-op and still repoints a genuine foreign-runner link.
+        src_r=$(readlink -f "$src")
         dir=$PREFIX/drive_c/windows/$dir
         [[ -d $dir ]] || continue
         n=0
@@ -276,7 +282,7 @@ link_runner_dlls() { # link_runner_dlls - repoint builtin dll links that belong 
             dst=$dir/$name
             if [[ -L $dst ]]; then
                 target=$(readlink -f "$dst")
-                [[ $target == "$src"/* ]] && continue
+                [[ $target == "$src_r"/* ]] && continue
                 # Proton's DXVK/vkd3d images carry the builtin marker too (measured: GE-Proton11-16's
                 # dxgi.dll contains `Wine builtin DLL`), so the marker cannot tell a GPU pin from a
                 # leftover of the old runner. Those names are GPUBUILD's to place, not RUNNER's.
@@ -334,7 +340,7 @@ LOWGPU_PX=${MABI_LOWGPU_PX:-1000000}   # the pixel ceiling the resolution half c
 opt_get() { # opt_get KEY -> the value the game last wrote, empty if it never wrote one
     # Wine's reg query answers with CRLF lines, so the last field of the value line carries a trailing \r; that
     # \r lands inside `options show` and inside the "old -> new" line, where the terminal renders it as a break.
-    wine_env "$WINE" reg query "$OPT_KEY" /v "$1" 2>/dev/null |
+    regq "$OPT_KEY" /v "$1" |
         awk -v k="$1" '$1 == k { sub(/\r$/, "", $3); print $3 }'
 }
 opt_set() { # opt_set KEY VALUE
@@ -356,7 +362,7 @@ opt_snapshot() { # opt_snapshot -> reg-export the whole option key into logs/ an
     # key at all and reg export fails exactly as an error does, which is the every-time case for the preset the
     # installer queues on a new install -- so the two are told apart instead of reported as one failure.
     local snap="$GAMEDIR/logs/options-$(date +%Y%m%d-%H%M%S).reg"
-    if ! wine_env "$WINE" reg query "$OPT_KEY" >/dev/null 2>&1; then printf 'absent'; return 0; fi
+    if ! regq "$OPT_KEY" >/dev/null; then printf 'absent'; return 0; fi
     if wine_env "$WINE" reg export "$OPT_KEY" 'C:\windows\tmp\mabi-options.reg' /y >/dev/null 2>&1 &&
        [[ -s "$PREFIX/drive_c/windows/tmp/mabi-options.reg" ]]; then
         cp -f "$PREFIX/drive_c/windows/tmp/mabi-options.reg" "$snap"
@@ -498,7 +504,7 @@ machine_lines() { # machine_lines NAME -> the SMBIOS_* lines of one profile. The
     fi; }
 identity_cpu_string() { # identity_cpu_string -> the CPU identifier this prefix answers with. Read live,
     # because HKLM\HARDWARE is built at boot and never lands in system.reg.
-    wine_env "$WINE" reg query 'HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0' /v Identifier 2>/dev/null |
+    regq 'HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0' /v Identifier |
         tr -d '\r' | sed -n 's/.*REG_SZ[[:space:]]*//p' | head -1; }
 identity_cpu_ok() { # identity_cpu_ok NAME -> 0 when the profile's MATCH_CPU agrees with that CPU. A 2019
     # Intel laptop board reported next to a Ryzen identifier is a louder tell than Wine's own default table,
@@ -668,7 +674,7 @@ wow64_view() { # wow64_view -> 0 when the 32-bit view of the Identity tree answe
     # The drawn disk serial has to come back, from the view a 32-bit caller would read.
     local want; want=$(ident_get STORAGE_SERIAL)
     [[ -n $want ]] || return 1
-    wine_env "$WINE" reg query 'HKLM\Software\WOW6432Node\Wine\Identity' /v StorageSerial 2>/dev/null |
+    regq 'HKLM\Software\WOW6432Node\Wine\Identity' /v StorageSerial |
         tr -d '\r' | grep -qE "REG_SZ[[:space:]]+$want"
 }
 
@@ -777,7 +783,7 @@ windows_live_claim() { # windows_live_claim [wow64] - what the registry answers 
     # 32-bit copy 'Wow6432Node', so a case-sensitive grep of it finds nothing.
     local view='HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     [[ ${1:-} = wow64 ]] && view='HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion'
-    wine_env "$WINE" reg query "$view" /v CurrentBuild 2>/dev/null |
+    regq "$view" /v CurrentBuild |
         tr -d '\r' | sed -n 's/.*REG_SZ[[:space:]]*//p' | head -1
 }
 
@@ -788,7 +794,7 @@ identity_verified() { # identity_verified - both views answer with the drawn dis
     want=$(ident_get STORAGE_SERIAL)
     [[ -n $want ]] || return 0
     for view in 'HKLM\Software\Wine\Identity' 'HKLM\Software\WOW6432Node\Wine\Identity'; do
-        wine_env "$WINE" reg query "$view" /v StorageSerial 2>/dev/null |
+        regq "$view" /v StorageSerial |
             tr -d '\r' | grep -qE "REG_SZ[[:space:]]+$want" || return 1
     done
     return 0
@@ -1731,6 +1737,16 @@ wine_env() { # wine_env - the environment every Wine process in this prefix gets
         "$@"
 }
 
+# regq ARGS - a registry read that cannot wedge its caller. These reads are the only Wine calls the status
+# and probe paths make, and the launcher page polls probe every few seconds. Measured 2026-12-12 on a prefix
+# that recorded the old h3 build: `reg query HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0 /v Identifier`
+# burned 12 s of CPU, died in `virtual:virtual_setup_exception stack overflow 2944 bytes`, and answered nothing
+# (rc 1); h4 answers the same key in 3.9 s. With a poll every few seconds that stacked one hung `wine reg query`
+# per poll, the httpd children queued behind them, and the page's "Checking this machine" dialog spun forever.
+# So a read gets MABI_REG_TIMEOUT seconds (default 20, generous for a cold wineserver plus a 1.9 MB user.reg)
+# and a killed read looks like empty output, which every caller here already treats as "not answered".
+regq() { timeout -k 5 "${MABI_REG_TIMEOUT:-20}" wine_env "$WINE" reg query "$@" 2>/dev/null; }
+
 # ngs_snapshot <stem> - the evidence block written the moment the game client goes away, which is when a
 # server-side kick lands. BlackCipher's log *contents* are encrypted, so what the host can prove is sizes
 # and mtimes (they jump on the kick), the process list as of the last sample, and the launcher's breadcrumb
@@ -2020,7 +2036,7 @@ case $cmd in
         # Write the panel's own size once, when the game has not chosen anything yet; after the client has run it
         # owns the key and this never fires again. WindowMode stays alone -- every session measured there, working
         # and faulted, ran WindowMode=0, so windowed mode is untested as a default.
-        elif ! wine_env "$WINE" reg query "$OPT_KEY" >/dev/null 2>&1; then
+        elif ! regq "$OPT_KEY" >/dev/null; then
             read -r sw sh < <(panel_px) || true
             if [[ $sw =~ ^[0-9]+$ && $sh =~ ^[0-9]+$ ]]; then
                 echo "  seed      : the game has no option key yet -- writing its render size from the panel (${sw}x${sh})"
@@ -2124,7 +2140,7 @@ case $cmd in
         done
         wine_env "$WINE" wineserver -w >/dev/null 2>&1
         echo "registry      : $n fixup file(s) applied to $PREFIX"
-        echo "            $(wine_env "$WINE" reg query 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' 2>/dev/null | grep -c 'REG_') font entries in the table now"
+        echo "            $(regq 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' | grep -c 'REG_') font entries in the table now"
         ;;
 
     stop)
@@ -2511,6 +2527,12 @@ case $cmd in
         # Machine-readable state, for main/ui/cgi-bin/mabi-api.sh. The web interface must not
         # re-derive any of this (that is how a UI and a CLI end up disagreeing), so the numbers come
         # from here, next to the human report. Tab separates a path from its size.
+        # One probe at a time. The page polls every few seconds, so a probe that is slow adds a second full
+        # set of Wine clients on top of the first, and they queue behind each other. A poll that finds the
+        # lock already held answers `probe=busy` and exits: the page keeps the numbers it already painted
+        # instead of stacking processes or blanking the panel.
+        exec 8>"$PREFIX/.mabi-probe.lock" 2>/dev/null
+        flock -n 8 || { echo 'probe=busy'; exit 0; }
         ld=${EXE%/*}
         gi=$(client_dir)
         st=missing
@@ -2692,7 +2714,7 @@ case $cmd in
             echo "ucrtbase    : $RUNNER's copy, md5-matches (re-pinned after any winetricks vcrun*)"
         fi
         echo "prefix fonts: $(ls "$PREFIX/drive_c/windows/Fonts" 2>/dev/null | wc -l) entries in drive_c/windows/Fonts"
-        ftab=$(wine_env "$WINE" reg query 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' 2>/dev/null)
+        ftab=$(regq 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts')
         echo "font table  : $(grep -c 'REG_' <<<"$ftab") values under HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts, $(grep -cF '??\unix\' <<<"$ftab") of them naming this host's font files (the page paints only when they name C:\windows\Fonts)"
         echo "host paths  : $(host_path_count) registry values name this host's filesystem; $(host_path_entries | wc -l) of those are the font-table and Windows Installer entries that '$0 scrub' (or play) moves onto C:, the rest are other keys that scrub leaves alone on purpose"
         geph=$(guest_env_host_paths)
