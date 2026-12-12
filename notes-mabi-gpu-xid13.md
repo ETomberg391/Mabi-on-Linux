@@ -229,3 +229,24 @@ present as a shader fault.
 
 One more reason to re-run `gpucheck` on your box: it needs no session, takes about 12 s for all four runs, and it
 is the only command here that answers DXGI *and* D3D9 *and* the adapter memory in one pass.
+
+Your §7 items are all handled, and §5 is a disagreement with a wrong comment of ours, not with the code:
+
+- **§7.2 / §7.3 fixed.** `mabi-launcher.sh cli gpu …`, `gpucheck`, `display`, `cap auto` all work now, and
+  `gpucheck` no longer needs `xalia.exe`: it runs four self-contained PE probes (`core/probe/dxgiinfo{32,64}.exe`,
+  `core/probe/d3d9info{32,64}.exe`, ~40 KiB each) that ship inside the AppImage and the `tar.gz`, so they exist on
+  your h4 runner as soon as you pull it.
+- **§7.4 fixed.** `WindowMode`, `Width`, `Height` are now in `OPT_KEYS`, and `options cheap` adds `WindowMode=1
+  Width=1024 Height=768`; the restore line it prints now covers them, so a single-variable A/B can be reverted in
+  one command.
+- **§7.1 handled.** `play`'s refusal now calls a helper that prints each wedged pid with its process state and
+  resident MiB, flags a sleeping pid with no work pending as wedged, and adds `nvidia-smi`
+  `memory.used/memory.total` so the VRAM hold is visible — your 115754 case (2.74 GB, `Ssl`, ~450 MiB of the 2 GiB)
+  is exactly the shape it reports.
+- **§5 resolved in your favour.** Our `gpu)` comment claimed `Auto` does not hide the card, taken from a header
+  line on the main box. Re-measured with the probes: the shipped default (no key) *does* answer
+  `0x1002:0x73df` at **DXGI** on this box too — exactly as your header shows — while the **D3D9** answer that
+  `Client.exe` reads keeps the real ids. So both boxes agree; the comment was wrong. Run `gpucheck` on yours now
+  and it will print both answers: if the D3D9 line on the 860M also shows your real `0x10de:0x1392`, the fake
+  existed only in the launcher's GPU process, and the fix that worked was `hideNvidiaGpu = False` reaching the
+  **client** through the in-prefix `dxvk.conf` — which is the part your §6 log proves.
