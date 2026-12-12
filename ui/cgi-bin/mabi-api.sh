@@ -221,15 +221,26 @@ case $action in
     # `probe=busy`) or one cut short by the timeout is served from the last complete output, so the panel
     # keeps the numbers it has; only a refusal core actually produced (a build that is no longer installed)
     # reaches the page as an error.
+    # When this reading was taken, in ms. The page discards any state reply stamped before a change it just sent:
+    # the 5 s poll already in flight when a control is moved answers with the pre-change numbers, and that reply -
+    # not the cache - is what put the FPS overlay back on "graph" a second after "on" was chosen (measured 1.0.22).
+    pat=$(( $(date +%s%N) / 1000000 ))
     probe=$(timeout -k 5 45 "$START_SH" probe 2>&1); rc=$?
     if [ $rc -eq 124 ] || [ "$probe" = probe=busy ]; then
       # Nothing was read this tick: core's one-at-a-time guard answered `probe=busy`, or the timeout cut a
       # wedged read. Replay the last complete reading. A busy answer never goes into the cache, and one found
       # there is ignored - the first version of this block cached it, which is how a tick could paint dashes.
       cached=$(cat "$PROBE_CACHE" 2>/dev/null || true)
-      [ -n "$cached" ] && [ "$cached" != probe=busy ] && { probe=$cached; rc=0; }
+      if [ -n "$cached" ] && [ "$cached" != probe=busy ]; then
+        # A replayed reading carries its own stamp, so a cached reply is judged by when it was read, not by when it
+        # was served. A cache written by v1.0.20/21 has no stamp line: fall back to this tick's.
+        stamp=$(sed -n '1s/^probeAt=\([0-9]*\)$/\1/p' <<<"$cached")
+        probe=$(sed '1{/^probeAt=/d}' <<<"$cached")
+        [ -n "$stamp" ] && pat=$stamp
+        rc=0
+      fi
     elif [ $rc -eq 0 ] && [ -n "$probe" ]; then
-      printf '%s\n' "$probe" >"$PROBE_CACHE.tmp" 2>/dev/null && mv "$PROBE_CACHE.tmp" "$PROBE_CACHE"
+      printf 'probeAt=%s\n%s\n' "$pat" "$probe" >"$PROBE_CACHE.tmp" 2>/dev/null && mv "$PROBE_CACHE.tmp" "$PROBE_CACHE"
     fi
     if [ "$probe" = probe=busy ]; then
       # Nothing to replay either. Say so plainly: the page keeps the numbers it already shows instead of
@@ -247,7 +258,7 @@ case $action in
     body=$(kv_json <<<"$probe")
     running_job=no
     [[ -r $JOBPID ]] && kill -0 "$(head -1 "$JOBPID")" 2>/dev/null && running_job=yes
-    json "${body%\}},\"job\":\"$running_job\",\"jobexit\":\"$([[ -r $JOBEXIT ]] && head -1 "$JOBEXIT" || echo -)\",\"version\":\"$(jesc "${MABI_VERSION:-development}")\",\"gamedir\":\"$(jesc "$GAMEDIR")\"}"
+    json "${body%\}},\"job\":\"$running_job\",\"jobexit\":\"$([[ -r $JOBEXIT ]] && head -1 "$JOBEXIT" || echo -)\",\"probeAt\":$pat,\"version\":\"$(jesc "${MABI_VERSION:-development}")\",\"gamedir\":\"$(jesc "$GAMEDIR")\"}"
     ;;
 
   check)

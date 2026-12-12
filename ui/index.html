@@ -321,6 +321,7 @@ const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt
 const toast=(m)=>{const t=$('#toast');t.textContent=m;t.classList.add('on');setTimeout(()=>t.classList.remove('on'),2600)};
 
 async function api(action,arg){
+  if(!READS.has(action)) lastWriteAt=Date.now();
   const r=await fetch(API+action+(arg??''),{cache:'no-store',credentials:'same-origin'});
   const t=await r.text();
   try{ return JSON.parse(t); }
@@ -398,6 +399,18 @@ async function doCheck(){
            {id:'a',t:'Check again',c:bad?'':'primary',fn:doCheck}]);
   pill($('#checkPill'),bad?'err':(notes?'warn':'ok'),bad?`${bad} problem${bad>1?'s':''}`:(notes?`${notes} notes`:'nothing missing'));
 }
+// A select the user has moved is theirs until it is written. `renderState` repaints the settings controls from the
+// 5 s state poll, so choosing "on" in the FPS overlay dropdown used to be undone by the next tick - the value went
+// back to "graph" about a second after it was picked, before any write had even been sent, because the overlay is
+// only written when Save is pressed. paintSelect leaves a moved control alone until the prefix agrees with it; the
+// write handlers drop the mark when a write is refused, so the truth comes straight back.
+const dirty=new Set();
+function paintSelect(el,val){
+  if(!val) return;
+  if(el.value===val){ dirty.delete(el.id); return; }
+  if(!dirty.has(el.id)) el.value=val;
+}
+for(const id of ['cap','hud','gpu']) $('#'+id).addEventListener('change',()=>dirty.add(id));
 
 function renderState(){
   const s=st;
@@ -456,13 +469,16 @@ function renderState(){
     $('#secondary').textContent='Show install progress'; $('#secondary').dataset.act='jobwin';
     pill($('#installPill'),'warn','running');
   }else pill($('#installPill'),'','idle');
-  if(s.cap) $('#cap').value=s.cap;
+  paintSelect($('#cap'),s.cap);
   if(s.display) pill($('#panelPill'),'',s.display);
-  if(s.hud) $('#hud').value=s.hud;
-  if(s.gpumode) $('#gpu').value=s.gpumode;   // setting .value does not fire onchange, so this cannot write back
+  paintSelect($('#hud'),s.hud);
+  paintSelect($('#gpu'),s.gpumode);   // assigning .value does not fire change, so this cannot write itself back
 }
 
-let stateBusy=0, busyRetry=0;
+let stateBusy=0, busyRetry=0, lastWriteAt=0;
+// The cgi's read-only actions. Everything else the page sends changes something on disk or in the prefix, and the
+// moment such a request is remembered, so a state reading taken before it can be recognised and dropped.
+const READS=new Set(['','hello','state','check','runners','log','report','job','watchjob','dir']);
 async function state(){
   // One request at a time. `probe` reads the prefix through Wine, and a 5 s tick over a slow probe stacked
   // request after request onto the same read (core now refuses the second one anyway). A tick that finds a
@@ -470,10 +486,11 @@ async function state(){
   if(stateBusy) return; stateBusy=1; busyRetry=0;
   try{
     st=await api('state');
-    // Core is still reading this prefix (its own one-at-a-time guard): keep the current numbers and try again
-    // shortly, so a control the user just moved is confirmed within a second or two instead of waiting for the
-    // next 5 s tick. Bounded at two retries; the tick itself keeps running regardless.
-    if(st.busy){ if(busyRetry<2){ busyRetry++; setTimeout(state,1200); } return; }
+    // Two ways a reply is not usable right now: core is still reading this prefix (its one-at-a-time guard), or the
+    // reading it took predates a change the user just made - the poll already in flight when a control moves answers
+    // with the old numbers, which is how a dropdown snapped back to its previous value a second later. Either way,
+    // keep the picture the user is looking at and try again shortly. Bounded at two retries; the 5 s tick carries on.
+    if(st.busy || (st.probeAt && st.probeAt<lastWriteAt)){ if(busyRetry<2){ busyRetry++; setTimeout(state,1200); } return; }
     // probe is where every number on the page comes from. When core refuses to read this prefix at all
     // -- a saved wine build that is no longer installed, say -- the page says that, instead of painting
     // dashes that look like a quiet, healthy prefix the terminal would have errored about.
@@ -710,6 +727,7 @@ $('#panelBtn').onclick=async()=>{
 $('#saveBtn').onclick=async()=>{
   const a=await api('cap','?n='+encodeURIComponent($('#cap').value));
   const b=await api('hud','?v='+encodeURIComponent($('#hud').value));
+  if(!a.ok) dirty.delete('cap'); if(!b.ok) dirty.delete('hud');   // refused: let the next poll restore what is set
   paintpre($('#setOut'),a.out+'\n'+b.out); $('#setOut').hidden=false; state();
 };
 

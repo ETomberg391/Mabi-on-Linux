@@ -3773,3 +3773,38 @@ budget. Warm probe is 2.0 s with the reads doing real work.
 this prefix after the seed prints `Width 1920` / `Height 1080` with `<unset>` for the rest, `mabi-e2a` prints the
 game's values, `mabi-ship` says there is nothing to read yet. Shipped as v1.0.22 — box 2 and box 3 want it, because
 their v1.0.21 `status` / `--check` counts were under-reported by the same failure.
+
+## 2026-12-12 (evening) — the FPS overlay dropdown still flipped back: the poll repaints the control, and the write was never the problem
+
+On v1.0.22 the user picked *on* in Settings → FPS overlay and about a second later the select read *graph* again.
+The v1.0.21 cache fix covered neither half of this:
+
+- The overlay is only written when **Save** is pressed, and the 5 s state poll repaints the control
+  (`if(s.hud) $('#hud').value=s.hud`). The poll that lands between picking and saving overwrites the pick — before
+  any request has been sent at all. That is what is seen; it needs no server fault whatsoever.
+- After a Save, a poll whose reading **started** before the write answers with pre-change numbers. From the page
+  that is indistinguishable from a fresh reading, so the control jumps back once more.
+
+Fix, both in the page plus a stamp from the cgi:
+
+- `paintSelect(el,val)` with a `dirty` set: a control the user changed is left alone until the prefix agrees with
+  it, and a refused write drops the mark so the next poll restores the truth. Bound at load for `cap`, `hud`, `gpu`.
+- The cgi stamps every reading in ms — `probeAt` in the state JSON, and `probeAt=<ms>` as the first line of
+  `web/probe-cache`, so a replayed reading is judged by when it was **read**, not when it was served. The page
+  records `lastWriteAt` whenever it sends something outside the `READS` set (the cgi's read-only list, mirrored) and
+  discards any reply stamped earlier, retrying through the same bounded path as `probe=busy`.
+
+Measured. The cgi race, reproduced with a poll in flight and a write 200 ms later: the in-flight reply came back
+`hud=graph probeAt=1797116688205` while the write was sent at `…693169` and the next state answered
+`hud=on probeAt=…695158` — the older stamp is exactly what the page now rejects. Two concurrent `state` calls both
+answer full JSON with one numeric `probeAt` each, no duplicated key from the cache line. In the page:
+`paintSelect` holds `graph` against a poll reporting `on`; after `dirty.clear()` the same call paints `on`, so the
+check is sensitive; picking a value that agrees with the state clears the mark. Through the real window — Settings
+tab, FPS overlay, press Save — core answered `graph`, `full`, `graph`, `on` for four successive choices and the
+select still read `on` after 12 s of polls. `bash -n` clean; the page script parses, since its own
+`paintSelect`/`dirty` bindings were callable from the loaded page. Shipped as v1.0.23.
+
+Housekeeping: three older launcher windows were still listening (127.0.0.1:41777 with a deleted extraction dir, so
+an empty `hello`; :41781 and :8123 from the copies in `~/Downloads`) while I restarted builds. They are closed; one
+v1.0.23 window remains on :41778. `pkill -f Mabinogi-Launcher` does not reach them, because the listener is the
+`busybox httpd` child, not the AppImage parent.
