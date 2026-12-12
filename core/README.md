@@ -390,6 +390,12 @@ Measured 2026-12-07 in 40 s: asset probe, `sha512 verified against the release a
 | a fresh install stops in stage 3 with `no published wine-12.0rc1-<name> asset … it has to be compiled instead`, for a build that was never published | the box-wide `GPUBUILD=` line names a build nothing can supply — an experiment build, or one that lives under a scratch `MABI_RUNNERS` folder. Measured 2026-12-09 with `GPUBUILD=…/ship-runners/wine-12.0rc1-h4t`: step 3 went looking for a `runner-wine-12.0rc1-h4t` tag that will never exist and died, on a box where the wine asset already carries GE's DXVK set. The installer now drops a saved GPU build that sits outside `$RUNNERS`, or that carries no `files/lib/wine/dxvk`, in favour of the release's own pairing, and prints `saved GPU build X is outside … -- this install uses GE-Proton11-16-x86_64's copies`. A prefix's own `.mabi-gpu` record still wins over the saved line, and `--gpu-build NAME` / `MABI_GPU` are honoured exactly as given |
 | client comes up, then **freezes at Start game** — window there, no picture, nothing clickable, process alive and silent — on a first-generation Maxwell card (GM107 / GTX 860M, `10de:1392`) | two different faults, one per driver stack, and neither is the prefix. Under **nouveau/Mesa NVK**: DXVK enumerates the GPU, then dies making one of its own built-in pipelines — `Exception on CS thread!` + `Failed to create built-in graphics pipeline: -13` (`VK_ERROR_INCOMPATIBLE_DRIVER`), which kills the command-stream thread, so every later D3D9 call blocks and the client hangs without crashing. Under the **580.196.07 blob**: ~50 s in, the kernel reports `NVRM: Xid (PCI:…): 13, Graphics Exception … name=client.exe` (class `b097`, the Maxwell 3D class) and DXVK answers `VK_ERROR_DEVICE_LOST` x19 — same frozen window, opposite cause. `vkcube` runs clean on the same driver, so the card is fine; the faulting shaders are inside the game's effect options. **What worked:** `stop`, then `start_mabi.sh options cheap` (registry values only — `Shadow`, `ReflectionDetail`, `UseGlowEffect`, `UseWholeEffect`/`NoEffectOption`, the `Others*Effect` pair, `UseFootStepEffect` — the same keys the game's own graphics menu writes), then `Run`: in world, HUD painting, 5h04m unbroken with zero new Xid and zero `DEVICE_LOST`. Bisect with one value per `Run`, `Shadow` first; keep the three `*NameShow` values fixed while bisecting, they move fps for a different reason (per-entity main-thread work). Fallbacks if cheap is not acceptable: `MABI_DLLOVERRIDES='d3d9=b'` (wined3d → OpenGL, diagnostic only — it maps a GL stack into the client, which is not something to run against the anti-cheat baseline) or `gpupin` to a DXVK 2.7.1 build to separate DXVK's meta shaders from this driver on this chip. Report upstream: DXVK with the Xid block + `v3.2-11-ga541938e3` + `580.196.07` + GM107; Mesa with the `-13` block, since DXVK's own wiki lists NVK as supported from Mesa 25.1 and this is Mesa 26.2.4 |
 | `status` says `dxvk device : llvmpipe … CPU-rendered - the Vulkan ICD for your GPU is missing` on a box whose GPU works | read out of `session.log` before 2026-12-11, and a defect in this script, not in the box: the old code took `tail -1` of DXVK's `Found device:` list, which is the last adapter **enumerated** (Mesa's software rasterizer on any Ubuntu that ships `lvp_icd`), not the device DXVK **chose**. It now reads the adapter under `Creating device:` plus its `Driver:` line, and only calls the session CPU-rendered when the chosen device really is one. `vulkaninfo --summary` is the live answer, and `install`'s `Vulkan answers with N device(s)` line already used the correct list |
+| `gpucheck` dies with `no xalia at … -- the probe needs a build that ships one` | it needed a wine build carrying `xalia.exe`, and the published `wine-12.0rc1-h3`/`-h4` assets carry none. `gpucheck` now runs `core/probe/dxgiinfo{64,32}.exe`, which ships in the AppImage like the SMBIOS probes, and it also answers the memory question (see below). Build them with `build/build-probes.sh` |
+| `play` / `options` refuse with `use 'stop' first` and it reads like somebody left a session open | the refusal now prints what the old process still holds: `pid NNNN: state S, 2806 MiB resident` and, when `nvidia-smi` exists, `GPU memory: 612 MiB of 2048 MiB already taken by the processes above`, plus `sleeping with no work pending -- if its window shows no picture, it is wedged`. Measured on the GM107M box: after a GPU fault the `client.exe` (state `Ssl`) and `BlackCipher64.aes` sat there ~30 min holding ~450 MiB of a 2 GiB card and never exited by themselves |
+| `options cheap` printed a restore command that could not put the session back | it only carried the twelve effect values, so a resolution or window mode set by hand (`WindowMode`, `Width`, `Height`) was outside its reach. `cheap` now exports the whole `HKCU\Software\Nexon\Mabinogi` key first (`logs/options-<time>.reg`, through `C:\windows\tmp` because `Z:` is unmounted in these prefixes) and prints `options restore FILE`. Verified here 2026-12-11: cheap → restore leaves all **219 values** of the key byte-identical to before |
+| a game session's GPU answer is a mystery: is the card hidden, and what memory is the client told | `gpucheck` prints it for both bitnesses without a session, and `status` prints `gpu identity : DXGI answered hidden 0x1002:0x73df …` plus `gpu churn : swapchain recreate + ResetSwapChain N …, EDID complaints N this boot`. See the next section |
+| frame pacing jitters, or the HUD says 144 on a laptop panel that is 60 Hz | `dxvk.maxFrameRate` has nothing to do with the panel. `start_mabi.sh display` reads the panel (`xrandr` current mode, else the preferred mode in `/sys/class/drm`), `cap auto` writes it; `install` already defaults it at stage 6 |
+| a black game window on an old NVIDIA card, after everything else checked out | the driver branch, not the prefix: `install` fails a 470-branch (Kepler) box because our DXVK 3.x states 575.51.02 as its minimum, and DXVK sends Kepler cards to 1.10.3. Maxwell/Pascal/Volta end at the 580 branch |
 
 ### `session.log`, the census columns and GPU faults (2026-12-11)
 
@@ -415,3 +421,74 @@ stripped the way the Unix import was — `loader.c` reads `WINESYSTEMDLLPATH` ba
 brand-new prefix dies with `could not load kernel32.dll, status c0000135` — so the product reports them rather
 than implying coverage it does not have.
 
+### What the client is told about the GPU (`gpucheck`, 2026-12-11)
+
+`gpucheck` runs `core/probe/dxgiinfo{64,32}.exe` under the prefix and prints DXVK's header next to the adapter
+answer the application gets. On this box (RTX 2070 MaxQ, `wine-12.0rc1-h3`, DXVK `v3.2-11-ga541938e3-GE`,
+`DXVK_CONFIG` carrying only `dxvk.hud`, `dxgi.maxFrameLatency`, `dxvk.maxFrameRate` — no `hideNvidiaGpu` key
+anywhere in `~/Games`):
+
+```
+adapter 0: NVIDIA GeForce RTX 2070 with Max-Q Design
+            vendor 0x1002  device 0x73df  subsys 0x0000  revision 0x00000000
+            dedicated video 8160 MiB   dedicated system 0 MiB   shared system 23948 MiB   (64-bit view)
+            dedicated video 3072 MiB   dedicated system 0 MiB   shared system  3072 MiB   (32-bit view)
+info:  DXGI: Hiding actual GPU, reporting: vendor ID: 0x1002  device ID: 0x73df
+```
+
+Three facts come out of that, and one of them corrects an older comment in `start_mabi.sh`:
+
+- **DXVK's default (`Auto`) does hide the ids on this box**, exactly as it did on the GM107M box. The note here
+  claiming Auto does *not* hide was measured in a state with no config line in force; both boxes now agree.
+- **The fake changes ids only.** The adapter *description* still reads `NVIDIA GeForce RTX 2070 with Max-Q
+  Design`, so a client that reads the name and a check that reads vendor/device are told about different
+  hardware. That split is a real Wine-vs-Windows difference, and `gpu show` (real ids, name and ids agree) is
+  the coherent side of it — measured on the GM107M box, `gpu show` was one of four things that stopped its fault.
+- **The memory figures are the real card's, not the fake card's.** A 32-bit client — which `Client.exe` is —
+  sees a view clamped to 3 GiB on this 8 GiB card, so the game never plans against a 24 GiB RX 7900 XTX. That
+  kills the inference that hiding the card made a 2 GiB laptop allocate like a desktop flagship.
+
+`gpu churn` is an amplifier, not a cause: this box's healthy session log contains 14 swapchain recreates and no
+fault at all. It is reported because the GM107M fault landed inside a `VK_SUBOPTIMAL_KHR` / `ResetSwapChain`
+sequence while the kernel was failing to read the HDMI EDID every ~16 s. And the class id in those Xid lines
+(`0000b097`, offset `000034a8`, ESR `0x82000200`) is reported **identically in all four events across two boots**
+on that box; whether it names the 3D or the compute pipe is not settled by these logs, and it matters — a compute
+fault points at DXVK's own meta/presenter pipelines, a 3D fault at the game's shaders.
+
+### The panel, and the cap that should follow it (2026-12-11)
+
+`host_mode` answers from the cheapest source that exists: `xrandr --current` (exact refresh, `eDP-1 … 1920x1080
+143.88*+` here, so the * mark means current and + preferred, and the refresh token ends in `*+` — matching only
+`\*$` is how an earlier version of this helper silently found nothing), otherwise the first entry of
+`/sys/class/drm/<conn>/modes` for a connector whose `status` reads `connected`, which carries a resolution and no
+refresh at all. `probe_mode` asks inside the prefix with `core/probe/d3d9info32.exe`, which is the only route on
+Wayland; both are one line of `WxH HZ` so callers `read` them — and both must end with a newline, because `read`
+returns non-zero at EOF without one while still assigning the variables.
+
+`round_hz` is deliberately nearest-integer, not floor: a 59.94 or 143.98 panel capped to 59/143 introduces the
+pacing jitter that the cap was supposed to remove. `cap auto` prefers the host source and falls back to the probe;
+`install` reads the machine-readable `display --raw` (the human `display` output is not a contract) and writes the
+result as `dxvk.maxFrameRate`, so a fresh install on a 60 Hz panel starts capped to 60.
+
+`display --raw` writes only to stdout and its prefix/runner notes go to stderr, which is what makes the installer's
+`read … < <("$HERE/start_mabi.sh" display --raw 2>/dev/null)` safe. Verified here end to end: `probe` prints
+`display=eDP-1 1920x1080 @ 143.88 Hz`, the page's pill shows the same, *Cap to the panel* posts `auto` and answers
+`cap auto : 1920x1080 @ 143.88 Hz (host) -> capping at 144`, and `install --check` prints
+`ok panel eDP-1 1920x1080 @ 143.88 Hz -- the frame cap defaults to 144`.
+
+### What the D3D9 path answers, and why it differs from DXGI
+
+`d3d9info{32,64}.exe` does not trust one struct definition. mingw-w64 and Wine's own `d3d9types.h` declare
+`D3DADAPTER_IDENTIFIER9` as `Driver[512]`, `Description[512]`, `DeviceName[32]`, `DriverVersion`, then the id
+DWORDs at `@1064`, `GUID DeviceIdentifier`, `WHQLLevel`; the MS SDK also carries `DriverLL`/`DriverLH`, which moves
+the ids to `@1080`, and a game built with MS headers reads there. `d3d9.dll` in these prefixes is DXVK's own, so the
+probe fills a 2 KiB scratch block, dumps every printable run with its offset, and *locates* the id block by
+searching for the vendor DWORD instead of assuming its offset. Measured on the main box at both bitnesses in three
+states: under DXVK's default the D3D9 answer is `vendor 0x10de device 0x1f10` while DXGI answers the fake
+`0x1002:0x73df`; `gpu show` makes both real; `gpu hide` makes **both** fake. So `d3d9.hideNvidiaGpu` is a live
+switch — the first reading here, that the hide was DXGI-level only, came from comparing the default state alone.
+In all three states the strings stay `nvd3dum.dll`, `NVIDIA GeForce RTX 2070 with Max-Q Design`, `\\.\DISPLAY1` and
+`desktop mode 1920x1080 refresh 144 Hz`: no host-side string (Mesa, Vulkan, a synthetic INF name) reaches the
+application. `gpucheck` prints a verdict per probe and adds a disagreement note when the two layers answer
+differently, and it judges on the ids the probe was handed rather than on DXVK's header lines, which can appear in
+either log.

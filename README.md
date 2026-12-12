@@ -117,7 +117,8 @@ class `mabi-webview` sets, so the window and its taskbar icon belong to one entr
 | `stats` | `core/start_mabi.sh status` | the Home cards and the strip under them |
 | `run` / `stop` | `core/start_mabi.sh play` / `stop` | Run the game / Stop |
 | `log` | last 150 lines of `$GAMEDIR/logs/session.log` | Session log tab |
-| `cap N` / `hud on\|graph\|full\|off` | rewrite the one `DXVK_CONFIG` line in `$GAMEDIR/mabi.env` | Settings tab |
+| `cap N` / `cap auto` / `hud on\|graph\|full\|off` | rewrite the one `DXVK_CONFIG` line in `$GAMEDIR/mabi.env`; `auto` takes the panel's refresh rate | Settings tab, *Frame cap* and *Cap to the panel* |
+| `display [probe]` | what the monitor is set to: the host's current mode, and with `probe` what the prefix's own D3D9 path is told | the strip under the Home cards, and the *panel* pill on Settings |
 | `runner` / `setrunner` | `core/start_mabi.sh runner [NAME]` — lists the builds under `~/Games/runners`, and picking one saves it **and** re-pins this prefix's d3d and VC++ dlls to that build's copies | Settings tab, *Wine build* |
 
 ## The window
@@ -254,7 +255,7 @@ renderer, the prefix or the identity — it set the game's own graphics options 
 
 ```
 start_mabi.sh stop
-start_mabi.sh options cheap      # prints the exact command that puts them back
+start_mabi.sh options cheap      # takes a snapshot first, and prints the command that puts everything back
 start_mabi.sh Run
 ```
 
@@ -263,6 +264,81 @@ are shadows, reflections, glow, whole-screen effects and other-player effects; i
 them, `start_mabi.sh options show` lists every value and `options KEY=VALUE` sets one at a time. Older GeForce
 cards also lose driver support early — NVIDIA's 580 series is the last that supports Maxwell — so if Vulkan
 comes back missing on such a box, that is the first thing to check (`vulkaninfo --summary`).
+
+The same box later stopped the fault a second time with a different combination — `gpu show` (stop hiding the
+NVIDIA ids), the HUD off, cheapest options, and the game windowed at 1024x768 — reaching character select with
+`VK_ERROR_DEVICE_LOST` count 0. Four things moved at once, so **which one matters is still open**; the single
+variable to try first is `gpu show`, then the window mode. What is settled: it is not the card, not driver 580,
+and not this project's prefix or identity.
+
+### The frame cap follows the panel
+
+`install` reads the mode the compositor is actually driving (`xrandr`'s current mode, or the preferred mode under
+`/sys/class/drm`) and writes that refresh into `dxvk.maxFrameRate`: on this box it reads `eDP-1 1920x1080 @
+143.88 Hz` and defaults the cap to 144. A cap nowhere near the panel is its own kind of broken — 144 on a 60 Hz
+laptop only moves the tearing around. To check or change it:
+
+```
+start_mabi.sh display          # what the host is driving, plus the cap now set
+start_mabi.sh display probe    # also ask the prefix's own D3D9 path (~8 s; the only source that works on Wayland)
+start_mabi.sh cap auto         # set the cap to the panel. `cap 60` and `cap 0` (uncapped) still work
+```
+
+`status` prints `display : eDP-1 1920x1080 @ 143.88 Hz; frame cap is 144`, and adds a line when the two disagree.
+
+### What the game is told about your GPU
+
+```
+start_mabi.sh gpucheck           # no game session needed: adapter, ids and memory, 32-bit and 64-bit
+start_mabi.sh gpu show           # stop DXVK handing out fake AMD ids (gpu hide / gpu default to undo)
+```
+
+Measured on the main box, `gpucheck` shows DXVK's default already hides the ids (`vendor 0x1002 device 0x73df`)
+while the adapter *name* stays the real card, and the memory the client is given is the real card's — 8160 MiB in
+the 64-bit view, 3072 MiB in the 32-bit view that `Client.exe` uses. So a 2 GiB laptop is not being told it has a
+24 GiB card; what the hide switch does change is that a client reading the adapter name and a check reading the
+ids get different hardware. `status` reports the same thing between sessions: `gpu identity` and
+`gpu churn : swapchain recreate + ResetSwapChain N …, EDID complaints N this boot` — a display that keeps
+renegotiating its mode (a flaky HDMI EDID does exactly that) recreates the swapchain, which is where the fault
+above appeared.
+
+That answer is per API, and the split is the part worth knowing. `core/probe/d3d9info{32,64}.exe` runs in the same
+`gpucheck`, and asks the **Direct3D 9** path — the one `Client.exe` itself uses — printing the strings it was
+handed:
+
+```
+adapter 0:  @0     "nvd3dum.dll"
+            @512   "NVIDIA GeForce RTX 2070 with Max-Q Design"
+            @1024  "\\.\DISPLAY1"
+            @1064  vendor 0x10de device 0x1f10 subsys 0x00000000 revision 0x00000000
+            desktop mode 1920x1080 refresh 144 Hz  format 22
+```
+
+The answer depends on which config is in force, and all three states were measured — `gpucheck` now runs both
+probes at both bitnesses and prints a verdict for each:
+
+| config | DXGI, the launcher's own Chromium GPU process | D3D9, `Client.exe`'s own query |
+|---|---|---|
+| DXVK default, no key set — what this project ships | fake `0x1002:0x73df` | **this box's real `0x10de:0x1f10`** |
+| `gpu show` (`hideNvidiaGpu = False` at both levels) | real | real |
+| `gpu hide` (`hideNvidiaGpu = True` at both levels) | fake | fake |
+
+So with the shipped default the game's own adapter query is **not** spoofed, only the launcher's is; `gpu hide` does
+reach the game. In every state the strings stay Windows-shaped — `nvd3dum.dll`, the real card name, the real
+desktop mode — and no Mesa or Vulkan string appears anywhere in the answer.
+
+What each vendor is given, with this project's settings:
+
+| card | what the game is told |
+|---|---|
+| NVIDIA, any architecture | its own ids, its own name, its own memory — measured above, at both bitnesses |
+| AMD GPU or APU (RADV) | its own ids: DXVK's `hideNvidiaGpu` only fires for vendor `0x10de`, and `dxgi.hideAmdGpu` defaults off |
+| Intel GPU or iGPU (ANV) | its own ids at DXGI, but `d3d9.hideIntelGpu` defaults to **True** and this client is D3D9 — never measured on Intel hardware here, and the one switch an Intel box hits silently |
+| NVIDIA Kepler (GKxxx, driver 470 branch) | this runner ships DXVK 3.x, which states 575.51.02 as its Linux NVIDIA minimum; Kepler belongs on DXVK 1.10.3, so `install` now fails such a box with that reason instead of leaving a black window |
+
+NVIDIA's own support table is the other half: 580.* is the last branch for Maxwell / Pascal / Volta, and 470.* the
+last for Kepler. `install` reads `/proc/driver/nvidia/version` and reports which side of that line the box is on
+(`ok NVIDIA driver 595.104.02 (NVIDIA GeForce RTX 2070 with Max-Q Design) - within DXVK 3.x's stated minimum`).
 
 ## Repository layout
 

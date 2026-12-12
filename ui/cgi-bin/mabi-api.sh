@@ -239,7 +239,7 @@ case $action in
   cap)
     need_token_or || exit 0
     n=${QUERY_STRING#n=}
-    [[ $n =~ ^[0-9]+$ ]] || { json '{"ok":false,"out":"frame cap must be a number"}'; exit 0; }
+    [[ $n =~ ^([0-9]+|auto)$ ]] || { json '{"ok":false,"out":"frame cap takes a number, 0 for uncapped, or auto"}'; exit 0; }
     run_core "$START_SH" cap "$n"
     ;;
 

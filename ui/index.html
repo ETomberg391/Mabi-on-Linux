@@ -184,8 +184,10 @@
       <p class=note>These are written into <code>mabi.env</code> as one DXVK config line and take effect on the next start. DXVK 3.1 has no <code>DXVK_FRAME_RATE</code> any more.</p>
       <div class=row>
         <label>Frame cap (0 = uncapped)<input type=number id=cap min=0 step=1 value=144></label>
+        <span class=pill id=panelPill><i></i>panel —</span>
+        <button id=panelBtn>Cap to the panel</button>
         <label>FPS overlay<select id=hud><option>on</option><option>graph</option><option>full</option><option>off</option></select></label>
-        <label>GPU reporting to the game<select id=gpu><option value=default>DXVK default (Auto — answers with the real card here)</option><option value=show>force the real NVIDIA card</option><option value=hide>spoof as AMD everywhere</option></select></label>
+        <label>GPU reporting to the game<select id=gpu><option value=default>DXVK default (measured: D3D9 answers the real card, DXGI answers AMD)</option><option value=show>real ids everywhere</option><option value=hide>spoof as AMD everywhere</option></select></label>
         <button id=saveBtn>Save</button>
       </div>
       <pre id=setOut hidden></pre>
@@ -396,7 +398,7 @@ function renderState(){
 
   $('#strip').innerHTML=[['wine',s.wine],['build',s.winebuild],['DXVK',s.dxvk],['gpu pin',s.gpupin],
                         ['ntsync',s.ntsync],['d3d9',s.d3d9],
-                        ['cap',s.cap],['hud',s.hud],['game dir',s.gamedir]]
+                        ['cap',s.cap],['hud',s.hud],['panel',s.display],['game dir',s.gamedir]]
                        .filter(x=>x[1]).map(([k,v])=>`<span>${k}: ${esc(v)}</span>`).join('');
 
   const H={
@@ -434,6 +436,7 @@ function renderState(){
     pill($('#installPill'),'warn','running');
   }else pill($('#installPill'),'','idle');
   if(s.cap) $('#cap').value=s.cap;
+  if(s.display) pill($('#panelPill'),'',s.display);
   if(s.hud) $('#hud').value=s.hud;
   if(s.gpumode) $('#gpu').value=s.gpumode;   // setting .value does not fire onchange, so this cannot write back
 }
@@ -667,6 +670,11 @@ $('#identNewBtn').onclick=async()=>{
 $('#gpu').onchange=async()=>{
   const c=await api('gpu','?v='+encodeURIComponent($('#gpu').value));
   toast(c.ok?('GPU reporting set to '+$('#gpu').value+' on the next start'):(c.out||'rejected'));
+};
+$('#panelBtn').onclick=async()=>{
+  const r=await api('cap','?n=auto');
+  paintpre($('#setOut'),r.out); $('#setOut').hidden=false;
+  toast(r.ok?'capped to the panel on the next start':(r.out||'rejected')); state();
 };
 $('#saveBtn').onclick=async()=>{
   const a=await api('cap','?n='+encodeURIComponent($('#cap').value));

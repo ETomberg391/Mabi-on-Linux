@@ -3404,3 +3404,120 @@ regression.
   `6 of 6 claimed SMBIOS strings … via x86_64` and `… via i386 (what the 32-bit client sees)`, no host DMI value.
 - offline backup `~/Documents/Mabi_hold` refreshed: repo cloned at the new HEAD, `releases/v1.0.16/` holds both
   assets + both `.sha512sum` sidecars (`sha512sum -c` → `OK` for both) and `NOTES.md`; 699 MB total.
+
+## 2026-12-11 — the GM107M box's second report (`notes-mabi-gpu-xid13.md`): four gaps fixed, one of its inferences disproved
+
+That box got past the fault on its own: `gpu show` + HUD off + `options cheap` + `WindowMode=1 Width=1024
+Height=768` + a cleared `~/.cache/nvidia` → character select, `VK_ERROR_DEVICE_LOST` count **0**, no new Xid,
+888 MiB of 2048 VRAM used, `client.exe` RSS 3.28 GB. Four variables moved at once, so which one carried the fix
+is still open; the report's own §7 listed four tool defects, and all four are now fixed.
+
+**A probe that answers DXGI instead of borrowing xalia.** `gpucheck` used to run `xalia.exe` and read DXVK's
+header out of its stderr, which needed a wine build shipping one — the published `wine-12.0rc1-h3/-h4` assets do
+not — and could only ever show the vendor/device pair. `build/probe/dxgiinfo.c` (COM through the vtbl: mingw-w64
+ships the CINTERFACE structs and IIDs but not the `IDXGIfactory1_Foo` helper macros) is now built for both
+bitnesses and shipped in `core/probe/`, and `gpucheck` runs it twice. Measured here in ~8 s:
+
+```
+adapter 0: NVIDIA GeForce RTX 2070 with Max-Q Design
+            vendor 0x1002  device 0x73df            dedicated video 8160 MiB  shared system 23948 MiB   (64)
+            vendor 0x1002  device 0x73df            dedicated video 3072 MiB  shared system  3072 MiB   (32)
+info:  DXGI: Hiding actual GPU, reporting: vendor ID: 0x1002  device ID: 0x73df
+```
+
+Two conclusions, both of which change what we tell users:
+
+1. **§5 is right and our `gpu)` comment was wrong**: DXVK's *Auto* hides the ids here too, with no
+   `hideNvidiaGpu` key in force. The 2026-12-03 measurement that said otherwise came from a state with no config
+   line at all. Comment rewritten.
+2. **§6's inference is not supported.** The fake swaps *ids* only: the adapter description still reads the real
+   card, and the memory is the real card's — 8160 MiB for a 64-bit process, **3072 MiB for a 32-bit one**
+   (`Client.exe` is 32-bit, so it plans against a 3 GiB clamp on an 8 GiB card). Nothing is being told it has the
+   fake card's 24 GiB, so "the client allocated like a flagship on a 2 GiB laptop" is out. Asked that box to run
+   `gpucheck` and confirm ~2048 MiB with the same fake ids, which closes the branch.
+
+**The other three gaps.** (a) `gpu` / `gpucheck` were unreachable from the launcher CLI although the help text
+told people to run them — `act_gpu` / `act_gpucheck` now dispatch, and the header's action list names them.
+(b) A wedged client was reported as "the game is up": `play` and `options` now print each pid's state, its RSS,
+the "sleeping with no work pending — if its window shows no picture, it is wedged" line, and
+`GPU memory: N MiB of M MiB already taken by the processes above` when `nvidia-smi` exists — their hung client
+held ~450 MiB of a 2 GiB card for half an hour. (c) `options cheap`'s restore line could not undo a hand-set
+resolution: `WindowMode Width Height FSAA FSAAQuality SelfErgEffect SelfItemEnhanceEffect UseMyEffect` joined
+`OPT_KEYS`, and `cheap` now exports the whole key through `C:\windows\tmp` (Z: is unmounted in these prefixes) to
+`logs/options-<time>.reg` and prints `options restore FILE`. Round trip verified here: **219 values** byte-identical
+before/after (`diff` of the full `reg query` for `HKCU\Software\Nexon\Mabinogi`).
+
+**New status lines.** `gpu identity : DXGI answered hidden 0x1002:0x73df for the adapter, while the name in
+session.log still names the real card` — the name/id split is a real Wine-vs-Windows difference and now it is
+reported instead of assumed — and `gpu churn : swapchain recreate + ResetSwapChain N …, EDID complaints N this
+boot`. Our own healthy log carries 14 recreates with zero faults, so churn is an amplifier, not the cause; it is
+counted because their fault landed inside a `VK_SUBOPTIMAL_KHR` recreate while the kernel failed to read the HDMI
+EDID every ~16 s.
+
+**Unresolved on purpose:** whether `Class 0000b097` is the Maxwell 3D or compute pipe. Our earlier README row said
+3D, their write-up says compute; the logs only prove the class/offset/data/ESR tuple is identical in all four
+events across two boots. It decides whether to file this against DXVK (meta / presenter / SWVP) or against the
+game's shaders, so the note tells them to timestamp the Xid against `ResetSwapChain`. Probe binaries were rebuilt
+with `build/build-probes.sh` (new, one command for all four probes with their real link libs); `identity verify`
+after the rebuild still prints 6 of 6 claimed SMBIOS strings via x86_64 and via i386.
+
+## 2026-12-11 — GPU identity measured at both API levels, and the frame cap now follows the panel
+
+Answering "was the GPU type the problem, and does exposing the real card matter?" needed a measurement at the API
+the game actually uses, not the one we had been probing. `build/probe/d3d9info.c` (added; built for both bitnesses
+by `build/build-probes.sh`) asks D3D9 through `GetAdapterIdentifier`, fills a 2 KiB scratch block and dumps every
+printable run with its offset, and finds the id DWORDs by searching rather than by trusting one struct layout
+(mingw's and Wine's `d3d9types.h` put the ids at `@1064`, the MS SDK's `DriverLL`/`DriverLH` would put them at
+`@1080`). At both bitnesses, and with the config this project ships, the D3D9 path answered:
+
+```
+@0     "nvd3dum.dll"
+@512   "NVIDIA GeForce RTX 2070 with Max-Q Design"
+@1024  "\\.\DISPLAY1"
+@1064  vendor 0x10de device 0x1f10 subsys 0x00000000 revision 0x00000000
+desktop mode 1920x1080 refresh 144 Hz  format 22
+```
+
+The answer depends on the config, and all three states were measured — `gpucheck` now runs both probes at both
+bitnesses and prints a verdict for each:
+
+| config | DXGI, the launcher's Chromium GPU process | D3D9, what `Client.exe` asks |
+|---|---|---|
+| DXVK default, no key set — what this project ships | fake `0x1002:0x73df` | **real `0x10de:0x1f10`** |
+| `gpu show` (`hideNvidiaGpu = False` at both levels) | real | real |
+| `gpu hide` (`hideNvidiaGpu = True` at both levels) | fake | **fake `0x1002:0x73df`** |
+
+`hideNvidiaGpu` is therefore live at both levels; my first reading that it was "a DXGI-level option" was wrong and
+came from comparing only the default state against `gpu show`. DXVK's `Auto` hides at DXGI and not at D3D9, so the
+shipped default never spoofs the game's own adapter query — but `gpu hide` does reach it, which is exactly the axis
+the GM107M box moved in its fix. What does not change in any of the three states: the driver module string stays
+`nvd3dum.dll`, the description stays the real card, the desktop mode stays the real one, and no host-side string
+(Mesa, Vulkan, a synthetic INF name) reaches the D3D9 path. `ui/index.html`'s GPU dropdown label claimed the
+default "answers with the real card here", and our own `gpu)` comment treated the DXGI answer as what the game
+sees; both now state the measured split.
+
+Per vendor, from DXVK's own option semantics plus these measurements: `hideNvidiaGpu` fires only for vendor
+`0x10de`, so AMD GPUs/APUs and Intel GPUs are told their own ids; the exception worth flagging is
+`d3d9.hideIntelGpu`, default **True**, and this client is D3D9 — an Intel box would be reported as a known AMD card
+through the game's own query, and we have never measured an Intel box. Driver branch, not the GPU model, is what
+decides whether this runner renders at all: DXVK 3.x states 575.51.02 as its Linux NVIDIA minimum and sends Kepler
+to DXVK 1.10.3, while NVIDIA ends 470.* at GKxxx and 580.* at Maxwell/Pascal/Volta. `install` now reads
+`/proc/driver/nvidia/version` and says which side the box is on — measured: `ok NVIDIA driver 595.104.02 (NVIDIA
+GeForce RTX 2070 with Max-Q Design) - within DXVK 3.x's stated minimum`, with a `bad … the 470 branch means Kepler`
+path for the other side.
+
+**Frame cap follows the panel.** New `display` command (`display`, `display probe`, `display --raw`), `cap auto`,
+and `install`'s stage 6 default. Sources in cost order: `xrandr --current` (exact refresh — this panel reads
+`1920x1080 143.88*+`), then `/sys/class/drm/<conn>/modes` preferred mode (resolution, no refresh), then the D3D9
+probe inside the prefix, which is the only source on Wayland. `round_hz` is nearest-integer on purpose. Verified
+end to end on this box: `display` → `eDP-1 1920x1080 @ 143.88 Hz`; `display probe` → `inside : D3D9 desktop mode
+1920x1080 @ 144 Hz`; `status` → the same line plus a mismatch hint when `cap 60` was set against the 143.88 Hz
+panel; `cap auto` → `capping at 144` with `mabi.env` byte-identical to before; `install --check` → `ok panel …
+the frame cap defaults to 144`. Through the real page (busybox httpd + headless Chromium): the strip reads
+`panel: eDP-1 1920x1080 @ 143.88 Hz`, the Settings pill shows it, and *Cap to the panel* posts `auto` — the api's
+`cap` guard now accepts `auto` — answering `capped to the panel on the next start`.
+
+Three bugs the real runs caught, all now fixed and worth remembering: `xrandr` mode tokens end in `*+`, so matching
+`\*$` found no current mode and every host read fell through to sysfs; `${d%/##*/}` is one bad expansion rather
+than basename-after-strip; and a helper whose output has no trailing newline makes `read` return non-zero (the
+`if read …` branch then reports "answered nothing" even though the variables were assigned).

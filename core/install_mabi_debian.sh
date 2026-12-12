@@ -492,6 +492,28 @@ else
   note "nothing drawn is that route's first symptom (start_mabi.sh dxvk prints which device DXVK resolved)"
 fi
 
+# Which NVIDIA branch is installed decides whether this runner can render at all, so it is settled here and
+# not after a download. The runners ship DXVK 3.x; the DXVK project states 575.51.02 as its Linux NVIDIA
+# minimum and sends Kepler cards to DXVK 1.10.3, while NVIDIA's own support table ends the 470.* branch at
+# GKxxx ("Kepler") and the 580.* branch at GMxxx/GPxxx/GVxxx (Maxwell/Pascal/Volta). A box still on 470
+# therefore needs a different DXVK than this runner carries, and a black game window is how that shows up.
+if [ "$NV_DRIVER" = 1 ]; then
+  nv_ver=$(sed -n 's/^NVRM version:.*Kernel Module  *\([0-9.][0-9.]*\).*/\1/p' /proc/driver/nvidia/version 2>/dev/null | head -1)
+  [ -n "$nv_ver" ] || nv_ver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
+  nv_model=$(sed -n 's/^Model:[ \t]*//p' /proc/driver/nvidia/gpus/*/information 2>/dev/null | head -1)
+  if [ -n "$nv_ver" ]; then
+    nv_branch=${nv_ver%%.*}
+    if [ "$nv_branch" -le 470 ] 2>/dev/null; then
+      bad  "NVIDIA driver $nv_ver (${nv_model:-this card}) - the 470 branch means Kepler, and DXVK 3.x wants 575.51.02 or newer: this runner's DXVK will not render on it"
+      note "that card wants DXVK 1.10.3 instead (github.com/doitsujin/dxvk/wiki/Driver-support) - the prefix and the runner are otherwise the same files"
+    elif [ "$nv_branch" -lt 550 ] 2>/dev/null; then
+      note "NVIDIA driver $nv_ver (${nv_model:-this card}) predates the 575.51.02 DXVK 3.x asks for - nothing rendering is the first thing to check there"
+    else
+      ok   "NVIDIA driver $nv_ver (${nv_model:-this card}) - within DXVK 3.x's stated minimum (575.51.02)"
+    fi
+  fi
+fi
+
 # ------------------------------------------------------------------ 2 host packages
 say "2/6  host packages"
 PKGS_MIN=(curl ca-certificates tar xz-utils zstd cabextract libvulkan1 mesa-vulkan-drivers vulkan-tools)
@@ -1265,12 +1287,24 @@ fi
 say "6/6  config"
 # --check keeps its promise: it reports the toggles file rather than creating it, because a missing
 # mabi.env is something the install lays down by itself, not something the user has to act on.
+# A frame cap that does not match the panel is its own kind of broken: 144 on a 60 Hz laptop only moves the
+# tearing around. Read the mode the compositor is actually driving (xrandr's current mode, or the preferred
+# mode in /sys/class/drm) and default the cap to it; `cap auto` and `display probe` remain for the cases
+# where neither host source can name a refresh.
+panel_cap=144
+read -r p_out p_res p_hz < <("$HERE/start_mabi.sh" display --raw 2>/dev/null) || true
+if [ -n "$p_hz" ]; then
+  panel_cap=$(awk -v h="$p_hz" 'BEGIN{printf "%.0f", h+0.5}')
+  ok "panel ${p_out:-output} $p_res @ $p_hz Hz -- the frame cap defaults to $panel_cap"
+else
+  note "no panel mode in xrandr or /sys/class/drm -- cap defaults to $panel_cap; core/start_mabi.sh display probe asks inside the prefix"
+fi
 if [ "$CHECK_ONLY" = 1 ]; then
-  [ -f "$ENVF" ] && ok "$ENVF present" || note "no $ENVF yet -- the install writes DXVK_CONFIG=dxvk.hud = fps; dxvk.maxFrameRate = 144 into it"
+  [ -f "$ENVF" ] && ok "$ENVF present" || note "no $ENVF yet -- the install writes DXVK_CONFIG=dxvk.hud = fps; dxvk.maxFrameRate = $panel_cap into it"
 elif [ -f "$ENVF" ]; then
   ok "$ENVF kept"
 else
-  printf 'DXVK_CONFIG=dxvk.hud = fps; dxvk.maxFrameRate = 144\n' >"$ENVF" && ok "wrote $ENVF" ||
+  printf 'DXVK_CONFIG=dxvk.hud = fps; dxvk.maxFrameRate = %s\n' "$panel_cap" >"$ENVF" && ok "wrote $ENVF" ||
     bad "could not write $ENVF"
 fi
 

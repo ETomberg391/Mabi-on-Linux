@@ -5,7 +5,7 @@
 #   ./start_mabi.sh stop                  shut the game/launcher down cleanly
 #   ./start_mabi.sh status                runner, prefix, install size, GPU, current toggles
 #   ./start_mabi.sh dxvk KEY VALUE      set one DXVK/dxgi option (bare `dxvk` lists what this build reads)
-#   ./start_mabi.sh cap 144|0|N           DXVK frame cap (0 = uncapped, for benchmark runs)
+#   ./start_mabi.sh cap 144|0|auto|N     DXVK frame cap (auto = the panel's refresh, 0 = uncapped)
 #   ./start_mabi.sh options [show|cheap|K=V..] the game's own graphics/entity options (game side)
 #   ./start_mabi.sh load [SECS] [HUDFPS]  how loaded the engine's single logic thread is
 #   ./start_mabi.sh wine CMD...           wine command in this prefix (winecfg, regedit, cmd...)
@@ -18,6 +18,7 @@
 #   ./start_mabi.sh runner [NAME]      list the wine builds on this box, or pick one (re-pins the dlls)
 #   ./start_mabi.sh gpu show|hide|default  what GPU DXVK reports to the game (anti-cheat fingerprint A/B)
 #   ./start_mabi.sh gpucheck [SECS]  what GPU DXVK will report in this prefix, without playing
+#   ./start_mabi.sh display [probe]      what the monitor is set to, from the host and from inside the prefix
 #   ./start_mabi.sh gpupin [NAME|default|follow]  which build supplies the pinned d3d/vkd3d/nvapi dlls
 #   ./start_mabi.sh identity [show|list|use NAME|new NAME|reset|apply|win10|win11|verify]
 #                       the machine this prefix answers as: hostname, disk, volume, firmware table and the
@@ -304,7 +305,11 @@ link_runner_dlls() { # link_runner_dlls - repoint builtin dll links that belong 
 # the ones that buy it back.
 OPT_KEY='HKCU\Software\Nexon\Mabinogi'
 OPT_KEYS='NoEffectOption UseWholeEffect OthersErgEffect OthersItemEnhanceEffect UseGlowEffect
-    UseFootStepEffect Shadow ReflectionDetail MonsterNameShow OthersGuildNameShow PetAndPartnerNameShow'
+    UseFootStepEffect Shadow ReflectionDetail MonsterNameShow OthersGuildNameShow PetAndPartnerNameShow
+    WindowMode Width Height FSAA FSAAQuality SelfErgEffect SelfItemEnhanceEffect UseMyEffect'
+# The last eight are listed so a person can SEE them in `options show` before changing them by hand: the
+# GM107M box had to set WindowMode/Width/Height by hand to get out of its fault, and `options cheap` then
+# printed a restore command that could not put that session back, because those keys were not tracked here.
 # everything on that list at its cheapest: no effects at all, no shadows, no reflections, no
 # nameplate text for other players' guilds or pets (all done on the main thread, per player).
 OPT_CHEAP=(NoEffectOption=1 UseWholeEffect=0 OthersErgEffect=0 OthersItemEnhanceEffect=0
@@ -1081,6 +1086,43 @@ cfg_set() { # cfg_set KEY VALUE; VALUE=__unset__ drops the key from the config l
     CFG=$out
 }
 
+# The panel decides what a sane frame cap is: capping at 144 on a 60 Hz laptop just moves tearing around, and
+# capping below the panel adds frame-pacing jitter. Two host sources and one in-guest source:
+#   xrandr        - the current mode with its exact refresh (this box reads 143.88 on a 144 Hz eDP panel)
+#   /sys/class/drm - the preferred mode of each connected connector; resolution only, no refresh
+#   d3d9info      - core/probe/d3d9info32.exe asks the D3D9 path Client.exe itself reads, which is the only
+#                   source that also works on Wayland, and costs a wine start (~15 s), so it is the fallback.
+host_mode() { # host_mode -> "OUTPUT WxH HZ"; HZ is empty when the source in use cannot name a refresh
+    local xr line d m b
+    if command -v xrandr >/dev/null 2>&1; then
+        xr=$(DISPLAY=${DISPLAY:-:0} xrandr --current 2>/dev/null)
+        line=$(awk '
+          /^[A-Za-z0-9_.-]+ connected/ { for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$/) { out=$1; geom=$i } }
+          /^[ \t]+[0-9]+x[0-9]+/       { for (i=1;i<=NF;i++) if ($i ~ /\*/)  { split($i,a,"*"); print out, $1, a[1]; exit } }
+        ' <<<"$xr")
+        [[ -n $line ]] && { printf '%s\n' "$line"; return 0; }
+    fi
+    for d in /sys/class/drm/*/; do
+        [[ $(cat "$d/status" 2>/dev/null) == connected ]] || continue
+        m=$(head -1 "$d/modes" 2>/dev/null)
+        [[ -n $m ]] && { b=${d%/}; printf '%s %s\n' "${b##*/}" "$m"; return 0; }
+    done
+    return 1
+}
+
+probe_mode() { # probe_mode [32|64] -> "WxH HZ" as the prefix's own D3D9 path answers
+    local arch=${1:-32} dir=$GAMEDIR/core/probe out
+    [[ -f $dir/d3d9info$arch.exe ]] || dir=$GAMEDIR/build/probe
+    [[ -f $dir/d3d9info$arch.exe ]] || return 1
+    out=$(wine_env env DXVK_LOG_LEVEL=error "$WINE" "$dir/d3d9info$arch.exe" 2>&1 |
+          sed -n 's/.*desktop mode \([0-9]*x[0-9]*\) refresh \([0-9]*\) Hz.*/\1 \2/p' | head -1)
+    [[ -n $out ]] && { printf '%s\n' "$out"; return 0; }
+    return 1
+}
+
+round_hz() { printf '%d' "$(awk -v h="${1:-0}" 'BEGIN{printf "%.0f", h+0.5}')"; }
+cap_now()  { read_cfg | sed -n 's/.*dxvk.maxFrameRate = \([0-9][0-9]*\).*/\1/p' | head -1; }
+
 # Each arch needs its own copy. nexon_client.exe is PE32: the launcher's GPU process loads d3d9/dxgi from
 # SysWOW64, and Wine uses whatever is there instead of the 64-bit dll in system32. Leaving the seeded
 # symlink to Wine's builtin i386 dll in place is what keeps the login window from ever appearing.
@@ -1405,6 +1447,50 @@ gpu_fault_count() {
     fi
     d=$(grep -c 'VK_ERROR_DEVICE_LOST\|Exception on CS thread' "$LOG" 2>/dev/null)
     printf '%s %s' "${x:-n/a}" "${d:-0}"
+}
+# gpu_swap_pressure - "<swapchain recreates> <EDID complaints>". The GM107M fault (2026-12-11) arrived with
+# `Presenter: Got VK_SUBOPTIMAL_KHR, recreating swapchain` and `ResetSwapChain` in DXVK's log at the moment the
+# kernel logged the shader exception, and the kernel was also printing `Unable to read EDID for display device
+# … (HDMI-0)` about every 16 s all day. Recreating a swapchain is where DXVK builds presenter pipelines, so a
+# display whose mode negotiation keeps failing is a candidate for the fault itself, not scenery.
+gpu_swap_pressure() {
+    local j s e
+    s=$(grep -c 'VK_SUBOPTIMAL_KHR\|ResetSwapChain' "$LOG" 2>/dev/null)
+    e=''
+    command -v journalctl >/dev/null 2>&1 &&
+        e=$(journalctl -k -b --no-pager 2>/dev/null | grep -ciE 'unable to read EDID|EDID .* (fail|invalid)')
+    printf '%s %s' "${s:-0}" "${e:-n/a}"
+}
+# gpu_identity_answer - what the last session's log says DXGI answered for the adapter: the real card, or
+# DXVK's fake pair. Measured here 2026-12-11 with the shipped probe: DXVK's default (Auto) DOES hide on this
+# box -- `DXGI: Hiding actual GPU, reporting: vendor ID: 0x1002 / device ID: 0x73df` -- while the adapter
+# description stays `NVIDIA GeForce RTX 2070 with Max-Q Design`, so the name and the ids disagree.
+gpu_identity_answer() { # -> "hidden <vendor:device>" | "real" | ""
+    local v d
+    v=$(sed -n '/Hiding actual GPU/{n;s/.*vendor ID: //p}' "$LOG" 2>/dev/null | tail -1)
+    d=$(sed -n '/Hiding actual GPU/,/device ID:/{s/.*device ID: //p}' "$LOG" 2>/dev/null | tail -1)
+    [[ -n $v && -n $d ]] && { printf 'hidden %s:%s' "$v" "$d"; return 0; }
+    grep -q 'Found device' "$LOG" 2>/dev/null && printf 'real'
+}
+# wedged_note PID... - say what an old process is still holding. A hung client never exits by itself: measured
+# 2026-12-11 on the GM107M box, a wedged client.exe (state Ssl, 2.74 GB RSS) plus BlackCipher64.aes sat there
+# for about 30 minutes holding roughly 450 MiB of a 2 GiB card, and the old message read as "somebody left a
+# session open" when the truth was "a wedged process owns your GPU memory".
+wedged_note() {
+    local p st rss out
+    for p in $1; do
+        [[ -r /proc/$p/stat ]] || continue
+        st=$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)
+        rss=$(awk '/VmRSS/{print $2}' "/proc/$p/status" 2>/dev/null)
+        printf '  pid %s: state %s, %s MiB resident\n' "$p" "$st" "$(( ${rss:-0} / 1024 ))"
+        [[ $st == S* ]] &&
+            printf '           sleeping with no work pending -- if its window shows no picture, it is wedged\n'
+    done
+    if command -v nvidia-smi >/dev/null 2>&1; then
+        out=$(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1)
+        [[ -n $out ]] && printf '  GPU memory: %s MiB of %s MiB already taken by the processes above\n' \
+            "${out%%,*}" "${out##*,}"
+    fi
 }
 # guest_env_host_paths - the host-path carrier `host paths :` does not look at. The registry is counted and
 # scrubbed, but Wine hands every Windows process WINECONFIGDIR / WINEDATADIR / WINEDLLDIR0 / WINEHOMEDIR /
@@ -1758,6 +1844,7 @@ case $cmd in
         pids=$(game_pids)
         if [[ -n $pids ]]; then
             game_ps | sed 's/^/  /'
+            wedged_note "$pids"
             echo "use '$0 stop' first if you want a clean restart"
             exit 0
         fi
@@ -2298,6 +2385,8 @@ case $cmd in
         printf 'state=%s\n' "$st"
         printf 'prefix=%s\t%s\n' "$PREFIX" "$(du -sh "$PREFIX" 2>/dev/null | cut -f1)"
         printf 'launcher=%s\t%s files\n' "$ld" "$(find "$ld" -type f 2>/dev/null | wc -l)"
+        read -r p_out p_res p_hz < <(host_mode) || true
+        printf 'display=%s %s @ %s Hz\n' "${p_out:-output}" "${p_res:-unknown}" "${p_hz:-?}"
         printf 'client=%s\t%s\n' "$gi" "$(du -sh "$gi" 2>/dev/null | cut -f1)"
         printf 'wine=%s\n' "$("$WINE" --version 2>/dev/null)"
         printf 'winebuild=%s\n' "${RUNNER##*/}"
@@ -2396,6 +2485,34 @@ case $cmd in
             echo "            : a GPU fault is a driver problem, not Nexon -- journalctl -k -b 0 | grep Xid names the pid and the comm"
         else
             echo "gpu faults  : none this boot (0 kernel Xid, 0 DEVICE_LOST in $(basename "$LOG"))"
+        fi
+        # What DXGI actually answered for the adapter, and how much swapchain churn the session went through.
+        # Measured 2026-12-11 with core/probe/dxgiinfo*.exe: DXVK's default hides the NVIDIA ids here
+        # (0x1002:0x73df) while the adapter *name* still reads `NVIDIA GeForce RTX 2070 with Max-Q Design`, so
+        # the two lines below can contradict each other on purpose -- that is what the box answers, not what it
+        # should. Probe it without playing with 'gpucheck'.
+        id=$(gpu_identity_answer)
+        case $id in
+          hidden*) echo "gpu identity: DXGI answered $id for the adapter, while the name in $(basename "$LOG") still names the real card" ;;
+          real)    echo "gpu identity: DXGI answered with the real card, nothing hidden" ;;
+          *)       echo "gpu identity: nothing in $(basename "$LOG") yet -- play once, or '${0##*/} gpucheck' without playing" ;;
+        esac
+        read -r swap edid < <(gpu_swap_pressure)
+        if [[ $swap != 0 || $edid != 0 ]]; then
+            echo "gpu churn   : swapchain recreate + ResetSwapChain $swap in $(basename "$LOG"), EDID complaints $edid this boot"
+            echo "            : a display that keeps renegotiating its mode recreates the swapchain, which is where the 2026-12-11 shader fault appeared -- journalctl -k -b 0 | grep -i edid"
+        fi
+        read -r dout dres dhz < <(host_mode) || true
+        if [[ -n $dres ]]; then
+            capv=$(cap_now)
+            echo "display   : ${dout:-output} $dres @ ${dhz:-refresh unknown} Hz; frame cap is ${capv:-uncapped}"
+            if [[ -n $dhz ]]; then
+                want=$(round_hz "$dhz")
+                [[ $(cap_now) == "$want" ]] ||
+                    echo "          : the panel runs $dhz Hz and the cap is not $want -- '${0##*/} cap auto' matches it"
+            fi
+        else
+            echo "display   : no connected output with a mode in xrandr or /sys/class/drm -- '${0##*/} display probe' asks inside the prefix"
         fi
         # The engine runs its logic on one thread, so the clock that core gets is part of the
         # setup, not a detail: the stalls measured here were main-thread work overrunning the
@@ -2521,67 +2638,93 @@ case $cmd in
         ;;
 
     gpu)
-        # The GPU-identity hypothesis stays as a switch because it is one config line, but it is measured now,
-        # not assumed (`gpucheck`, report §8): with the environment scrubbed, DXVK's Auto does **not** hide the
-        # card here. Auto and `show` both answer `Found device: NVIDIA GeForce RTX 2070 with Max-Q Design`;
-        # only `hide` produces `DXGI: Hiding actual GPU, reporting: vendor ID: 0x1002 / device ID: 0x73df`.
-        # The 2026-12-03 sessions that really did log that spoof differed in the inherited shell environment
-        # (`DXVK_ENABLE_NVAPI=1`, a `DXVK_CONFIG` carrying the non-existent key `dxgi.hideNvidiaGpuInfo`), which
-        # export_toggles no longer passes on. So no session that got kicked was carrying two GPU identities:
-        # DXGI, D3D9 and NVAPI all agreed on the real card. Read the current answer back with
-        # '${0##*/} gpucheck [SECS]' -- it needs DXVK's info log level, and an inherited
-        # DXVK_LOG_LEVEL=error silences those lines entirely.
+        # The GPU-identity hypothesis stays as a switch because it is one config line, but it is measured now.
+        # Both boxes that ran the probe disagree with the older note here, and agree with each other: with the
+        # environment scrubbed, DXVK's **Auto does hide** the NVIDIA ids. This box (RTX 2070 MaxQ,
+        # wine-12.0rc1-h3, DXVK v3.2-11-ga541938e3-GE, DXVK_CONFIG carrying only hud / maxFrameRate /
+        # maxFrameLatency) prints `DXGI: Hiding actual GPU, reporting: vendor ID: 0x1002 / device ID: 0x73df`,
+        # and the GM107M box logged the same with no hideNvidiaGpu key anywhere in ~/Games. The 2026-12-03 note
+        # that Auto does not hide came from a state with no config line in force at all. What the fake does NOT
+        # change is the adapter description (still the real card's name) or the memory figures: the probe answers
+        # dedicated video 8160 MiB in the 64-bit view and 3072 MiB in the 32-bit view, both this card's numbers,
+        # so no game is being told it has DXVK's fake card's 24 GiB. Read the answer back with
+        # '${0##*/} gpucheck [SECS]'; it needs DXVK's info log level, and an inherited DXVK_LOG_LEVEL=error
+        # silences those lines entirely.
         CFG=$(read_cfg)
         case ${2:-show} in
             show)    cfg_set dxgi.hideNvidiaGpu "False"; cfg_set d3d9.hideNvidiaGpu "False" ;;
-            hide)    cfg_set dxgi.hideNvidiaGpu "True";  cfg_set d3d9.hideNvidiaGpu "True" ;;
+            hide)    cfg_set dxgi.hideNvidiaGpu "True";  cfg_set d3d9.hideNvidiaGpu "True"  ;;
             default) cfg_set dxgi.hideNvidiaGpu "__unset__"; cfg_set d3d9.hideNvidiaGpu "__unset__" ;;
             *)       die "gpu takes show|hide|default" ;;
         esac
         write_cfg "$CFG"
         echo "DXVK_CONFIG now: $(read_cfg)"
+        echo "verify it with: ${0##*/} gpucheck"
         ;;
 
     gpucheck)
-        # Answer the gpu A/B without spending a game session on it. XaliA is the one process in a session that
-        # reliably creates a DXGI device -- the DXVK header of every session log that got this far reads
-        # "Game: xalia.exe", and it maps system32/dxgi.dll in /proc/<pid>/maps -- so run xalia under this prefix
-        # and read the adapter lines DXVK prints. Nothing is written to the prefix. Wine starts it from
-        # files/share/xalia (the path in ps, files/share/wine/../xalia, is the same folder through a parent hop);
-        # if the wine build carries none, the pinned GPU build's copy answers just as well, since it is the
-        # prefix's own dxgi.dll that answers either way.
+        # Answer the gpu A/B, and the memory question sitting next to it, without spending a game session on it.
+        # Two probes per bitness: core/probe/dxgiinfo{64,32}.exe asks DXGI -- the path the launcher's own Chromium
+        # GPU process uses -- and core/probe/d3d9info{64,32}.exe asks Direct3D 9, the path Client.exe uses. The
+        # 32-bit pair is the one that matters, because Client.exe is PE32, and hideNvidiaGpu is live at both
+        # levels -- DXVK's Auto default hides only at the DXGI level, while gpu hide sets both. xalia.exe used to
+        # be the probe, which needed a wine build shipping one (the
+        # published wine-12.0rc1-h3/h4 builds do not) and could only ever show DXVK's own header lines, never the
+        # answer the application is handed. Nothing here writes to the prefix.
         pids=$(game_pids)
         [[ -z $pids ]] ||
             die "this prefix has a session up (pid $(tr '\n' ' ' <<<"$pids")) -- '${0##*/} stop' before probing"
-        for b in "$RUNNER" "$GPU_BUILD"; do
-            x=$b/files/share/xalia/xalia.exe
-            [[ -f $x ]] && break
+        dir=${0%/*}/probe
+        [[ -f $dir/dxgiinfo64.exe ]] || dir=$GAMEDIR/build/probe
+        [[ -f $dir/dxgiinfo64.exe ]] ||
+            die "no dxgiinfo64.exe under $dir -- build it with build/build-probes.sh (apt install gcc-mingw-w64-x86-64 gcc-mingw-w64-i686)"
+        # Stopping has to go through the wineserver: `timeout wine` kills only the loader while the guest
+        # process keeps running under the wineserver with its stderr buffer unflushed, which is how an earlier
+        # version of this probe reported "no DXGI answer" for 45 s while it was enumerating adapters.
+        for arch in 64 32; do
+            for probe_name in dxgiinfo d3d9info; do
+                exe=$dir/$probe_name$arch.exe
+                [[ -f $exe ]] || continue
+                out="$GAMEDIR/logs/gpucheck-$probe_name-$arch.log"
+                wine_env env DXVK_LOG_LEVEL=info "$WINE" "$exe" >"$out" 2>&1 &
+                probe=$!
+                for (( t = 0; t < ${2:-30}; t++ )); do
+                    grep -qE 'adapter [0-9]+:|adapters reported by D3D9|CreateDXGIFactory1 failed' "$out" 2>/dev/null && break
+                    sleep 1
+                done
+                sleep 1
+                kill "$probe" 2>/dev/null || true
+                "$WINESERVER" -k >/dev/null 2>&1 || true
+                wait "$probe" 2>/dev/null || true
+                echo "== $arch-bit $probe_name -- config in force: $(read_cfg)"
+                grep -E 'DXVK: v|Found device|Hiding actual GPU|vendor ID:|device ID:|adapter [0-9]+:|adapters reported|vendor 0x|dedicated video|desktop mode|@[0-9]+ |CreateDXGIFactory1 failed' \
+                    "$out" | sed 's/^/  /'
+                # Judged on the ids the probe was handed, not on whether DXVK logged a hide line: those header
+                # lines can appear in either log, while what the application received is what the A/B is about.
+                if grep -qE 'vendor (ID: )?0x(1002|8086)' "$out" && ! grep -qE 'vendor (ID: )?0x10de' "$out"; then
+                    echo "  -> $probe_name was handed fake AMD/Intel ids at this level. The dedicated/shared figures"
+                    echo "     above are still this card's real memory: the swap changes ids, not what a game sizes by."
+                elif grep -qE 'adapter 0:|adapters reported by D3D9: [1-9]' "$out"; then
+                    echo "  -> $probe_name answered with this box's own adapter; nothing hidden at this level"
+                else
+                    echo "  -> no adapter answer within ${2:-30}s (full log: logs/gpucheck-$probe_name-$arch.log)"
+                fi
+            done
         done
-        [[ -f $x ]] || die "no xalia at $RUNNER or $GPU_BUILD -- the probe needs a build that ships one"
-        # The log stays under logs/ so the answer is inspectable afterwards. Stopping has to go through the
-        # wineserver: `timeout wine` kills only the loader while the guest process keeps running under the
-        # wineserver with its stderr buffer unflushed -- which is how an earlier version of this probe reported
-        # "no DXGI answer" for 45 s while xalia was enumerating adapters the whole time.
-        out="$GAMEDIR/logs/gpucheck.log"
-        wine_env env DXVK_LOG_LEVEL=info "$WINE" "$x" >"$out" 2>&1 &
-        probe=$!
-        for (( t = 0; t < ${2:-30}; t++ )); do
-            grep -qE 'Found device|Hiding actual GPU' "$out" 2>/dev/null && break
-            sleep 1
-        done
-        sleep 1
-        kill "$probe" 2>/dev/null || true
-        "$WINESERVER" -k >/dev/null 2>&1 || true
-        wait "$probe" 2>/dev/null || true
-        echo "config in force: $(read_cfg)"
-        grep -E 'DXVK: v|Game:|Found device|Hiding actual GPU|vendor ID|device ID' "$out" | sed 's/^/  /' || true
-        if grep -q 'Hiding actual GPU' "$out"; then
-            echo "-> DXVK is SPOOFING the GPU: the vendor/device pair above is what DXGI answers, not this box's card"
-        elif grep -q 'Found device' "$out"; then
-            echo "-> DXVK answers with the real device; nothing was hidden at DXGI level"
-        else
-            echo "-> no DXGI answer within ${2:-30}s (full log: logs/gpucheck.log): xalia never created a device"
+        # Measured 2026-12-11 in three states: the D3D9 answer Client.exe reads keeps this box's own ids
+        # (0x10de:0x1f10, driver module nvd3dum.dll, real desktop mode) under DXVK's default and under gpu show,
+        # and goes fake only when gpu hide also sets d3d9.hideNvidiaGpu = True. Say so when the two layers
+        # disagree, instead of letting a reader conclude the game was told about another card.
+        d9=$(sed -n 's/.*@1064  *vendor 0x\(....\) device 0x\(....\).*/\1:\2/p' "$GAMEDIR/logs/gpucheck-d3d9info-32.log" 2>/dev/null | head -1)
+        dx=$(sed -n 's/.*vendor 0x\(....\)  *device 0x\(....\).*/\1:\2/p' "$GAMEDIR/logs/gpucheck-dxgiinfo-32.log" 2>/dev/null | head -1)
+        if [[ -n $d9 && -n $dx && $d9 != $dx ]]; then
+            echo "  note: the two API layers disagree -- DXGI answers $dx, the D3D9 path Client.exe reads answers $d9."
+            echo "        gpu hide/show is DXGI-level here: it does not change the game's own adapter query."
         fi
+        grep -q 'Hiding actual GPU' "$GAMEDIR/logs/gpucheck-dxgiinfo-32.log" 2>/dev/null && {
+            echo "  note: the adapter NAME still names the real card while the DXGI ids are the fake pair. If you"
+            echo "        want name and ids to agree at that level, '${0##*/} gpu show' is the coherent side of it."
+        }
         ;;
 
     gpupin)
@@ -2652,35 +2795,106 @@ case $cmd in
 
     cap)
         value=${2:-60}
-        [[ $value =~ ^[0-9]+$ ]] || die "cap takes a number (0 = uncapped)"
+        if [[ $value == auto ]]; then
+            read -r out res hz < <(host_mode) || true
+            src=host
+            if [[ -z $hz ]]; then
+                read -r res hz < <(probe_mode 32) || true
+                src="the prefix's own D3D9 answer"
+            fi
+            [[ -n $hz ]] || die "no refresh rate found -- '${0##*/} display probe' shows both sources, or pass a number"
+            value=$(round_hz "$hz")
+            echo "cap auto  : $res @ $hz Hz ($src) -> capping at $value"
+        fi
+        [[ $value =~ ^[0-9]+$ ]] || die "cap takes a number, 0 for uncapped, or auto"
         CFG=$(read_cfg)
         if [[ $value == 0 ]]; then cfg_set dxvk.maxFrameRate "__unset__";
         else cfg_set dxvk.maxFrameRate "$value"; fi
         write_cfg "$CFG"
         ;;
 
+    display)
+        # `display --raw` is the machine-readable form the installer reads for its frame-cap default:
+        # OUTPUT WxH HZ, with HZ empty when only a sysfs preferred mode is known.
+        [[ ${2:-} == --raw ]] && { host_mode; exit $?; }
+        # Both sides of the same question: what the compositor is driving, and what the game is told.
+        # `display probe` pays the wine start to ask the prefix itself, which is the only way on Wayland
+        # and the answer that matters if a second monitor runs at another rate.
+        read -r out res hz < <(host_mode) || true
+        if [[ -n $res ]]; then
+            echo "display   : $out $res @ ${hz:-refresh unknown} Hz"
+            [[ -n $hz ]] || echo "          : from /sys/class/drm preferred modes; no refresh there -- 'display probe' for the exact rate"
+        else
+            echo "display   : nothing connected with a mode in xrandr or /sys/class/drm"
+        fi
+        if [[ ${2:-} == probe ]]; then
+            pids=$(game_pids)
+            [[ -z $pids ]] || die "this prefix has a session up (pid $(tr '\n' ' ' <<<"$pids")) -- '${0##*/} stop' before probing"
+            if read -r pres phz < <(probe_mode "${3:-32}"); then
+                echo "inside    : D3D9 desktop mode $pres @ $phz Hz -- what Client.exe is told (core/probe/d3d9info${3:-32}.exe)"
+                echo "          : cap would be $(round_hz "$phz"); dxvk.maxFrameRate is $(cap_now)"
+            else
+                echo "inside    : the D3D9 probe answered nothing -- logs of a plain run, or build it with build/build-probes.sh"
+            fi
+        fi
+        echo "cap       : dxvk.maxFrameRate $(cap_now) -- '${0##*/} cap auto' sets the panel's rate"
+        ;;
+
     options)
         act=${2:-show}
         gp=$(game_pids | tr '\n' ' ')
-        [[ $act != show && -n $gp ]] &&
-            die "the game is up (pid $gp) -- Client.exe writes every option back when it exits; '${0##*/} stop' first"
+        if [[ $act != show && $act != restore && -n $gp ]]; then
+            echo "the game is up -- Client.exe writes every option back when it exits, so a change here is lost:"
+            wedged_note "$gp"
+            die "'${0##*/} stop' first. A client that hung on a GPU fault never exits by itself; it keeps its memory"
+        fi
+        # reg.exe only sees paths the prefix can see, and Z: is unmounted in these prefixes on purpose, so the
+        # file goes through C:\windows\tmp exactly like the identity import does (line 751 records why).
+        TMPWIN='C:\windows\tmp\mabi-options.reg'
+        TMPHOST="$PREFIX/drive_c/windows/tmp/mabi-options.reg"
         case $act in
             show)
                 for k in $OPT_KEYS; do printf '  %-24s %s\n' "$k" "$(opt_get "$k")"; done
-                echo "'options cheap' puts them all at their cheapest and prints the command that puts them back."
-                echo "'options K=V ...' sets individual values (reg add, the route the game itself uses)."
+                echo "'options cheap' takes a snapshot of this whole key, then puts the effect set at its cheapest."
+                echo "'options restore FILE' puts the whole key back -- that covers WindowMode / Width / Height /"
+                echo "FSAA set by hand, which the per-value command cannot. 'options K=V ...' sets single values"
+                echo "with reg add, the route the game itself uses."
                 ;;
             cheap)
+                # Snapshot the whole key, not just the values this command touches. The GM107M box had to set
+                # WindowMode=1 Width=1024 Height=768 by hand to get out of its Xid 13 fault, and the old restore
+                # line only carried the twelve effect values, so it could not put that session back.
+                snap="$GAMEDIR/logs/options-$(date +%Y%m%d-%H%M%S).reg"
+                if wine_env "$WINE" reg export "$OPT_KEY" "$TMPWIN" /y >/dev/null 2>&1 && [[ -s $TMPHOST ]]; then
+                    cp -f "$TMPHOST" "$snap"; rm -f "$TMPHOST"
+                else
+                    snap=''
+                fi
                 keep=()
                 for kv in "${OPT_CHEAP[@]}"; do
                     k=${kv%%=*}; v=${kv##*=}; old=$(opt_get "$k"); keep+=("$k=${old:-0}")
                     opt_set "$k" "$v"; printf '  %-24s %s -> %s\n' "$k" "${old:-<unset>}" "$v"
                 done
-                echo "back out: $0 options ${keep[*]}"
+                echo "back out value by value: $0 options ${keep[*]}"
+                if [[ -n $snap ]]; then
+                    echo "or put the whole key back, resolution and window mode included:"
+                    echo "  $0 options restore $snap"
+                else
+                    echo "snapshot failed (reg export answered nothing) -- the per-value line above is all there is" >&2
+                fi
+                ;;
+            restore)
+                [[ -f ${3:-} ]] || die "usage: ${0##*/} options restore FILE  (a logs/options-*.reg from 'options cheap')"
+                cp -f "$3" "$TMPHOST" || die "cannot stage $3 inside the prefix"
+                out=$(wine_env "$WINE" reg import "$TMPWIN" 2>&1)
+                rm -f "$TMPHOST"
+                [[ -z $out ]] || die "reg import: $out"
+                echo "restored $(basename "$3") into $OPT_KEY"
+                for k in $OPT_KEYS; do printf '  %-24s %s\n' "$k" "$(opt_get "$k")"; done
                 ;;
             *)
                 for kv in "${@:3}"; do
-                    [[ $kv == *=* ]] || die "usage: ${0##*/} options [show|cheap|KEY=VALUE ...]"
+                    [[ $kv == *=* ]] || die "usage: ${0##*/} options [show|cheap|restore FILE|KEY=VALUE ...]"
                     k=${kv%%=*}; v=${kv##*=}; old=$(opt_get "$k")
                     opt_set "$k" "$v"; printf '  %-24s %s -> %s\n' "$k" "${old:-<unset>}" "$v"
                 done
