@@ -494,3 +494,8 @@ case $action in
     printf 'Status: 404 Not Found\r\n'; json '{"ok":false,"error":"no such action"}'
     ;;
 esac
+# Any action that can change what `probe` answers drops the replay cache, so a control the user just moved is
+# never repainted from a reading taken before the change. Measured 2026-12-12: Save wrote `dxvk.hud = fps`, the
+# state() its handler calls right away found the page's own poll already in flight, and the cached pre-change
+# reading put the dropdown back on "graph" - which reads as "the settings do not stick".
+case $action in ''|hello|state|check|runners|log|report|job|watchjob|dir) ;; *) rm -f "$PROBE_CACHE" ;; esac

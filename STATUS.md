@@ -3724,3 +3724,20 @@ pass compares resolved paths —
 warm probe 10.5 s → **3.4 s** with no relink line, while a deliberately planted GE-Proton `syswow64/kernel32.dll`
 link is still repaired (`relinked 1`) and silent the next time. `bash -n` clean both scripts; two concurrent
 `state` requests through the cgi both answered full state JSON, the second from the cache. Shipped as v1.0.20.
+
+## 2026-12-12 (later) — the FPS overlay "snapped back": a control was repainted from a reading taken before it
+
+On the Settings page, choosing *on* in the FPS overlay dropdown put it back to *graph* a second later, which
+reads as "the settings do not stick". The writes were never the problem: `start_mabi.sh hud on` writes
+`dxvk.hud = fps` into `mabi.env` and probe answers `hud=on`. What happened is the replay cache from the block
+above - the handler calls `state()` the moment it gets its reply, that request met core's `probe=busy` guard,
+and the cgi answered with the **pre-change** reading, so `renderState` set the select back to `graph`.
+
+Fix: the cgi drops `web/probe-cache` after any action that is not a pure read (`''`, `hello`, `state`, `check`,
+`runners`, `log`, `report`, `job`, `watchjob`, `dir` are the reads), so a fresh control can never be measured
+against a stale picture; and a `{"busy":true}` reply now retries twice at 1.2 s in the page, so the new value is
+confirmed within a second or two rather than on the next 5 s tick. Measured on the live interface: after
+`hud?v=on` the cache file is gone and the very next `state` answers `hud=on`; `cap?n=120` → `cap=120`;
+`gpu?hide` → the poll answers `busy` and the retry confirms; `cap?n=auto` resolves `1920x1080 @ 143.88 Hz
+(host) -> capping at 144`. Restored afterwards: `hud=graph cap=144 gpumode=default`, no `WINEDLLOVERRIDES` line.
+Shipped as v1.0.21.
