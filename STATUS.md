@@ -1,4 +1,4 @@
-# Status — 2026-12-06 → 12-12
+# Status — 2026-12-06 → 12-13
 
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
@@ -3808,3 +3808,45 @@ Housekeeping: three older launcher windows were still listening (127.0.0.1:41777
 an empty `hello`; :41781 and :8123 from the copies in `~/Downloads`) while I restarted builds. They are closed; one
 v1.0.23 window remains on :41778. `pkill -f Mabinogi-Launcher` does not reach them, because the listener is the
 `busybox httpd` child, not the AppImage parent.
+
+## 2026-12-13 (evening) — every control in the page clicked through, v1.0.24 → v1.0.28
+
+The built AppImage was driven for real — a browser tab on `http://127.0.0.1:41777`, clicks and selects, with
+screenshots of each step in `logs/gui-audit/NN-*.png` (31 of them). Ten things the walkthrough caught, each one
+re-measured on the shipped artifact afterwards.
+
+| what the walkthrough showed | what it does now |
+|---|---|
+| Build / GPU / identity dropdowns were painted once at startup. A cold wineserver (or opening the page while a session starts) answers the first `state` without the prefix fields, so all three stayed empty for the rest of the session and the pills read "no builds installed" while a game was running. | `renderState` repaints them on the first reading that is worth painting. After a relaunch: 8 runners, 5 GPU sources, 7 identities, 7 sizes. |
+| Pressing Install over an installed folder asked nothing. It re-links the prefix's wine builtins and re-pins the saved build's VC++ and DXVK copies — minutes of work against a prefix that can be running a game nobody looked at. | A window names the prefix and what re-running does, and offers Cancel / Install-anyway. Cancel started no job (`job:""`, pill `-`). |
+| `options restore` left values behind: `reg import` only adds and overwrites, so restoring a 2-value snapshot (`Width`, `Height`) over a key that `options cheap` had filled kept `Shadow=0` and eleven more, right after the report promised "back to what it was". | The tracked names the snapshot never had are `reg delete`d, and only ones actually removed are counted: `removed 11 value(s) the snapshot never had: NoEffectOption … PetAndPartnerNameShow`. `options show` agrees afterwards. |
+| Every "run this" line the interface printed was already unpasteable: under the AppImage `$0` is `/tmp/appimage_extracted_*`, which the runtime deletes when the launcher closes. That hit the `options restore` line, the identity repair lines and the low-gpu note. | `build/AppRun` exports `MABI_APPIMAGE` (also passed down `web_env`), and core's `self_cmd` prints `"<this .AppImage>" cli options restore …`. |
+| The same restore also believed every value was missing, because it grepped the `reg export` snapshots as text: wine writes them UTF-16LE with a BOM. | `snap_names` sniffs the BOM and pipes through `iconv` (glibc, no new package). |
+| Status pills outlived their news: `wrote Width=1366 Height=768` still hung there a minute after a frame-cap Save, and the preset pills stayed at "… applied" over the next action's state. | `idlePill`/`expirePill` fall back to the text the pill had *before* the click (each handler samples it first). Measured: "cheapest applied" → resting text after 9 s. |
+| Pressing Save printed the config line twice, the two copies differing only in token order, because `cap` and `hud` each echo the whole `DXVK_CONFIG=…` line. | `mergeCfg` keeps the prose and the last config line — the state after both writes. |
+| The render-size ladder put box 3's derived clamp `1328x744` directly after the panel `1920x1080`, where it read as the second-largest choice. | Panel, then 1600x900 / 1366x768 / 1280x720 / 1024x768, then the clamp last. |
+| "Save a copy of what is live now" reported a name the dropdown did not hold until the page was reloaded — the list is cached in the last probe. | The cached list is dropped and the prefix re-read: the new profile was selectable at once. |
+| `Stop the game` announced "stopped" when nothing was running, and an unrecorded GPU pin landed the dropdown silently on the first build with a pill claiming nothing is installed. | The stop toast carries core's own first line (`nothing running`, `stopping: 3683133 …`); an unrecorded pin gets a disabled `— not recorded —` option and a warn pill naming the build, with the "created by" line unchanged underneath. |
+
+The stale sentence in the Wine build note ("this release pairs wine `dwproton-10.0-26` with
+`GE-Proton11-16`'s DXVK") is gone: the two pills and the "created by" line already say which build does which job.
+
+One defect was mine, and worth recording: re-arming the install window's "Try again" button, the edit dropped the
+trailing `return; }` that closed the `if` — the whole page script stopped parsing, so *nothing* in the interface
+would have worked. Caught before launch by extracting the `<script>` block and compiling it region by region with
+`Bun.Transpiler`, which named `doInstall` as the region that failed. That parse now runs before a build ships; the
+first version of my own line-scanner produced a wall of false positives and was thrown away.
+
+Checks after the last edit, all on the shipped v1.0.28: the page script transpiles (31 KB out); `bash -n` clean on
+`core/start_mabi.sh`, `core/install_mabi_debian.sh`, `build/AppRun`, `mabi-launcher.sh`; pickers 8/5/7/7 with the
+GPU pill reading `GE-Proton11-16-x86_64`; Home → Run the game gives 8 live pids, hero "The game is running", the
+Stop button, GPU at 146 MiB; Stop gives toast `stopping: <pids>`, hero "Ready to play", Stop hidden, session card
+"nothing running"; Stop with nothing up says "nothing running"; Diagnostics → Measure with no client refuses with
+`start_mabi: no game client running -- 'start_mabi.sh play', walk into the scene, then measure`; the anti-cheat
+census Start → `running: pid 3578736 (this page)` with Start disabled and the CSV named, Stop → `not running` with
+the buttons swapped back; the `options cheap` → `options restore` round trip left the key exactly as found
+(`Width 1920 Height 1080`, the eleven effect values `<unset>`).
+
+Housekeeping: the test identity `identities/audit2.env` is deleted, and `.mabi-lowgpu-pending` /
+`.mabi-lowgpu-applied` are now gitignored — they are this box's game-option state, not source. One v1.0.28 window
+is left open on :41777.

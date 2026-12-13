@@ -165,7 +165,7 @@ web_env() {
   local k
   for k in DISPLAY WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_RUNTIME_DIR XDG_SEAT XDG_VTNR \
            DBUS_SESSION_BUS_ADDRESS XAUTHORITY GDK_BACKEND QT_QPA_PLATFORM LANG LC_ALL PATH \
-           MABI_CORE MABI_VERSION; do
+           MABI_CORE MABI_VERSION MABI_APPIMAGE; do
     [[ -n ${!k:-} ]] && printf '%s=%s\n' "$k" "${!k}" >>"$WEB/env"
   done
 }

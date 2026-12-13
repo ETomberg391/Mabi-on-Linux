@@ -212,9 +212,9 @@
       <h3>Wine build</h3>
       <p class=note>Picking a wine build saves it and re-pins this prefix's VC++ runtime to that build's
       copies, so the switch is complete instead of half-applied. The GPU dlls (DXVK, vkd3d-proton,
-      dxvk-nvapi, ICU) are a separate choice on purpose: this release pairs wine
-      <code>dwproton-10.0-26</code> with <code>GE-Proton11-16</code>'s DXVK, because the wine build that got
-      past the anti-cheat kick band ships an older DXVK than this client has run with here. Re-pinning needs
+      dxvk-nvapi, ICU) are a separate choice on purpose: the wine build that gets past the anti-cheat kick
+      band ships an older DXVK than this client runs well on, so the d3d set comes from the build named under
+      <em>GPU dlls from</em> below, and the two pills say which build is doing each job right now. Re-pinning needs
       the session stopped first. One session on other builds without saving anything:
       <code>MABI_RUNNER=NAME MABI_GPU=NAME core/start_mabi.sh play</code>. Every build under
       <code>~/Games/runners</code> is listed here, so a new Proton or dwproton extract appears on reload.</p>
@@ -337,6 +337,27 @@ function paintpre(el,text){
   }).join('\n');
 }
 function pill(el,cls,text){el.className='pill '+cls;el.innerHTML=`<i></i>${esc(text)}`}
+function idlePill(el){
+  // what a status pill said before any button touched it, so one click's result can fall back to it
+  if(el.dataset.idle===undefined) el.dataset.idle=el.textContent.trim();
+  return el.dataset.idle;
+}
+function expirePill(el,shown,ms=9000){
+  // 'wrote Width=1366 Height=768' records one click, not a standing state; left up it contradicts the next
+  // action's report (2026-12-13 walkthrough: the size pill still said 1366x768 a minute after a frame-cap Save).
+  // The resting text is read back, not sampled here: each handler calls idlePill before it paints over the
+  // pill, so what gets restored is what the pill said before the click.
+  const idle=idlePill(el);
+  setTimeout(()=>{ if(el.textContent.trim()===shown) pill(el,'',idle); },ms);
+}
+const mergeCfg=(xs)=>{
+  // 'cap' and 'hud' each print the whole config line they left behind, each in its own token order: two lines
+  // differing only in ordering read like one setting written twice. Keep the prose lines and the last config
+  // line, which is the state after both writes.
+  const l=xs.flatMap(x=>String(x??'').trim().split('\n')).filter(Boolean);
+  const cfg=l.filter(x=>/^DXVK_CONFIG=/.test(x)), rest=l.filter(x=>!/^DXVK_CONFIG=/.test(x));
+  return [...rest,...(cfg.length?[cfg[cfg.length-1]]:[])].join('\n');
+};
 
 // ------------------------------------------------------------------ modal windows
 // Both long flows -- the health check and the install -- open a window of their own: a verdict with an
@@ -422,6 +443,14 @@ function renderState(){
   $('#cSessionPath').textContent=s.gpu?('dGPU '+s.gpu):'';
   if(s.other) $('#cSessionPath').textContent+=' · other prefix: '+s.other;
   seedRes();
+  // The build / GPU-pin / identity pickers were painted once at startup, from whatever `state` answered first.
+  // A cold wineserver, or opening the page while a session is starting, answers that first read without the
+  // prefix fields and the dropdowns stay empty for the rest of the session, with pills that read as though
+  // nothing is installed (2026-12-13 walkthrough, after a relaunch). Repaint them once the reading is worth
+  // painting on; a filled set of pickers costs nothing per poll.
+  if(!$('#runnerSelect').options.length || !$('#gpuSelect').options.length || !$('#identSelect').options.length){
+    runnerShow(); identShow();
+  }
 
   const size=(v)=>String(v||'').split('\t');
   const [pPath,pSize]=size(s.prefix), [lPath,lFiles]=size(s.launcher), [cPath,cSize]=size(s.client);
@@ -571,17 +600,28 @@ async function instPoll(){
         `<p class=note>${perm?'Run that in a terminal and press Install again, or open the launcher inside your desktop session: there it asks for the password in a window of its own.':'Run that in a terminal, then press Install again.'}</p></div>`);
       const cp=$('[data-f="copy"]'); if(cp) cp.onclick=()=>copyText(fixes);
     }
-    dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'i',t:'Install again',c:'primary',fn:doInstall}]);
+      dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'i',t:'Install again',c:'primary',fn:()=>{doInstall.armed=1;doInstall();}}]);
   }
   state();
 }
 async function doInstall(){
+  // A second install over an existing prefix re-links its wine builtins and re-pins the saved build's VC++ and
+  // DXVK copies: minutes of work on a prefix that may be running a game nobody looked at. One stray click on
+  // this button should not start that (2026-12-13 walkthrough: nothing asked first).
+  if(st.prefix&&!doInstall.armed){
+    dlgOpen('Install / repair');
+    dlgVerdict('note','This folder already has a prefix',`${st.prefix.split('\t')[0]} is installed. Running this again re-links the prefix's wine builtins and re-pins the VC++ and DXVK copies of the saved build. It takes a few minutes, needs the session stopped, and does not touch the game client or the account.`);
+    dlgFoot([{id:'c',t:'Cancel',fn:()=>dlg.close()},
+             {id:'i',t:'Install / repair anyway',c:'primary',fn:()=>{doInstall.armed=1;doInstall();}}]);
+    return;
+  }
+  doInstall.armed=0;
   const r=await api('install');
   if(!r){ dlgOpen('Install'); dlgVerdict('bad','The launcher interface is not answering',
         'the page could not reach its own server. Restart the launcher, or run core/install_mabi_debian.sh in a terminal.');
         dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()}]); return; }
   if(!r.ok&&r.job!=='yes'){ dlgOpen('Install'); dlgVerdict('bad','The install did not start',r.error||r.out||'unknown reason');
-        dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'i',t:'Try again',c:'primary',fn:doInstall}]); return; }
+        dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'i',t:'Try again',c:'primary',fn:()=>{doInstall.armed=1;doInstall();}}]); return; }
   instOpen();               // r.job==='yes' means a job is already running: this window just follows it
 }
 
@@ -593,7 +633,9 @@ async function runAction(act){
   if(act==='logtab') return showTab('log');
   const r=await api(act);
   paintpre($('#setOut'),r.out||r.error||''); $('#setOut').hidden=false;
-  toast(act==='run'?(r.ok?'started':(r.error||'did not start')):'stopped');
+  // a stop that found nothing running gets core's words instead of a flat "stopped"; run keeps its one word,
+  // because core's first line there is the path of the thing it is launching
+  toast(act==='run'?(r.ok?'started':(r.error||'did not start')):((r.out||'').trim().split('\n')[0]||'stopped'));
   if(!r.ok) showTab('log');
   setTimeout(state,1200);
 }
@@ -643,8 +685,13 @@ async function runnerShow(){
     pill($('#runnerPill'),'',cur?`${cur.name} · ${cur.wine}`:(active||'no builds installed'));
     // Only a build that ships a DXVK can supply the pinned d3d set. `follow` puts the wine build's own
     // copies back in, which is what installs before the split had; probe reports that state as
-    // gpupin=same-as-wine.
+    // gpupin=same-as-wine. A reply that carries no gpupin at all (an unread prefix, a stale cached probe) is a
+    // third case: the dropdown must not land silently on the first build, and the pill must not say none are
+    // installed, which is what a build switch showed on 2026-12-13.
     const withdxvk=list.filter(b=>b.dxvk);
+    const follows=pin==='same-as-wine', unknown=!pin;
+    const gpuSrc=follows?(active?`the wine build itself (${active})`:'the wine build itself')
+              :unknown?'a build this prefix does not record':pin;
     const gs=$('#gpuSelect'); gs.innerHTML='';
     for(const b of withdxvk){
       const o=document.createElement('option');
@@ -655,12 +702,17 @@ async function runnerShow(){
     const fo=document.createElement('option');
     fo.value='follow';
     fo.textContent=`the wine build itself (${active||'?'}${VERIFIED[active]?` · ${VERIFIED[active]}`:''})`;
-    if(!pin||pin==='same-as-wine') fo.selected=true;
+    if(follows) fo.selected=true;
     gs.appendChild(fo);
-    pill($('#gpuPill'),'',pin==='same-as-wine'?(active||'the wine build'):(pin||'no builds installed'));
+    if(unknown){
+      const ph=document.createElement('option');
+      ph.value=''; ph.disabled=true; ph.textContent='— not recorded —';
+      gs.insertBefore(ph,gs.firstChild); ph.selected=true;
+    }
+    pill($('#gpuPill'),unknown?'warn':'',gpuSrc);
     const built=list.find(b=>b.built==='1');
     $('#runnerBuilt').textContent=built
-      ? `This prefix was created by ${built.name}; the saved choice wins over that record, and switching re-pins the prefix's runtime. The prefix's GPU dlls come from ${pin==='same-as-wine'?'the wine build itself':pin}${r.gpu_saved?' (saved choice: '+r.gpu_saved.split('/').pop()+')':''}.`
+      ? `This prefix was created by ${built.name}; the saved choice wins over that record, and switching re-pins the prefix's runtime. The prefix's GPU dlls come from ${gpuSrc}${r.gpu_saved?` (saved choice: ${r.gpu_saved.split('/').pop()})`:''}.`
       : 'Nothing recorded which wine build created this prefix.';
     $('#runnerBtn').disabled=!list.length;
     $('#gpuBtn').disabled=!withdxvk.length;
@@ -713,7 +765,13 @@ $('#identNewBtn').onclick=async()=>{
   const r=await api('identity','?new='+encodeURIComponent(name));
   paintpre($('#identOut'),r.out||r.error||''); $('#identOut').hidden=false;
   toast(r.ok?('saved as '+name+', now in the list'):(r.out||'could not save it'));
-  if(r.ok){ await state(); identShow(); }
+  if(r.ok){
+    // The list is cached in the last probe, so a save that leaves it alone shows a name the user can only
+    // reach by reloading the page (found 2026-12-13). Drop the cached list and read the prefix again.
+    st.identities='';
+    for(let i=0;i<3&&!st.identities;i++){ await new Promise(s=>setTimeout(s,1200)); await state(); }
+    identShow();
+  }
 };
 $('#gpu').onchange=async()=>{
   const c=await api('gpu','?v='+encodeURIComponent($('#gpu').value));
@@ -728,7 +786,7 @@ $('#saveBtn').onclick=async()=>{
   const a=await api('cap','?n='+encodeURIComponent($('#cap').value));
   const b=await api('hud','?v='+encodeURIComponent($('#hud').value));
   if(!a.ok) dirty.delete('cap'); if(!b.ok) dirty.delete('hud');   // refused: let the next poll restore what is set
-  paintpre($('#setOut'),a.out+'\n'+b.out); $('#setOut').hidden=false; state();
+  paintpre($('#setOut'),mergeCfg([a.out,b.out])); $('#setOut').hidden=false; state();
 };
 
 // ------------------------------------------------------------------ diagnostics
@@ -739,15 +797,18 @@ async function optRead(){
   pill($('#optPill'),'','reading…');
   const r=await api('options');
   paintpre($('#optOut'),r.out||r.error||''); $('#optOut').hidden=false;
-  pill($('#optPill'),r.ok?'':'err',r.ok?'11 values read':'the read failed');
+  pill($('#optPill'),r.ok?'':'err',r.ok?'whole key read':'the read failed');
 }
 $('#optBtn').onclick=optRead;
 $('#optCheap').onclick=async()=>{
+  idlePill($('#optPill'));            // the pill's resting text, taken before this click paints over it
   pill($('#optPill'),'','applying…');
   const r=await api('options','?apply=cheap');
   paintpre($('#optOut'),r.out||r.error||''); $('#optOut').hidden=false;
   toast(r.ok?'cheapest applied — the line that puts them back is in the report':(r.out||'the game refused'));
-  pill($('#optPill'),r.ok?'ok':'warn',r.ok?'cheapest applied':'refused: see the report');
+  const shown='cheapest applied';
+  pill($('#optPill'),r.ok?'ok':'warn',r.ok?shown:'refused: see the report');
+  if(r.ok) expirePill($('#optPill'),shown);
 };
 // The small-card preset and its opposite. The api passes `apply` straight to `options`, so both routes are the
 // same commands the CLI prints; core snapshots the whole option key before writing and prints the restore line,
@@ -755,11 +816,14 @@ $('#optCheap').onclick=async()=>{
 // recoverable, per the GM107M box's A/B).
 for(const [id,what,label] of [['optLow','lowgpu','small-card preset'],['optNative','native','panel size']]){
   $('#'+id).onclick=async()=>{
+    idlePill($('#optPill'));          // taken before this click paints over the pill
     pill($('#optPill'),'','applying…');
     const r=await api('options','?apply='+what);
     paintpre($('#optOut'),r.out||r.error||''); $('#optOut').hidden=false;
     toast(r.ok?label+' applied — the restore line is in the report below':(r.out||'the game refused'));
-    pill($('#optPill'),r.ok?'ok':'warn',r.ok?label+' applied':'refused: see the report');
+    const shown=label+' applied';
+    pill($('#optPill'),r.ok?'ok':'warn',r.ok?shown:'refused: see the report');
+    if(r.ok) expirePill($('#optPill'),shown);
   };
 }
 // Render size and window mode: the game's own registry values, written through the same core command the CLI
@@ -767,7 +831,9 @@ for(const [id,what,label] of [['optLow','lowgpu','small-card preset'],['optNativ
 // first, so the report under the buttons carries the `options restore` line for the whole key.
 function seedRes(){
   const s=st, panel=(s.panelwh||'').trim(), low=(s.lowwh||'').trim();
-  const sizes=[...new Set([panel,low,'1600x900','1366x768','1280x720','1024x768'].filter(Boolean))];
+  // panel first, then the standing ladder downwards, then this box's derived clamp at the end: with the clamp
+  // inserted after the panel it read as the second-largest choice (2026-12-13 walkthrough).
+  const sizes=[...new Set([panel,'1600x900','1366x768','1280x720','1024x768',low].filter(Boolean))];
   if(!sizes.length) return;
   const sel=$('#res'), sig=sizes.join(',')+'|'+panel+'|'+low;
   if(sel.dataset.seed===sig) return;           // renderState() polls; rebuilding would fight the user's pick
@@ -782,11 +848,14 @@ $('#resBtn').onclick=async()=>{
   if(wh){ const [w,h]=wh.split('x'); pairs.push('Width='+w, 'Height='+h); }
   if(wm!=='') pairs.push('WindowMode='+wm);
   if(!pairs.length){ toast('nothing chosen: pick a render size or a window mode'); return; }
+  const shown='wrote '+pairs.join(' ');
+  idlePill($('#resPill'));            // taken before this click paints over the pill
   pill($('#resPill'),'','writing…');
   const r=await api('options','?apply='+encodeURIComponent(pairs.join(' ')));
   paintpre($('#setOut'),r.out||r.error||''); $('#setOut').hidden=false;
   toast(r.ok?'written — the snapshot and the restore line are in the report below':(r.out||'the game refused'));
-  pill($('#resPill'),r.ok?'ok':'warn',r.ok?('wrote '+pairs.join(' ')):'refused: see the report');
+  pill($('#resPill'),r.ok?'ok':'warn',r.ok?shown:'refused: see the report');
+  if(r.ok) expirePill($('#resPill'),shown);
 };
 $('#loadBtn').onclick=async()=>{
   const s=$('#loadSec').value||'10', f=$('#loadFps').value;

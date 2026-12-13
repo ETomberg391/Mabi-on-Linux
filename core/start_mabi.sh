@@ -371,12 +371,31 @@ opt_snapshot() { # opt_snapshot -> reg-export the whole option key into logs/ an
     fi
 }
 
+self_cmd() { # self_cmd -> a command a person can still paste later.
+    # Under the AppImage this script lives in /tmp/appimage_extracted_*, which the runtime deletes when the
+    # launcher closes, so every "run this" line the interface showed quoted a path that was gone by the next
+    # session (measured 2026-12-13: the `options restore` line, the identity repair lines, the low-gpu note).
+    # build/AppRun exports the .AppImage path as MABI_APPIMAGE; a checkout has none and keeps its own $0.
+    [[ -n ${MABI_APPIMAGE:-} ]] && { printf '"%s" cli' "$MABI_APPIMAGE"; return; }
+    printf '%s' "$0"
+}
+
+snap_names() { # snap_names FILE -> the value names a `reg export` file holds, one per line.
+    # Wine writes these snapshots the way Windows does: UTF-16LE with a BOM. Grepping them as text finds
+    # nothing, which is how a restore decided every value was missing. iconv is glibc, so no new package.
+    if [[ $(od -An -tx1 -N2 "$1" 2>/dev/null | tr -d ' \n') == fffe ]]; then
+        iconv -f UTF-16LE -t UTF-8 "$1" 2>/dev/null
+    else
+        cat "$1"
+    fi | tr -d '\r' | sed -n 's/^"\([^"]*\)"=.*/\1/p'
+}
+
 opt_undo() { # opt_undo SNAP [INDENT] -> how to get back, for each way a snapshot can end
     local snap=$1 ind=${2:-}
     case $snap in
         absent) printf '%sno option key yet, so nothing to snapshot -- the values above are what the game starts from\n' "$ind" ;;
         '')     printf '%ssnapshot failed (reg export answered nothing) -- undo value by value with the lines above\n' "$ind" ;;
-        *)      printf '%sback to what it was: %s options restore %s\n' "$ind" "$0" "$snap" ;;
+        *)      printf '%sback to what it was: %s options restore %s\n' "$ind" "$(self_cmd)" "$snap" ;;
     esac
 }
 
@@ -523,12 +542,12 @@ identity_list() { # identity_list - the profiles this folder can use, and which 
         f=$(profile_file "$n"); m=$(sed -n 's/^MATCH_CPU=//p' "$f" | head -1)
         printf '  %-24s %s%s\n' "$n" "${f#"$GAMEDIR"/}" "${m:+   [cpu: $m]}"
     done < <(profile_names)
-    echo "            : '$0 identity use NAME' applies one to this prefix; '$0 identity new NAME' saves the"
-    echo "            : one this prefix answers with as an editable profile of your own"; }
+    echo "            : '$(self_cmd) identity use NAME' applies one to this prefix; '$(self_cmd) identity new NAME'"
+    echo "            : saves the one this prefix answers with as an editable profile of your own"; }
 identity_use() { # identity_use NAME - rewrite this folder's identity with one profile's SMBIOS block
     [[ -f $PREFIX/system.reg ]] || die "no prefix at $PREFIX -- run core/install_mabi_debian.sh"
     local name=${1:-} tmp
-    [[ -n $name ]] || { echo "identity    : use takes a profile name -- '$0 identity list' shows them" >&2; return 1; }
+    [[ -n $name ]] || { echo "identity    : use takes a profile name -- '$(self_cmd) identity list' shows them" >&2; return 1; }
     profile_file "$name" >/dev/null || { echo "identity    : no profile '$name'" >&2; identity_list; return 1; }
     if ! identity_cpu_ok "$name"; then
         [[ ${MABI_IDENTITY_FORCE:-} = 1 ]] || {
@@ -878,18 +897,18 @@ identity_write() { # identity_write - one reg import + one wineboot, then record
 
 identity_show() { # identity_show - what this prefix answers, and whether the runner is listening
     local ifi vol
-    [[ -f $IDENTF ]] || { echo "identity    : none yet -- '$0 play' draws one into $IDENTF"; return 0; }
+    [[ -f $IDENTF ]] || { echo "identity    : none yet -- '$(self_cmd) play' draws one into $IDENTF"; return 0; }
     echo "identity    : $(ident_get COMPUTERNAME)  profile $(ident_profile)  [$IDENTF]"
     # A profile that disagrees with the CPU this prefix reports is a tell on its own, so say whether it fits.
     if identity_cpu_ok "$(ident_profile)"; then
         echo "  cpu match : $(identity_cpu_string) -- fits profile $(ident_profile)"
     else
-        echo "  cpu match : MISMATCH $(identity_cpu_string) vs profile $(ident_profile) -- '$0 identity list'"
+        echo "  cpu match : MISMATCH $(identity_cpu_string) vs profile $(ident_profile) -- '$(self_cmd) identity list'"
     fi
     echo "  runner    : $(identity_patched && echo "$RUNNER reads the Identity keys" || echo "$RUNNER is unpatched -- these keys stay unused")"
     local view32
     wow64_view && view32=present ||
-        view32="MISSING (a 32-bit client falls back to the values of this host; run: $0 identity apply)"
+        view32="MISSING (a 32-bit client falls back to the values of this host; run: $(self_cmd) identity apply)"
     echo "  32-bit view: $view32"
     echo "  disk      : $(ident_get STORAGE_VENDOR) $(ident_get STORAGE_PRODUCT) rev $(ident_get STORAGE_REVISION) serial $(ident_get STORAGE_SERIAL) bus $(ident_get STORAGE_BUS)"
     vol=$(tr -dc '0-9A-Fa-f' <"$PREFIX/drive_c/.windows-serial" 2>/dev/null)
@@ -901,7 +920,7 @@ identity_show() { # identity_show - what this prefix answers, and whether the ru
     echo "  windows   : $(ident_get WIN_PROFILE) build $(ident_get WIN_BUILD) $(ident_get WIN_DISPLAY_VERSION)" \
          "-- the registry answers 64-bit ${h64:-none} / 32-bit ${h32:-none}"
     [[ $h64 == $(ident_get WIN_BUILD) && $h32 == $(ident_get WIN_BUILD) ]] ||
-        echo "              (a view does not match identity.env -- run: $0 identity apply)"
+        echo "              (a view does not match identity.env -- run: $(self_cmd) identity apply)"
     for ifi in $(sed -n 's/^ADAPTER=//p' "$IDENTF"); do
         printf '  %-9s : %s\n' "$ifi" "$(ident_get "ADAPTER_${ifi}_DESC") (mac $(ident_get "ADAPTER_${ifi}_MAC"))"
     done
@@ -2018,7 +2037,7 @@ case $cmd in
         # user is about to start another session, with the preset that fixed it one command away.
         if [[ -f $GAMEDIR/logs/gpu-fault ]]; then
             echo "  note: the last session logged VK_ERROR_DEVICE_LOST (logs/gpu-fault) -- if this one faults at the"
-            echo "        same place, '$0 options lowgpu' clamps pixel count and effects and prints the way back"
+            echo "        same place, '$(self_cmd) options lowgpu' clamps pixel count and effects and prints the way back"
         fi
         # An install that found a small card leaves the decision pending rather than writing it now: Client.exe
         # rewrites this whole key when it exits, so a value written before session one can be lost before it is
@@ -3077,7 +3096,7 @@ case $cmd in
             cheap)
                 snap=$(opt_snapshot)
                 opt_apply "${OPT_CHEAP[@]}"
-                echo "back out value by value: $0 options ${OPT_CHEAP[*]}"
+                echo "back out value by value: $(self_cmd) options ${OPT_CHEAP[*]}"
                 printf 'or the whole key back (resolution and window mode included): '
                 opt_undo "$snap"
                 ;;
@@ -3094,7 +3113,7 @@ case $cmd in
             native)
                 # The other half of the preset: put the panel's own mode back. Effects stay as the user left them.
                 read -r pw ph < <(panel_px) || true
-                [[ $pw =~ ^[0-9]+$ ]] || die "no panel mode to write -- '${0##*/} display' shows both sources"
+                [[ $pw =~ ^[0-9]+$ ]] || die "no panel mode to write -- '$(self_cmd) display' shows both sources"
                 snap=$(opt_snapshot)
                 opt_apply "Width=$pw" "Height=$ph"
                 rm -f "$GAMEDIR/.mabi-lowgpu-pending" "$GAMEDIR/.mabi-lowgpu-applied"
@@ -3107,8 +3126,25 @@ case $cmd in
                 out=$(wine_env "$WINE" reg import "$TMPWIN" 2>&1)
                 rm -f "$TMPHOST"
                 [[ -z $out ]] || die "reg import: $out"
+                # reg import only adds and overwrites: a value the snapshot never had stays behind. Measured
+                # through the page on 2026-12-13 - `options cheap` over a key that held nothing, then restore -
+                # left Shadow=0 and eleven more effect values in a key that had none, printed right after the
+                # report promised "back to what it was". Delete exactly the tracked names the snapshot lacks;
+                # anything else the game keeps in that key (and any subkey) stays exactly as it was.
+                have=$(snap_names "$3")
+                gone=()
+                for k in $OPT_KEYS; do grep -qix -- "$k" <<<"$have" || gone+=("$k"); done
+                deleted=()
+                for k in "${gone[@]}"; do
+                    wine_env "$WINE" reg delete "$OPT_KEY" /v "$k" /f >/dev/null 2>&1 && deleted+=("$k")
+                done
+                # name only the ones actually taken out: `reg delete` answers non-zero for a value that was
+                # never there, and a report that counts those says the restore did work it did not do.
+                if (( ${#deleted[@]} )); then
+                    printf 'removed %d value(s) the snapshot never had: %s\n' "${#deleted[@]}" "${deleted[*]}"
+                fi
                 echo "restored $(basename "$3") into $OPT_KEY"
-                for k in $OPT_KEYS; do printf '  %-24s %s\n' "$k" "$(opt_get "$k")"; done
+                for k in $OPT_KEYS; do v=$(opt_get "$k"); printf '  %-24s %s\n' "$k" "${v:-<unset>}"; done
                 ;;
             *)
                 [[ -n ${2:-} ]] || die "usage: ${0##*/} options [show|cheap|lowgpu|native|restore FILE|KEY=VALUE ...]"

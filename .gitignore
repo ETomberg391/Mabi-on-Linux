@@ -36,7 +36,11 @@ pfx-*/
 pfx.*
 config_info
 version
-tracked_files
+
+# the small-card preset's two state markers: "the next play applies it" and "it has been applied". Both are
+# this box's game-option state, not source.
+.mabi-lowgpu-pending
+.mabi-lowgpu-applied
 
 # handoff packages: dated copies of scripts + recorder evidence, not source
 handoff/
