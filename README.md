@@ -1,8 +1,9 @@
 # Mabinogi on Linux
 
-Scripts plus a launcher window that install and run the Windows Mabinogi client under Wine on a Debian-family desktop.
+Scripts plus a launcher window that install and run the Windows Mabinogi client under Wine on Linux. Install and
+play are confirmed on Pop!_OS 24.04, Ubuntu 24.04, Ubuntu 26.04 and Bazzite.
 
-<img width="1127" height="658" alt="launcher window" src="https://github.com/user-attachments/assets/83e6e1d1-a386-44dc-85b7-050e722480fe" />
+<img width="1130" height="705" alt="Mabinogi Launcher v1.0.30: ready to play, prefix 18G, client 16G, wine-12.0-rc1 build wine-12.0rc1-h4" src="docs/launcher.png" />
 
 ## Features
 
@@ -12,13 +13,15 @@ Scripts plus a launcher window that install and run the Windows Mabinogi client 
 - Installer `core/install_mabi_debian.sh`: host packages, prefix, Microsoft font faces, Nexon launcher bootstrap, host-path scrub.
 - Diagnostics: `status`, `diagnose`, `gpucheck`, `kick`, `hardening`, `bundle`.
 - No Python at install time or at play time: bash, `busybox httpd`, HTML/CSS/JS. The launcher ships as one AppImage.
+- Not Debian-only: the installer reads `/etc/os-release`, picks a package family (`apt` / `dnf` / `pacman` /
+  `rpm-ostree`) and installs in that family's names. See [`NON_DEBIAN.md`](NON_DEBIAN.md).
 - Not affiliated with Nexon. The launcher and client download from Nexon's own CDN (`download.nxfs.nexon.com`) on your machine, and the NGS anti-cheat runs inside your prefix as it does on Windows.
 
 ## Requirements
 
 | | |
 |---|---|
-| Distribution | Debian, Ubuntu, Pop!_OS. Arch, Fedora, Bazzite: [`NON_DEBIAN.md`](NON_DEBIAN.md) |
+| Distribution | Install and play confirmed: Pop!_OS 24.04, Ubuntu 24.04, Ubuntu 26.04, and one Bazzite report. Arch / Fedora / other rpm-ostree images: [`NON_DEBIAN.md`](NON_DEBIAN.md) |
 | Architecture | x86_64. No arm64 build is published |
 | 32-bit | Wine 12's WoW64 layer runs the PE32 client, and the published runner ships no `i386-unix` code, so no multiarch is needed. Vendor Proton builds do ship `i386-unix` and need `libc6:i386` / `glibc.i686` / `[multilib]`; the installer reads the build's own layout and names what is missing |
 | Graphics | Vulkan loader (`libvulkan1`) and a Vulkan driver for the GPU. DXVK 3.x inside, whose stated NVIDIA minimum is 575.51.02 |

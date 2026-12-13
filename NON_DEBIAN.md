@@ -6,10 +6,10 @@ transaction at all: the checks print the command instead.
 
 | family | host packages | status |
 |---|---|---|
-| Debian / Ubuntu / Pop!_OS | `sudo apt-get install -y curl tar xz-utils zstd libvulkan1 vulkan-tools mesa-vulkan-drivers` | tested, install and play |
+| Debian / Ubuntu / Pop!_OS | `sudo apt-get install -y curl tar xz-utils zstd libvulkan1 vulkan-tools mesa-vulkan-drivers` | tested: Pop!_OS 24.04, Ubuntu 24.04, Ubuntu 26.04 |
 | Arch / EndeavourOS / CachyOS / Garuda / Manjaro | `sudo pacman -S --needed curl tar xz zstd vulkan-icd-loader vulkan-tools mesa` | untested on real hardware; `--check` branches verified |
 | Fedora Workstation / Kinoite | `sudo dnf install curl tar xz zstd vulkan-loader vulkan-tools mesa-vulkan-drivers` | untested on real hardware; `--check` branches verified |
-| Bazzite / Aurora / Silverblue | normally nothing. If `--check` names something: `rpm-ostree install <package>`, then reboot or `--apply-live` | untested on real hardware; `--check` branches verified |
+| Bazzite / Aurora / Silverblue | normally nothing. If `--check` names something: `rpm-ostree install <package>`, then reboot or `--apply-live` | install and play reported working on Bazzite; Aurora / Silverblue untested |
 
 NVIDIA on Arch: `sudo pacman -S nvidia-open`, which registers its own Vulkan ICD. On Fedora: RPM Fusion and
 `akmod-nvidia`, or a Bazzite nvidia image, which already carries the driver, the ICD, Mesa, X11 and a modern glibc.
@@ -53,6 +53,7 @@ Then the same two routes as the main README: `chmod +x Mabinogi-Launcher-x86_64.
 - **AMD and Intel GPUs are untested project-wide**, as is any Wayland-only session.
 
 The family branches were exercised on a Debian box with `MABI_PKG=apt|dnf|pacman|rpm-ostree`,
-`MABI_OS_RELEASE=<file>` and `MABI_OSTREE_MARK=<file>`, `--check` only. The first real install-and-play on Arch,
-Fedora or Bazzite is the missing data point: which lines printed `FAIL`, and what the launcher drew.
-`notes/` holds the measurements behind the requirement list.
+`MABI_OS_RELEASE=<file>` and `MABI_OSTREE_MARK=<file>`, `--check` only. Bazzite now has one real install-and-play
+report: the runner and prefix installed, the patcher logged in and the game ran. Arch and Fedora are still the
+missing data points — which lines printed `FAIL`, and what the launcher drew. `notes/` holds the measurements
+behind the requirement list.
