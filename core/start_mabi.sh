@@ -39,21 +39,9 @@
 #                       folder has an identity.env, its PROFILE line is what applies, so two game folders
 #                       can answer as two different machines on one box.
 #
-# No Python anywhere in this project, at install time or at play time. umu-launcher and Proton's own
-# `proton` wrapper (#!/usr/bin/env python3) are both out: the runner build's wine is called directly
-# against the prefix, and the prefix is seeded from that build's default_pfx by install_mabi_debian.sh.
-# `files/bin/wine cmd /c ver` answers "Microsoft Windows 10.0.22000" in 1.3 s and prints
-# "ntsync: up and running", i.e. Wine takes ntsync from the kernel by itself without Proton's env juggling.
-#
-# What the Proton compatibility tool does, and where each piece happens here:
-#   - link DXVK's dlls into the prefix   -> link_dxvk below, self-healing on every launch
-#   - PROTON_DXVK_D3D8=1                 -> pointless without the wrapper; d3d8.dll is simply
-#                                          linked like the others (the build ships it for both arches)
-#   - PROTON_USE_XALIA / XALIA_SUPPORTED_ONLY -> still needed: those two are read by Wine in this
-#                                          build, not by the wrapper, and they are what starts xalia.exe
-#   - winetricks through protonfixes     -> $RUNNER/protonfixes/winetricks, a plain /bin/sh script
-# Nothing wraps the process tree -- no container, no launcher framework -- so `wineserver -k` scoped
-# to this prefix is enough to tear the session down.
+# No Python anywhere, at install time or at play time: the runner build's wine is called directly against the
+# prefix -- no umu-launcher, no Proton wrapper, no container. What each Proton compatibility step becomes here
+# (dxvk linking, d3d8, xalia, winetricks) is written up in notes/script-rationale.md.
 
 set -uo pipefail
 
@@ -75,43 +63,21 @@ setting_set() { # setting_set KEY VALUE -- rewrite one key, keep the rest, never
 GAMEDIR=${MABI_GAMEDIR:-$(setting_get GAMEDIR)}; GAMEDIR=${GAMEDIR:-$HOME/Games/mabinogi}
 PREFIX="$GAMEDIR/pfx"
 INSTALL="$PREFIX/drive_c/Nexon/Library/mabinogi"
-# Measured: the client only ever starts from the launcher (the /P: token it hands Mabinogi.exe lives
-# ~3600 s, so `wine Mabinogi.exe /P:...` straight out of the client folder just exits).
-# This release's pairing, measured 2026-12-05 against the NA live server with BlackCipher loaded. Client uptime
-# at the kick, by wine build, GPU dlls md5-pinned to GE-Proton11-16 in every case (report §11-§14):
-#   wine 11 (GE-Proton11-16, Staging)      5m56s, 10m41s, 12m29s, 24m58s
-#   wine 10 (dwproton-10.0-26, CachyOS)   27m58s, 43m21s, 95m30s
-# The two sets do not touch -- wine 10's shortest is 3m29s past wine 11's longest -- which is why wine 10 is the
-# default. That is a tie-breaker, not an explanation: all seven runs are the same account, several on one day,
-# and the builds have never been alternated in a set order. Nothing is fixed either way: the same NGS dialog
-# ("kicked by Nexon Game Security for suspicious game or client behavior"), game and chat sockets cut within
-# ~3 s of each other, BlackCipher's helper and both in-process module mods intact before and after, no dump.
-# `runner NAME` moves wine, `gpupin NAME` holds the GPU side still so an A/B is one variable.
-# Precedence: explicit $MABI_RUNNER (a one-off A/B), then the build this prefix records as its own
+# The client only starts from the launcher: the /P: token it hands Mabinogi.exe lives ~3600 s, so
+# `wine Mabinogi.exe /P:...` straight out of the client folder just exits.
+# Runner precedence: explicit $MABI_RUNNER (a one-off), then the build this prefix records as its own
 # ($PREFIX/.mabi-runner, written by the installer and by `runner NAME`), then the box-wide saved choice, then
-# the default. The prefix record has to outrank the saved line: the pairing belongs to one prefix, while that
-# line is one value for the whole box and $MABI_GAMEDIR (the web picker, the AppImage) points at a different
-# folder than the one that wrote it. Measured 2026-12-08: a prefix the installer had just built with
-# wine-12.0rc1-h3 was launched with wine-12.0rc1-h2 because an older `runner wine-12.0rc1-h2` line in
-# ~/.config/mabinogi-launcher/config won, and `play` then relinked that prefix's 1333 builtin dll links onto
-# h2 -- the fresh install was no longer the one the installer built, and a wine A/B stopped being one variable.
-# `runner NAME` writes the marker and the setting, so an intentional switch still lands on this prefix.
-# ui/cgi-bin/mabi-api.sh already resolved it in this order; this file was the outlier. Driving a prefix with
-# another build re-pins its d3d and VC++ dlls to that build's copies -- `runner NAME` does it on the spot and
-# `play` re-checks every launch (dxvk_stale / runtime_stale) -- so the switch is complete, not half-applied.
-# h4 is what build/runner-tarball.sh publishes (runner-wine-12.0rc1-h4) and what core/install_mabi_debian.sh
-# creates a prefix with, so the fallback agrees with both: an unmarked prefix gets the build a fresh install
-# would have made. h3 (identity + SMBIOS, but the Unix environment still visible) stays for prefixes that
-# record it; only the fallback moves.
+# RUNNER_DEFAULT. The prefix record outranks the saved line because that line is one value for the whole box
+# while $MABI_GAMEDIR can point at a different folder. `runner NAME` moves wine and re-pins that prefix's d3d
+# and VC++ dlls to it on the spot (`play` re-checks on every launch), so a switch is complete, not half-applied.
+# The session lengths behind these defaults, and the precedence bug that set this order: notes/script-rationale.md.
 RUNNER_DEFAULT=wine-12.0rc1-h4
-# The build whose DXVK / vkd3d-proton / nvapi / ICU copies go into the prefix when the wine build's own are
-# older (dwproton-10.0-26 ships DXVK v2.7.1), and the wine build to fall back to when RUNNER_DEFAULT is not
-# installed at all.
+# The wine build to fall back to when RUNNER_DEFAULT is not installed, and the build whose DXVK / vkd3d-proton /
+# nvapi / ICU copies go into a prefix whose own wine build ships no DXVK.
 GPU_DEFAULT=GE-Proton11-16-x86_64
-# The runners folder, the same one core/install_mabi_debian.sh downloads into. MABI_RUNNERS overrides both,
-# which is how the published-asset fetch path gets tested against a scratch folder without touching the runner
-# a live session is using -- the two scripts have to agree, or a prefix created by one gets its builtin dll
-# links pointed at a build the other never downloaded (measured when MABI_RUNNERS was honoured by only one).
+# The runners folder -- the same one core/install_mabi_debian.sh downloads into, and MABI_RUNNERS overrides both.
+# The two scripts have to agree, or a prefix made by one gets its builtin dll links pointed at a build the other
+# never downloaded.
 RUNNERS=${MABI_RUNNERS:-$HOME/Games/runners}
 RUNNER_MARKER=$(cat "$PREFIX/.mabi-runner" 2>/dev/null)
 RUNNER_SETTING=$(setting_get RUNNER)
@@ -211,7 +177,7 @@ env_oneoff() { # env_oneoff - the MABI_* one-offs sitting in the environment, no
     for k in MABI_GAMEDIR MABI_RUNNER MABI_GPU MABI_DLLOVERRIDES MABI_ARGS MABI_NO_PIN MABI_NO_IDENTITY MABI_NGS MABI_IDENTITY; do
         # AppRun exports MABI_GAMEDIR as the normal path, so under the launcher it is not an A/B accident; the
         # warning meant for hand-set one-offs fired on every `status` call from the window (machine-B report,
-        # HANDOFF-v1.0.11.md defect 5).
+        # notes/HANDOFF-v1.0.11.md defect 5).
         [[ $k == MABI_GAMEDIR && -n ${MABI_FROM_LAUNCHER:-} ]] && continue
         [[ -n ${!k-} ]] && out+="${out:+ }$k=${!k}"
     done
@@ -230,7 +196,7 @@ env_oneoff() { # env_oneoff - the MABI_* one-offs sitting in the environment, no
 # nexon_agent.exe / dxwsetup.exe / cmd.exe are the launcher's runtime-redist step: after the client
 # downloads, the launcher runs `nexon_agent.exe install` -> `cmd.exe /c …\redist\directx\dxwesetup.exe`, and on
 # a box that cannot reach Microsoft from inside the prefix that process parks in ntsync_schedule with three
-# sockets open for 48 minutes (dev_notes.md, 2026-12-09, second box). With none of these names in the pattern,
+# sockets open for 48 minutes (notes/dev_notes.md, 2026-12-09, second box). With none of these names in the pattern,
 # `stop` on exactly that state printed "nothing running" and exit 0. cmd.exe is here on purpose: a cmd started
 # in this prefix is this prefix's process, and game_pids still demands WINEPREFIX=$PREFIX in its environment.
 GAME_PAT='nexon_launcher\.exe|nexon_runtime\.exe|nexon_client\.exe|xalia\.exe|[Cc]lient\.exe|Mabinogi\.exe|DwarfAxe\.exe|NGService\.exe|\.aes|nexon_agent\.exe|dxwsetup\.exe|dsetup32\.exe|cmd\.exe'
@@ -1022,7 +988,7 @@ mkdir -p "$GAMEDIR/logs"          # session.log lives here; created before anyth
 # Two independent tests, because one of them alone was measured to be wrong.
 #  - comm denylist: not enough. A watch script run under `timeout`, or a perl/awk wrapper, has a comm that
 #    HOST_WRAP never listed, and its command line contained an exe name while its environment carried an
-#    exported WINEPREFIX -- measured twice on the second box (dev_notes.md gotcha 10), where `play` then
+#    exported WINEPREFIX -- measured twice on the second box (notes/dev_notes.md gotcha 10), where `play` then
 #    printed "use 'stop' first if you want a clean restart" and launched nothing.
 #  - the positive test, which is what actually decides it: a Windows process under Wine has Wine's loader as
 #    its executable image (`wine-preloader` / `wine64-preloader`, or the loader itself). A host script never
@@ -1344,7 +1310,7 @@ link_runtime() {
 
 # The login page names Microsoft families: Arial, Times New Roman, Courier New, Georgia, Lucida Console,
 # Microsoft Sans Serif, Malgun Gothic, Microsoft YaHei, Gulim, SimSun, Nirmala UI. Measured 2026-12-09 by
-# prefix bisection (STATUS.md, 12-09): a prefix that paints goes blank when those 14 names are taken out of
+# prefix bisection (notes/STATUS.md, 12-09): a prefix that paints goes blank when those 14 names are taken out of
 # drive_c/windows/Fonts, and a prefix that has been blank all along paints when they are put back. What the
 # blank page is: the page composites its background and draws no glyphs -- 0 bright pixels in the page band,
 # frame stuck at its 648 px minimum instead of 698. Font matching reads the family name *inside* the file, so
@@ -1352,7 +1318,7 @@ link_runtime() {
 # a file whose family really is that name. Our hardened runner ships none of the 14 (6 symbol faces, no
 # files/share/fonts at all), so they are linked from the GPU build the prefix already points at -- GE-Proton
 # carries all 14 -- and never bundled by us.
-# Measured split: the first list is what the page needs to paint (arm T in STATUS.md paints with exactly
+# Measured split: the first list is what the page needs to paint (arm T in notes/STATUS.md paints with exactly
 # these, CJK absent; the clean-room install paints with exactly these from winetricks corefonts). The
 # second list is for Korean text -- linked when available, never a reason to call a prefix stale.
 MS_FACES='arial.ttf arialbd.ttf cour.ttf courbd.ttf georgia.ttf times.ttf'
@@ -1489,7 +1455,7 @@ ensure_profile_temp() { # ensure_profile_temp - one TEMP, under the profile the 
 # `Message` dialogs with a title and no body text, frozen on `Logging in…` -- while the geometry and the
 # presented image are DXVK's. Pinning the name to the client's own copy (2 401 112 B, PE32+, no builtin
 # marker) gives the wine-10 module list back and the world renders. That list is also what the anti-cheat
-# sees, but the pin changes nothing about the kick: the cut still came at 21m16s (STATUS.md).
+# sees, but the pin changes nothing about the kick: the cut still came at 21m16s (notes/STATUS.md).
 game_dll_src() { # game_dll_src <dll> -> the client's own copy, when the install ships one
     local dll=$1 d hit
     for d in "$(client_dir)/appdata" "$(client_dir)"; do
@@ -1830,7 +1796,7 @@ dll_overrides() { # dll_overrides - the names that must be native, plus MABI_DLL
         if [[ -f $f && ! -L $f ]] && ! grep -qF 'Wine builtin DLL' "$f"; then ovr+="${ovr:+,}$dll"; fi
     done
     # Windows CRT / VC++ parity, measured 2026-12-10 on a machine this project had never touched
-    # (HANDOFF-v1.0.11.md §1): a fresh prefix whose table holds only the 8 entries Nexon's own redist step
+    # (notes/HANDOFF-v1.0.11.md §1): a fresh prefix whose table holds only the 8 entries Nexon's own redist step
     # writes gets "An Error has occured while loading imports. Wrong DLL present." from the client's
     # protector, and the client maps once these names are pinned native,builtin -- the 42-entry set the
     # prefixes that play carry. Registry pins, not files: every name here is a dll the runner already
@@ -2079,7 +2045,7 @@ ngs_restart() { # stop then start through the SCM; the answer is not evidence, s
     wine_env "$WINE" net start NGS >/dev/null 2>&1
     sleep 2
 }
-# Host-side census of the running client (E3 of ngs_status_report.md). Reading /proc is invisible to the
+# Host-side census of the running client (E3 of notes/ngs_status_report.md). Reading /proc is invisible to the
 # game, unlike ptrace or a debugger, which is exactly what BlackCipher watches for. Worth knowing: which
 # images it really mapped (native DXVK/xaudio copies belong to the set its YARA+PE scan walks), whether any
 # named-pipe handle exists at all (Wine's \\.\pipe\* are unix sockets, so they appear as socket:[...]),

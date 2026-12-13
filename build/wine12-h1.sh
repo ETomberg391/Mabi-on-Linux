@@ -18,7 +18,7 @@
 # No upstream release carries that patch. It changes what the Windows API says about the machine:
 # GetSystemFirmwareTable (SMBIOS), the storage-device identity behind IOCTL_STORAGE_QUERY_PROPERTY,
 # adapter names/MACs from iphlpapi, volume serials, the computer name and the version keys -- the
-# values an anti-cheat client folds into a machine fingerprint. STATUS.md carries the measurements.
+# values an anti-cheat client folds into a machine fingerprint. notes/STATUS.md carries the measurements.
 #
 # The compiler flags are part of the result, not cosmetics: -g0 -fno-ident
 # -ffile-prefix-map=<src>=. and -Wl,--build-id=none keep the compiler banner and an ELF build-id out of what

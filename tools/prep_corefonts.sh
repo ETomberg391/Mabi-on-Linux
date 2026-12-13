@@ -4,7 +4,7 @@
 #   D=<clone-folder> tools/prep_corefonts.sh
 #
 # Bisection showed the login page needs files whose family name really is Arial / Times New Roman /
-# Georgia / Lucida Console (STATUS.md 12-09): linking free faces under those names does nothing. A
+# Georgia / Lucida Console (notes/STATUS.md 12-09): linking free faces under those names does nothing. A
 # winetricks verb is how every other Wine user gets them -- the download comes from Microsoft, under
 # Microsoft's EULA, on the user's machine, so nothing is redistributed by this project.
 set -uo pipefail

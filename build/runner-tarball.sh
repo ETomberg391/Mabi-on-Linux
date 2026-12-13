@@ -50,7 +50,7 @@ RUNNER=wine-12.0rc1-h2
 GPU=GE-Proton11-16-x86_64
 OUT=$ROOT/dist
 STRIP=1 KEEP_DEV=0 KEEP_GECKO=0 KEEP_STAGE=0
-EXPECTED_DXVK=v3.2-11            # the version the sessions in STATUS.md were measured with
+EXPECTED_DXVK=v3.2-11            # the version the sessions in notes/STATUS.md were measured with
 
 die() { printf '  !!   %s\n' "$*" >&2; exit 1; }
 note() { printf '  %-6s %s\n' "$1" "$2"; }
@@ -97,7 +97,7 @@ for arch in x86_64 i386; do
   grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$f" ||
     die "$arch-windows/iphlpapi.dll has no Wine\\Identity marker: $RUNNER is not the patched build.
   Do not publish it: an unpatched runner looks identical from the outside and the client then sees this
-  box's real hostname, MACs, disks and SMBIOS (STATUS.md measures the difference)."
+  box's real hostname, MACs, disks and SMBIOS (notes/STATUS.md measures the difference)."
   note ok "identity patch present: $arch-windows/iphlpapi.dll"
 done
 [ -d "$SRC/files/lib/wine/i386-windows" ] || die "no i386 tree: the 32-bit client will not run"
@@ -224,7 +224,7 @@ core/start_mabi.sh and core/install_mabi_debian.sh expect (they call
 
 Run RUNNERMETA for what is in here and how to rebuild it. The patch it carries
 makes Wine answer machine-identity questions from the prefix registry instead of
-from the host; the reason and the measurements live in STATUS.md in the
+from the host; the reason and the measurements live in notes/STATUS.md in the
 repository (https://github.com/ETomberg391/Mabi-on-Linux), which also holds the
 scripts that build this tree.
 

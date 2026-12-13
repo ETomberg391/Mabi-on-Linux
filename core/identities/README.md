@@ -5,7 +5,7 @@
 # disk serial, volume serial, MACs, the Windows version lines) is generated per prefix and is NOT in
 # these files: two prefixes sharing a profile must not answer with the same UUID.
 #
-# Rules a profile has to keep, all of them measured, see STATUS.md and core/README.md:
+# Rules a profile has to keep, all of them measured, see notes/STATUS.md and core/README.md:
 #   - MATCH_CPU is a regex matched against the prefix's CentralProcessor string. A 2019 Intel laptop
 #     board next to a Ryzen CPU is a louder tell than Wine's own default table, so `identity use`
 #     refuses a profile that disagrees with the CPU unless MABI_IDENTITY_FORCE=1 is set.

@@ -3,15 +3,16 @@
 #
 #   ./install_mabi_debian.sh                 ask where to put it (default ~/Games/mabinogi), install, launch
 #   ./install_mabi_debian.sh --dir DIR       the folder, without asking
-#   ./install_mabi_debian.sh --runner NAME   wine build to use (default wine-12.0rc1-h4, the build this
-#                                            project is verified on: downloaded as a release asset when the
-#                                            project has published one, otherwise compiled from upstream by
-#                                            build/wine12-h1.sh. dwproton-10.0-26-x86_64 and
-#                                            GE-Proton11-16-x86_64 are the vendor fallbacks, which carry no
-#                                            identity patch -- see the measurements above)
+#   ./install_mabi_debian.sh --runner NAME   wine build to use (default wine-12.0rc1-h4, the build this project is
+#                                            verified on: fetched as a release asset when one is published,
+#                                            otherwise compiled from upstream by build/wine12-h1.sh.
+#                                            dwproton-10.0-26-x86_64 and GE-Proton11-16-x86_64 are the vendor
+#                                            fallbacks, which carry no hardening patch)
 #   ./install_mabi_debian.sh --gpu-build NAME
-#                                            which build's DXVK/vkd3d/nvapi/ICU copies go into the prefix
-#                                            (default GE-Proton11-16-x86_64; "none" = the wine build's own)
+#                                            whose DXVK/vkd3d/nvapi/ICU copies go into the prefix. Default: the
+#                                            wine build's own, when it ships a DXVK (wine-12.0rc1-h4 does, so a
+#                                            fresh install is one download); GE-Proton11-16-x86_64 is the fallback
+#                                            for a build that ships none (dwproton-10.0-26 carries v2.7.1)
 #   ./install_mabi_debian.sh --launcher-setup FILE
 #                                            use a local NexonLauncherSetup.exe instead of fetching it
 #   ./install_mabi_debian.sh --skip-launcher build the prefix only (launcher installed by hand)
@@ -31,72 +32,19 @@
 #                                            MABI_SKELETON_URL overrides where it is downloaded from
 #   ./install_mabi_debian.sh --no-skeleton   force the from-nothing prefix (A/B only: see below)
 #
-# The prefix is seeded from the wine build's own files/share/default_pfx and booted with that build's
-# wine: no Python anywhere, at install time or at play time. The d3d/vkd3d/nvapi dlls the seed inherits
-# are Wine's builtins, so they are replaced by hand in both arch trees -- the same linking start_mabi.sh
-# re-applies on every launch. apt's winetricks is avoided -- it
-# Depends: wine, which drops a second Wine on the box -- and the runner ships a /bin/sh winetricks at
-# protonfixes/winetricks instead.
-# Which build is the default is measured, not assumed (one account against the NA live server with
-# BlackCipher loaded; each number is client uptime when NGS cut it; GE-Proton11-16's DXVK v3.2-11 pinned
-# into the prefix in every case):
-#  - wine 11 (GE-Proton11-16): 5m56s, 10m41s, 12m29s, 24m58s.
-#  - wine 10 (dwproton-10.0-26): 27m58s, 43m21s, 95m30s.
-#  - wine-12.0-rc1 unpatched: 21m16s.
-#  - wine-12.0rc1-h1 / -h2 (upstream 12.0-rc1 + build/wine-12.0rc1-identity.patch + the hardening flags):
-#    22m44s, ~30m (ended at character select), 1h55m, 2h36m, 4h49m28s with no revocation at all. Those
-#    sessions straddle the wine 10 and wine 11 ranges, so the build is a correlation and nothing here claims
-#    the kick is solved (report §17). h2 is h1's recipe recompiled against the patch revision committed:
-#    h1's installed tree predates that commit and carries no `.mabi-build` record, so h1 cannot be reproduced
-#    from the repository as it stands (report §17).
-# h3 is h2 plus build/wine-12.0rc1-smbios.patch, and it is the default because of what that patch closes.
-# GetSystemFirmwareTable('RSMD') is answered by create_smbios_data() in dlls/ntdll/unix/system.c, which in
-# h1/h2 reads /sys/class/dmi/id/* unconditionally: probed with build/probe/smbscan{32,64}.exe, h2 returned
-# this box's real BIOS (Intel Corp. / QCCFL357…), board (LAPQC71B) and type-1 UUID (the host machine-id) to
-# both bitnesses -- the identity patch never covered that path. h3 reads the same
-# HKLM\Software\Wine\Identity\SMBIOS keys the iphlpapi half uses, keeps the sysfs read as the fallback (a
-# prefix with no keys still answers the real table), and answers the drawn machine to a 64-bit and a 32-bit
-# caller alike. The bitness half is a registry matter, not a code one: wineserver redirects HKLM\Software\X to
-# WOW6432Node for a 32-bit caller (server/registry.c) while the +reg trace prints the unredirected path, so an
-# Identity tree written once is silently invisible to the 32-bit client. core/start_mabi.sh identity_write now
-# lays the tree down in both views and `identity show` says whether the 32-bit view is there.
-# Two build requirements follow: --build-prefix /opt/mabinogi-runner (the baked prefix) and a build root with
-# no user name in it (MABI_BUILDDIR=/var/tmp/mabi-winebuild) -- bundled sub-builds like libs/ffmpeg bake the
-# source path into builtin DLLs, and build/runner-tarball.sh refuses to publish an asset that names this box.
-# Verified for h3: it boots this prefix, re-links the builtin dlls, keeps DXVK v3.2-11 pinned, reaches
-# `did-finish-load main` on the login page, and masks SMBIOS in both bitnesses while a keyless prefix keeps
-# the host's real table. Its first long in-game session is still ahead of it, which is why h2 stays installed.
-# h4 is h3 plus build/wine-12.0rc1-env.patch, and it is the default because that patch closes the widest leak
-# left in the block a Windows process is handed. Measured on this box with tools/envdump.c built 32-bit (probe
-# mtime 12-09 10:17), one run per prefix, same probe, same box:
+# The prefix is seeded from the wine build's own files/share/default_pfx and booted with that build's wine. The
+# d3d/vkd3d/nvapi dlls that seed inherits are Wine's builtins, so they are replaced by hand in both arch trees --
+# the same linking start_mabi.sh re-applies on every launch. apt's winetricks is avoided (it Depends: wine, which
+# drops a second Wine on the box); the runner ships a /bin/sh winetricks at protonfixes/winetricks instead.
 #
-#   prefix            wine    variables in the block   what is in them
-#   mabinogi          h3      155                      DISPLAY, DBUS_SESSION_BUS_ADDRESS, LD_LIBRARY_PATH,
-#                                                      SSH_AUTH_SOCK, XAUTHORITY, USER/LOGNAME, HOME/PATH/PWD
-#                                                      under WINE_HOST_* -- the invoking shell, replayed
-#   mabi-h4e2e        h4       43                      no Unix environment imported at all
-#
-# Verified for h4 on a prefix built from nothing by this script (mabi-h4e2e, 12-09): the login page paints
-# (16.88% bright in the content band; a blank page measures ~0.1%), the client ran 38 minutes with no
-# revocation, and the published asset for it extracts and smoke-tests clean (wineboot, `cmd /c ver` =
-# Microsoft Windows 10.0.19045, 32-bit wow64 cmd.exe, identity marker intact). The h4 tree is published as the
-# release asset runner-wine-12.0rc1-h4.
-#
-# What h4 still gives the client, and the next patch's target: the 43 variables are Windows-shaped but 11 of
-# them are Wine's own, and their values name the layer, the prefix and the host user outright --
-# WINELOADER, WINECONFIGDIR, WINEDATADIR, WINEDLLDIR0, WINEHOMEDIR (=\??\unix\home\dundell), WINEUSERNAME,
-# WINEUSERLOCALE. Those are not the imported Unix environment (the env patch removed that); they are names
-# ntdll puts into the block itself, so a guard only has to call GetEnvironmentVariableW(L"WINEHOMEDIR") to
-# learn what it is running on and whose account it is. Recording it here because the count of 43 makes the
-# patch look finished, and it is not.
-# STATUS.md and ngs_status_report.md carry the measurements (report §6, §8, §11-§14, §16, §17).
-#  - the earlier claim that dwproton-11.0-17 "never got past the login page" was wrong: the window detector
-#    was looking for the old CEF window while the launcher was already running its Electron coreapp. Both wine
-#    builds reach the game and both get kicked; what separates them so far is only session length.
-#  - no winetricks VC++ verb. The prefix carries the wine build's own msvcr80..140 set in both arches
-#    (seeded from files/share/default_pfx, whose entries are relative symlinks into the build) and the
-#    launcher runs on that. Every prefix where the vcrun verbs put Microsoft's copies there instead dies the
-#    same way -- see the note above the verb list in step 4.
+# Why wine-12.0rc1-h4 is the default, what each hardening patch closes, the no-VC++-verbs rule and the
+# kick-length measurements behind all of it: notes/script-rationale.md, notes/STATUS.md,
+# notes/ngs_status_report.md. Two facts that shape the build itself:
+#  - build requirements: --build-prefix /opt/mabinogi-runner (the baked prefix) and a build root with no user
+#    name in it (MABI_BUILDDIR=/var/tmp/mabi-winebuild). Bundled sub-builds like libs/ffmpeg bake the source
+#    path into builtin dlls, and build/runner-tarball.sh refuses to publish an asset that names this box.
+#  - h4 is verified on a prefix this script built from nothing: the login page paints, the client ran 38 minutes
+#    with no revocation, and the published asset extracts and smoke-tests clean.
 #
 # Steps:
 #   1 platform        Debian/Ubuntu/Pop, normal user, sudo where needed
@@ -107,10 +55,10 @@
 #   4 prefix          seeded from the build's own files/share/default_pfx (the skeleton its Proton
 #                     tool would start from) and booted with that build's wine -- no python needed.
 #                     Then the DXVK/vkd3d/nvapi/ICU dlls are copied into system32 AND syswow64 and
-#                     pinned native through WINEDLLOVERRIDES on every wine call. No winetricks verb
-#                     runs unless --vc-verbs asks for it: the login page renders without any, and even
-#                     then every verb is gated on what the prefix and the resolved runner already answer
-#                     (box 2, 2026-12-12/13: the run froze on the runtimes, cancelling them cost nothing).
+#                     pinned native through WINEDLLOVERRIDES on every wine call.
+#                     No winetricks verb runs unless --vc-verbs asks for it: the login page renders without any,
+#                     and every verb that does run is gated on what the prefix and the resolved runner already
+#                     answer (cancelling the launcher's own runtime offer costs nothing).
 #   5 launcher        NexonLauncherSetup.exe from Nexon's own CDN, installed silently (this also
 #                     registers the NGS anti-cheat service inside the prefix)
 #   6 finish          mabi.env defaults, then the client folder: the launcher downloads ~16 GB from
@@ -268,7 +216,7 @@ fi
 # ~16 GB of client, ~1.6 GB of wine build, and Nexon's own installer unpacking more on top: a filesystem under
 # 40 GiB free runs dry mid-download, and nothing here can undo that afterwards. This sits outside the interactive
 # branch on purpose: the launcher window's Install button takes the no-terminal path, and a box starting at 39 GiB
-# was warned nothing at all (measured 2026-12-10, HANDOFF-v1.0.11.md defect 3).
+# was warned nothing at all (measured 2026-12-10, notes/HANDOFF-v1.0.11.md defect 3).
 free_kb=$(df -Pk "$GAMEDIR" 2>/dev/null | awk 'NR==2 {print $4}')
 if [ -n "$free_kb" ] && [ "$free_kb" -lt 41943040 ]; then
   printf '  ..    %s free on the filesystem holding %s -- the client alone is ~16 GB\n' \
@@ -413,7 +361,7 @@ wt_run() { # wt_run <verbs...> - winetricks, unattended, and bounded
   # inside the prefix the same record reads `C:\windows\temp\wt\vcrun2015\`.
   # The timeout is not a nicety either: a verb that stops answering never starts answering again, and the
   # field shape of a stuck runtime installer is the launcher's own dxwsetup step -- 48 minutes parked in
-  # ntsync_schedule with three sockets open, PLAY frozen behind it (box 2, 2026-12-10; dev_notes.md,
+  # ntsync_schedule with three sockets open, PLAY frozen behind it (box 2, 2026-12-10; notes/dev_notes.md,
   # "the redist step"). 600 s is generous for a legitimate verb (vcrun2015 runs two msiexec installs; the
   # corefonts cabs are a couple of MB) and still cannot hold an install hostage. -k 30 leaves winetricks
   # 30 s to clean up after SIGTERM; MABI_WT_TIMEOUT overrides the bound for a box behind a proxy.
@@ -970,7 +918,7 @@ if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x8
   ok "identity: $RUNNER_NAME reads the HKLM\\Software\\Wine\\Identity keys (patched build)"
 else
   note "identity: $RUNNER_NAME has no identity patch, so the client sees this box's real hostname, MACs, disks and SMBIOS"
-  fix "build/wine12-h1.sh builds the patched default (wine-12.0rc1-h4); see STATUS.md for why it matters"
+  fix "build/wine12-h1.sh builds the patched default (wine-12.0rc1-h4); see notes/STATUS.md for why it matters"
 fi
 # The firmware-table override is a second patch, in a different component: a build can carry one and not the
 # other, and from outside the only difference is what a probe answers, so check both markers. Measured: h2 has
@@ -1095,7 +1043,7 @@ else
       mkdir -p "$PREFIX/drive_c/windows/tmp"
       cp "$r" "$PREFIX/drive_c/windows/tmp/fixup.reg" || continue
       # The output goes nowhere in the old form, so a box where the import failed showed only "none imported"
-      # and the next person had to reproduce it blind (measured 2026-12-10, HANDOFF-v1.0.11.md §1: a second
+      # and the next person had to reproduce it blind (measured 2026-12-10, notes/HANDOFF-v1.0.11.md §1: a second
       # machine reported this FAIL and nothing about why). reg import is silent when it parses, so anything it
       # prints is the reason.
       err=$(wine_run reg import 'C:\windows\tmp\fixup.reg' 2>&1); rc=$?
@@ -1176,7 +1124,7 @@ fi
 # default_pfx carries none), so seeding a prefix is not enough: a fresh prefix here had an empty
 # drive_c/windows/Fonts while the verified prefix holds 20 symlinks into the build's
 # files/share/{fonts,wine/fonts}. For the launcher that is not cosmetic. Measured 2026-12-09 by
-# prefix bisection (STATUS.md, 12-09): delete 14 font links from a prefix whose login page paints and
+# prefix bisection (notes/STATUS.md, 12-09): delete 14 font links from a prefix whose login page paints and
 # it renders nothing (mean 29, peak 255, 0 bright pixels in the page band, frame stuck at its 648 px
 # minimum); put exactly those links back and the dead prefix paints again. Two things follow.
 # (1) Both builds have to be searched: our hardened runner ships 6 TTFs under
@@ -1185,7 +1133,7 @@ fi
 # (2) The face has to *be* the family the page names - renaming Liberation/Noto files to arial.ttf or
 # malgun.ttf does nothing, because matching reads the family name stored inside the font file. So link
 # what the box already has, and never bundle Microsoft's fonts ourselves.
-# The families the login page must be able to answer, from the measurements: arm T in STATUS.md paints with
+# The families the login page must be able to answer, from the measurements: arm T in notes/STATUS.md paints with
 # the first list present and the second absent, and the clean-room install paints with exactly the first
 # list installed by winetricks corefonts. The second list is what a Korean-locale page would want, so its
 # absence is a note and never a failure.
@@ -1311,7 +1259,7 @@ else
   miss=$(missing_faces)
   # A prefix that cannot answer Arial / Times New Roman / Courier New / Georgia by family name draws a blank
   # login page: 0 bright pixels in the page band, a frame stuck at its minimum height. Put those faces back
-  # into the very same prefix and it paints again (measured 2026-12-09, arms M/P/S/T/V3 in STATUS.md). Our
+  # into the very same prefix and it paints again (measured 2026-12-09, arms M/P/S/T/V3 in notes/STATUS.md). Our
   # runner folds DXVK in, so no second build is normally downloaded here, and our runner ships none of those
   # faces. Recourse, least invasive first: (1) link from any build already sitting in the runners folder
   # that carries them; (2) winetricks' corefonts verb, which downloads Microsoft's own packages on this
@@ -1437,7 +1385,7 @@ fi
 #    (ucrtbase, msvcp1*, vcruntime1*, vccorlib1*, concrt*, msvcrt*, comctl32, ntdll, vulkan-1,
 #    d3dcompiler_*, d3dx*, xinput*) back to *builtin* on every launch instead. Mabinogi.exe itself wants
 #    d3dx9/XAudio, so --vc-verbs stays available.
-#  - Box 2, 2026-12-12/13 report (dev_notes.md, "the redist step"): the install froze with the DirectX and
+#  - Box 2, 2026-12-12/13 report (notes/dev_notes.md, "the redist step"): the install froze with the DirectX and
 #    VC++ runtimes being offered, and cancelling them cost nothing because every name was already answered in
 #    the prefix -- there, `wine redist\vc2010\vcredist_x86.exe /install /quiet /norestart` exits 0 in ~2 s and
 #    writes nothing at all. Measured on this prefix the same way, 2026-12-13: system32/msvcr100.dll is a link
@@ -1588,7 +1536,7 @@ else
 fi
 # "Answered by a Wine builtin" is not always enough for the *guarded* client image, which is what
 # core/fetch_directx.sh exists for -- it unpacks Microsoft's own June-2010 redist into both arch trees and pins
-# native, with no verb and no msiexec anywhere (dev_notes.md 2026-12-10: DXSETUP.exe exits 247 having installed
+# native, with no verb and no msiexec anywhere (notes/dev_notes.md 2026-12-10: DXSETUP.exe exits 247 having installed
 # nothing, and d3dcsx_43 is the one name in that pack with no Wine builtin at all).
 if [ "$builtin_hint" = 1 ]; then
   note "  names answered by a Wine builtin above resolve, but a guarded import can still reject them: if PLAY"
@@ -1749,7 +1697,7 @@ fi
 
 # A 2 GiB card driving a 1080p panel is not hypothetical, it is box 3: five `Xid 13 ... Class 0000b097` faults
 # on a compute channel in nine minutes at 1920x1080, and two full playing sessions at a clamped pixel count with
-# the same runner, driver and DXVK build (notes-mabi-gpu-xid13.md, 2026-12-12 sections 1, 2 and 12). The preset
+# the same runner, driver and DXVK build (notes/notes-mabi-gpu-xid13.md, 2026-12-12 sections 1, 2 and 12). The preset
 # itself is core/start_mabi.sh's `options lowgpu`; all the installer decides is whether it is wanted, because
 # this is the one moment a new user has no idea their card is small. The values are written on the first `play`,
 # not here: Client.exe rewrites this whole option key when it exits, so an install-time write can be lost before
@@ -1907,7 +1855,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
   exit 0
 fi
 # An install that printed a FAIL line must not report success. The launcher window reads the exit code, and a
-# fresh install was showing "installed" next to two FAILs (HANDOFF-v1.0.11.md defect 1): PROBLEMS was only
+# fresh install was showing "installed" next to two FAILs (notes/HANDOFF-v1.0.11.md defect 1): PROBLEMS was only
 # honoured under --check. Any FAIL in install mode is now a non-zero exit with a pointer to --check.
 if [ "${ANY_BAD:-0}" = 1 ]; then
   printf '\nsetup finished, but something above reported FAIL -- re-run with --check for the list\n' >&2

@@ -10,7 +10,7 @@
 #   --no-pin         place the files but leave HKCU\...\DllOverrides alone
 #   --revert         undo exactly what this script wrote, from the manifest it left in the prefix
 #
-# Why this exists. Measured 2026-12-09 on the second box (dev_notes.md, "the redist step"): the launcher
+# Why this exists. Measured 2026-12-09 on the second box (notes/dev_notes.md, "the redist step"): the launcher
 # finishes the client download and then runs its own runtime step --
 #     nexon_agent.exe install  ->  cmd.exe /c "...\redist\directx\dxwesetup.exe"
 # That web installer never finished there: it sat in ntsync_schedule with three sockets open for 48 minutes.
