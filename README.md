@@ -152,3 +152,4 @@ then report a one-off.
 - `core/README.md` — the reference: installer stages, dll pinning, identity design, the failure table.
 - `notes/` — working notes and measurement logs.
 - `docs/guide.md` — the player-facing guide (install, settings, troubleshooting, distro choice).
+- `docs/linux-list.csv` — the tested and failed configuration list (the data behind the guide's sheet).

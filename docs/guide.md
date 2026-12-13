@@ -144,6 +144,8 @@ Older GPU or low RAM: cap the frame rate at 60 and use the `lowgpu` preset. Anyt
 Report on [GitHub issues](https://github.com/ETomberg391/Mabi-on-Linux/issues) or to me on Discord (Dundell2). For
 anything that broke, attach the file from **Diagnostics → Make report bundle**; for a kick, say how long the session
 lasted. Please include OS and version, GPU and driver version, and your username (or stay anonymous) — that is the
-same information the old compatibility sheet asked for.
+same information the old compatibility sheet asked for. Results go in the Linux Mabinogi List sheet
+([docs on Google](https://docs.google.com/spreadsheets/d/1N1pmebaN5QRPctpX7txTq7X4RONYF2ux337Y6-sQL2k)); a
+plain-text copy of it is `docs/linux-list.csv`.
 
 **Author:** Dundell2 — **Additional credit:** jinwk00
