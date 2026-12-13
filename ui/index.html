@@ -903,14 +903,30 @@ function showTab(name){
   tab=name;
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
   document.querySelectorAll('main section').forEach(s=>s.classList.toggle('on',s.id==='tab-'+name));
-  clearInterval(logTimer); clearInterval(watchTimer);
+  stopTabTimers();
   if(name==='log'){ showLog(); logTimer=setInterval(showLog,4000); }
   if(name==='diag'){ watchPaint(); watchTimer=setInterval(watchPaint,6000); }
 }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 
 state().then(()=>{ runnerShow(); identShow(); });
-setInterval(state,5000);
+
+// One self-rescheduling poll, not a fixed interval, and a slower one while nobody is looking.
+// Every poll is a full `probe`: wine reads the prefix, and even after the fork hunt in core that is ~0.9 s of CPU.
+// A fixed 5 s tick therefore took close to a fifth of a core away from the game all session, including while the
+// launcher window sat minimised behind it (measured 2026-12-13: 2.9 s per poll, 12 polls a minute). Hidden or
+// unfocused means one poll a minute; the page polls at once again the moment it is visible and focused, and every
+// button re-reads the state itself, so nothing on screen waits on this timer.
+let pollTimer=0,pageFocused=1;
+function stopTabTimers(){ clearInterval(logTimer); clearInterval(watchTimer); logTimer=watchTimer=0; }
+function pollDelay(){ return (document.hidden||!pageFocused)?60000:5000; }
+function schedulePoll(ms){ clearTimeout(pollTimer); pollTimer=setTimeout(pollTick,ms); }
+function pollTick(){ state().finally(()=>schedulePoll(pollDelay())); }
+function wake(){ state(); showTab(tab); schedulePoll(pollDelay()); }   // tab() restarts the log/diag timers if that tab is open
+addEventListener('focus',()=>{ if(!pageFocused){ pageFocused=1; wake(); } });
+addEventListener('blur',()=>{ pageFocused=0; stopTabTimers(); schedulePoll(pollDelay()); });
+document.addEventListener('visibilitychange',()=>{ if(document.hidden){ stopTabTimers(); } else if(pageFocused) wake(); schedulePoll(pollDelay()); });
+schedulePoll(pollDelay());
 </script>
 </body>
 </html>

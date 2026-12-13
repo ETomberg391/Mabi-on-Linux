@@ -160,6 +160,10 @@ nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi
 - **Long jobs.** `install` starts the installer detached, writes its pid to `$GAMEDIR/logs/web/jobpid` and its
   output to `…/web/install.log`; the page polls `job` and streams the log, so the window stays responsive
   through a 20-minute install and the exit status lands in `jobexit`.
+- **Refresh.** The panel's numbers all come from one `start_mabi.sh probe`, and a probe reads the prefix through
+  Wine. The page asks for one about every 6 s while its window is focused, and once a minute while it is minimised
+  or behind another window -- an unfocused launcher deliberately does not spend that CPU next to a running game.
+  Clicking the window reads again at once, and every button re-reads after itself.
 - **Two windows of their own.** *Check everything* and *Install / repair* do not write into the page; each opens
   its own modal. The report window answers with a verdict (nothing missing / N notes / N problems), the findings
   grouped by the installer's six stages, and, when something has to be done by hand, the exact command behind a

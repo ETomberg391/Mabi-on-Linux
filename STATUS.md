@@ -3850,3 +3850,53 @@ the buttons swapped back; the `options cheap` → `options restore` round trip l
 Housekeeping: the test identity `identities/audit2.env` is deleted, and `.mabi-lowgpu-pending` /
 `.mabi-lowgpu-applied` are now gitignored — they are this box's game-option state, not source. One v1.0.28 window
 is left open on :41777.
+
+## 2026-12-13 (later) — what the launcher costs to run, measured and cut
+
+The behaviour walkthrough said nothing about cost, so the launcher was measured next: what one status read costs,
+how often the page asks for one, and what that adds up to while a game is playing.
+
+Before, on this box (session stopped):
+
+| measurement | value |
+|---|---|
+| `start_mabi.sh probe` | 2.6-3.2 s real, ~1.2 s CPU, **1680 `execve`s** |
+| where they came from | **1321 `readlink`**, all inside `link_runner_dlls`: one `readlink -f` per builtin dll, per arch, on *every* command |
+| | 64 `md5sum` + 66 `cut` (the d3d pin comparison) |
+| `/cgi-bin/mabi-api.sh/state` | 2.0-3.9 s per call |
+| page poll | fixed `setInterval(state,5000)` -- 12 reads a minute forever, ~24 % of one core, including while the window sat minimised behind the game |
+
+Two changes:
+
+1. **`link_runner_dlls` now walks the directory once.** `find "$dir" -maxdepth 1 -type l -printf '%f\t%l\n'` gives
+   each link's stored target in one process; a link already pointing under `$src`, `$src_r` or `$RUNNER` is settled
+   with no fork at all. Only a link that fails that test pays the old `readlink -f` + builtin-marker check, and a
+   correct prefix has none. `~/Games/runners` is itself a symlink (→ `ship-runners`), which is why the unresolved
+   `$RUNNER` prefix is accepted alongside the resolved one -- that is the bug the 2026-12-12 comment describes.
+2. **The page's poll reschedules itself and idles.** `pollTick` → `state().finally(schedulePoll(pollDelay()))`
+   instead of a fixed interval, so a slow probe can never stack; `pollDelay()` is 5 s focused, 60 s while
+   `document.hidden` or unfocused (`focus`/`blur` listeners), and the log/diagnostics tab timers stop while idle.
+   Becoming visible-and-focused again reads immediately.
+
+After (same box):
+
+| measurement | value |
+|---|---|
+| `probe`, prefix idle | 0.20-1.03 s real, **0.13 s CPU**, 376 `execve`s |
+| `probe`, with a session running | 1.00-1.07 s real, ~1.08 s CPU |
+| `state` endpoint | 0.35-1.2 s |
+| page poll | 5 reads in 30 s focused; **1 read in 90 s** blurred (counted by wrapping `api()` in the loaded page) |
+
+So an unfocused launcher went from ~14 s of CPU a minute beside the game to ~1 s, and a focused one from ~24 % of a
+core to ~18 %. The functional test for the rewritten pass was done on the live prefix: `iphlpapi.dll` in
+`syswow64` was pointed at GE-Proton11-16's copy, and the next probe answered `relinked 1 builtin dlls in …/
+syswow64 to …/wine-12.0rc1-h4` with the link back where it belongs; the probe after that said nothing. Probe stdout
+is unchanged (30 key=value lines).
+
+Left alone, on purpose: `install_mabi_debian.sh --check` is 16.2 s (7.3 s CPU, 593 execs, 7 wine spawns) but it is
+a one-off behind its own job window and never blocks the page; the pin comparison still forks 64 `md5sum` + 66
+`cut`, about 0.1 s of the now-0.2 s idle probe.
+
+Shipped as v1.0.29: page script transpiles (31.9 KB, and every top-level region compiles on its own), `bash -n` clean
+on core and the installer, and the running v1.0.29 window reported `pollDelay()` = 60000 with `pageFocused` = 0 after
+a synthetic blur, 5000 again on focus.

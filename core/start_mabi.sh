@@ -262,25 +262,31 @@ GAME_OWNED='d3dx9_43'
 # installer put there is left alone, and dlls that are simply absent are left for Wine to create itself.
 # The GPU set is the exception inside the exception -- see GPU_OWNED below.
 link_runner_dlls() { # link_runner_dlls - repoint builtin dll links that belong to another runner
-    local pair dir arch src src_r dst f target n total=0 name
+    local pair dir arch src src_r dst f target n total=0 name link
     for pair in 'system32 x86_64' 'syswow64 i386'; do
         dir=${pair% *}; arch=${pair#* }
         src=$RUNNER/files/lib/wine/$arch-windows
         [[ -d $src ]] || continue
-        # Compare resolved paths. `~/Games/runners` on this box is itself a symlink (-> ~/Games/ship-runners),
-        # so a link written as $RUNNER/... resolves outside the unresolved $src and the test below matched
-        # nothing: measured 2026-12-12, the pass re-linked all 1318 builtin links on *every* command, 7.4 s of
-        # system time inside each 5 s page poll, and it kept doing it to a prefix that was already correct.
-        # Resolving $src once makes a warm prefix a no-op and still repoints a genuine foreign-runner link.
         src_r=$(readlink -f "$src")
         dir=$PREFIX/drive_c/windows/$dir
         [[ -d $dir ]] || continue
+        # One find over the directory instead of one readlink per link. Measured 2026-12-13: the per-link form
+        # forked 1321 readlinks inside every command -- probe and play included -- and that pass alone was 2 s of
+        # the 3 s each 5 s page poll cost. %l prints the link's stored target, which settles the overwhelmingly
+        # common case (the link already points at this runner) without resolving anything. Only a link that fails
+        # that test pays the readlink -f, and on a prefix that is already correct there are none.
+        local -A stored=()
+        while IFS=$'\t' read -r name link; do stored[$name]=$link; done \
+            < <(find "$dir" -maxdepth 1 -type l -printf '%f\t%l\n' 2>/dev/null)
         n=0
         for f in "$src"/*; do
             [[ $f == *.dll || $f == *.sys || $f == *.exe ]] || continue
             name=${f##*/}
             dst=$dir/$name
-            if [[ -L $dst ]]; then
+            if [[ -n ${stored[$name]+set} ]]; then
+                case ${stored[$name]} in
+                    "$src"/*|"$src_r"/*|"$RUNNER"/*) continue ;;
+                esac
                 target=$(readlink -f "$dst")
                 [[ $target == "$src_r"/* ]] && continue
                 # Proton's DXVK/vkd3d images carry the builtin marker too (measured: GE-Proton11-16's
