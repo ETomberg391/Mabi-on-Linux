@@ -18,7 +18,12 @@
 #   ./install_mabi_debian.sh --client DIR    where the ~16 GB client lives (asked if not given)
 #   ./install_mabi_debian.sh --check         report what is missing, change nothing, exit non-zero
 #   ./install_mabi_debian.sh --no-run        set everything up but do not launch
-#   ./install_mabi_debian.sh --vc-verbs    apply the VC++/XAudio winetricks verbs (off by default)
+#   ./install_mabi_debian.sh --vc-verbs    apply the VC++/XAudio winetricks verbs (off by default; even when
+#                                            asked, a verb is skipped when the prefix or the resolved runner
+#                                            already answers every name it would place, and any verb that does
+#                                            run is bounded by timeout)
+#   ./install_mabi_debian.sh --fonts       re-download the Microsoft font faces from Microsoft and refresh
+#                                            both <game dir>/cache/fonts and the prefix from them
 #   ./install_mabi_debian.sh --skeleton FILE
 #                                            build the prefix by unpacking this verified prefix
 #                                            skeleton (default: dist/pfx-skeleton.tar.zst, used when
@@ -103,7 +108,9 @@
 #                     tool would start from) and booted with that build's wine -- no python needed.
 #                     Then the DXVK/vkd3d/nvapi/ICU dlls are copied into system32 AND syswow64 and
 #                     pinned native through WINEDLLOVERRIDES on every wine call. No winetricks verb
-#                     runs unless --vc-verbs asks for it: the login page renders without any.
+#                     runs unless --vc-verbs asks for it: the login page renders without any, and even
+#                     then every verb is gated on what the prefix and the resolved runner already answer
+#                     (box 2, 2026-12-12/13: the run froze on the runtimes, cancelling them cost nothing).
 #   5 launcher        NexonLauncherSetup.exe from Nexon's own CDN, installed silently (this also
 #                     registers the NGS anti-cheat service inside the prefix)
 #   6 finish          mabi.env defaults, then the client folder: the launcher downloads ~16 GB from
@@ -154,6 +161,7 @@ SKIP_LAUNCHER=0
 RUN_AT_END=1
 CHECK_ONLY=0
 VC_VERBS=0
+FONT_FORCE=0
 CLIENT_DIR=''
 DIR_GIVEN=0
 
@@ -239,6 +247,7 @@ while [ $# -gt 0 ]; do
     --check)          CHECK_ONLY=1; RUN_AT_END=0; shift ;;
     --no-run)         RUN_AT_END=0; shift ;;
     --vc-verbs)       VC_VERBS=1; shift ;;
+    --fonts)          FONT_FORCE=1; shift ;;
     -h|--help)        awk 'NR>1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *)                die "unknown option $1 (try --help)" ;;
   esac
@@ -393,7 +402,8 @@ wine_run() { # wine_run <args...> - output readable
     __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia __VK_LAYER_NV_optimus=NVIDIA_only \
     "$WINE" "$@"
 }
-wt_run() { # wt_run <verbs...> - winetricks, unattended
+WT_TIMEOUT=${MABI_WT_TIMEOUT:-600}
+wt_run() { # wt_run <verbs...> - winetricks, unattended, and bounded
   # -q is not cosmetic: it sets W_OPT_UNATTENDED, which is what makes the vcrun verbs expand their
   # ${W_OPT_UNATTENDED:+/q} - without it msiexec and the redistributor bundles run interactively and
   # put eight "installing Visual C++ ..." windows on the desktop, where they sit until someone clicks.
@@ -401,8 +411,14 @@ wt_run() { # wt_run <verbs...> - winetricks, unattended
   # as that package's InstallSource/LastUsedSource, so the host default leaves
   # `Z:\home\<user>\.cache\winetricks\vcrun2015\` in the registry for anything reading the machine;
   # inside the prefix the same record reads `C:\windows\temp\wt\vcrun2015\`.
+  # The timeout is not a nicety either: a verb that stops answering never starts answering again, and the
+  # field shape of a stuck runtime installer is the launcher's own dxwsetup step -- 48 minutes parked in
+  # ntsync_schedule with three sockets open, PLAY frozen behind it (box 2, 2026-12-10; dev_notes.md,
+  # "the redist step"). 600 s is generous for a legitimate verb (vcrun2015 runs two msiexec installs; the
+  # corefonts cabs are a couple of MB) and still cannot hold an install hostage. -k 30 leaves winetricks
+  # 30 s to clean up after SIGTERM; MABI_WT_TIMEOUT overrides the bound for a box behind a proxy.
   WINEPREFIX="$PREFIX" WINE="$WINE" WINETRICKS_SUPER_QUIET=1 WINEDEBUG=-all \
-    W_CACHE="$PREFIX/drive_c/windows/temp/wt" "$WINETRICKS" -q "$@"
+    W_CACHE="$PREFIX/drive_c/windows/temp/wt" timeout -k 30 "$WT_TIMEOUT" "$WINETRICKS" -q "$@"
 }
 
 pfx_settle() { # pfx_settle - wineserver writes the registries when its clients let it go, so a
@@ -1176,17 +1192,62 @@ fi
 MS_FACES='arial.ttf arialbd.ttf cour.ttf courbd.ttf georgia.ttf times.ttf'
 CJK_FACES='lucon.ttf micross.ttf malgun.ttf msgothic.ttc msyh.ttf msyhbd.ttf nirmala.ttf simsun.ttc'
 fonts_linked=0
-missing_faces() { # missing_faces - the required Microsoft-named families this prefix cannot satisfy
+# The durable font cache. What the prefix ends up holding is normally a *link into a runner build*: on this
+# box drive_c/windows/Fonts/arial.ttf -> ~/Games/runners/GE-Proton11-16-x86_64/files/share/wine/fonts/arial.ttf
+# (measured 2026-12-13, 542 entries, every required face a link). Re-pin or remove that build and the links
+# dangle while the file names stay -- core/start_mabi.sh fonts_stale is exactly that record ("528 font files
+# and still a blank login page"). And the step that pays for the faces is a winetricks corefonts run against
+# Microsoft, so losing them costs a download on every repair run. A real file under the game folder survives
+# both. $GAMEDIR/cache/ is already where the cabinets come down (core/fetch_corefonts.sh defaults
+# WINETRICKS_DOWNLOADS to $PREFIX/../cache/winetricks), so the faces sit beside the cabs they came out of.
+# The gap worth stating instead of papering over: core/start_mabi.sh font_src searches
+# $GPU_BUILD/files/share/{fonts,fonts/alt,wine/fonts}, the same three under $RUNNER,
+# $HOME/Games/runners/*/files/share/fonts, $HOME/Games/build/*/runners/*/files/share/fonts and
+# $HOME/Games/*/pfx/drive_c/windows/Fonts -- it does *not* search */cache/fonts. start_mabi.sh is not this
+# script's file to edit, so what a later `play` can find for a *second* prefix is the face this step copies
+# into that prefix's own Fonts tree (which the last glob does search), and this cache is what *this* script
+# reuses -- its own copy of that search list looks in every ~/Games/*/cache/fonts, as font_cache_src shows.
+FONT_CACHE=$GAMEDIR/cache/fonts
+face_ok() { # face_ok <path> -> 0 only for a face this box can actually read. -f follows a symlink and -s
+  # demands bytes on the far side, so a dangling link fails: treating `-L` as good enough is the mistake
+  # core/start_mabi.sh fonts_stale documents.
+  [ -f "$1" ] && [ -s "$1" ]
+}
+font_cache_src() { # font_cache_src <face> -> a copy this box already fetched: this folder's cache first, then
+  # any other game folder's, so a second install under ~/Games never pays for the faces twice.
+  local d hit
+  for d in "$FONT_CACHE" "$HOME_DIR"/Games/*/cache/fonts; do
+    hit=$d/$1
+    face_ok "$hit" && { printf '%s' "$hit"; return 0; }
+  done
+  return 1
+}
+cache_faces() { # cache_faces -> how many faces were written into $FONT_CACHE. cp follows the prefix's link,
+  # which is the whole point: the cache stores a real file, not another link into a build that can move.
+  local n src dst k=0
+  mkdir -p "$FONT_CACHE" 2>/dev/null || { printf '0'; return 0; }
+  for n in $MS_FACES $CJK_FACES; do
+    src=$PREFIX/drive_c/windows/Fonts/$n
+    face_ok "$src" || continue
+    dst=$FONT_CACHE/$n
+    if [ "$FONT_FORCE" = 1 ] || ! face_ok "$dst"; then
+      cp -f --remove-destination "$src" "$dst" 2>/dev/null && k=$((k + 1))
+    fi
+  done
+  printf '%s' "$k"
+}
+missing_faces() { # missing_faces - the required Microsoft-named families this prefix cannot satisfy.
+  # face_ok, not `-e || -L`: a link into a runner build that is gone answers no family at all.
   local f miss=''
   for f in $MS_FACES; do
-    { [ -e "$PREFIX/drive_c/windows/Fonts/$f" ] || [ -L "$PREFIX/drive_c/windows/Fonts/$f" ]; } || miss+=" $f"
+    face_ok "$PREFIX/drive_c/windows/Fonts/$f" || miss+=" $f"
   done
   printf '%s' "$miss"
 }
 missing_cjk() { # missing_cjk - the optional CJK/Korean faces, reported but never required
   local f miss=''
   for f in $CJK_FACES; do
-    { [ -e "$PREFIX/drive_c/windows/Fonts/$f" ] || [ -L "$PREFIX/drive_c/windows/Fonts/$f" ]; } || miss+=" $f"
+    face_ok "$PREFIX/drive_c/windows/Fonts/$f" || miss+=" $f"
   done
   printf '%s' "$miss"
 }
@@ -1196,12 +1257,20 @@ if [ "$CHECK_ONLY" = 1 ]; then
   cjk=$(missing_cjk)
   if [ -n "$miss" ]; then
     bad "no face in the prefix for the families the login page needs:$miss"
-    fix "WINEPREFIX=$PREFIX $REPO/core/fetch_corefonts.sh <wine-build> fetches them from Microsoft -- a prefix without them opens the login window and draws no text"
+    fix "./core/install_mabi_debian.sh --dir $GAMEDIR --fonts fetches them from Microsoft into $FONT_CACHE and the prefix -- a prefix without them opens the login window and draws no text"
     PROBLEMS=$((PROBLEMS + 1))
   elif [ "$n" = 0 ]; then bad "drive_c/windows/Fonts is empty -- --check does not link fonts, run without --check"
        PROBLEMS=$((PROBLEMS + 1))
   elif [ -n "$cjk" ]; then ok "drive_c/windows/Fonts populated ($n entries, required faces present; no CJK face:$cjk)"
   else ok "drive_c/windows/Fonts populated ($n entries, every Microsoft-named face present)"; fi
+  # and what the *next* run would have to pay for: a cp out of the cache, or a download from Microsoft.
+  cached=0
+  for f in $MS_FACES $CJK_FACES; do face_ok "$FONT_CACHE/$f" && cached=$((cached + 1)); done
+  if [ "$cached" -gt 0 ]; then
+    ok "font cache $FONT_CACHE holds $cached already-fetched face(s) -- a repair or a second prefix copies from there, no download"
+  else
+    note "no fetched face is cached under $FONT_CACHE yet -- the first download writes it, --fonts re-creates it"
+  fi
   # The files are only half of it (2026-12-10): the family names also have to be registered, and Wine registers
   # every face of the host under \??\unix\... paths, which this prefix has no device for (dosdevices/z: is
   # deleted on purpose). Measured: 682 host-path entries and 0 C:\windows\Fonts entries in a prefix that drew
@@ -1226,8 +1295,10 @@ else
       for f in "$d"/*; do
         case ${f##*.} in ttf|ttc|otf) ;; *) continue ;; esac
         dst="$PREFIX/drive_c/windows/Fonts/${f##*/}"
-        if [ -e "$dst" ] || [ -L "$dst" ]; then continue; fi
-        ln -s "$f" "$dst" && fonts_linked=$((fonts_linked + 1))
+        face_ok "$dst" && continue
+        # -sf: a link whose target is gone is not an answer, and plain ln refuses to replace the name it
+        # left behind -- which is how a prefix kept 528 dead links and a blank login page (start_mabi.sh fonts_stale).
+        ln -sfn "$f" "$dst" && fonts_linked=$((fonts_linked + 1))
       done
     done
   }
@@ -1253,20 +1324,54 @@ else
     miss=$(missing_faces)
     [ -z "$miss" ] && ok "took the Microsoft-named faces from a build already in $RUNNERS"
   fi
-  if [ -n "$miss" ]; then
-    note "no build on this box carries:$miss -- fetching the core fonts from Microsoft (winetricks corefonts, on this machine, under Microsoft's EULA)"
-    if WINEPREFIX="$PREFIX" "$REPO/core/fetch_corefonts.sh" "$RUNNER" >"$LOGS/corefonts.log" 2>&1; then
-      ok "Microsoft core fonts installed into the prefix"
-    else
-      bad "the core-font download failed -- $LOGS/corefonts.log ends:"; tail -4 "$LOGS/corefonts.log" | sed 's/^/    /'
+  # The cache before the network: this folder keeps a real copy of every face it has already paid for, so a
+  # repair run -- or a prefix whose faces were links into a build that has since moved -- costs a cp and no
+  # download. --fonts skips this step on purpose: the flag exists for a cache that is not to be trusted.
+  if [ -n "$miss" ] && [ "$FONT_FORCE" = 0 ]; then
+    fromcache=''
+    for f in $MS_FACES $CJK_FACES; do
+      case " $miss " in *" $f "*) continue ;; esac
+      src=$(font_cache_src "$f") || continue
+      cp -f --remove-destination "$src" "$PREFIX/drive_c/windows/Fonts/$f" && fromcache="${fromcache:+$fromcache }$f"
+    done
+    if [ -n "$fromcache" ]; then
+      ok "took $fromcache from the font cache in $FONT_CACHE -- no download"
+      miss=$(missing_faces)
     fi
-    miss=$(missing_faces)
+  fi
+  if [ -n "$miss" ] || [ "$FONT_FORCE" = 1 ]; then
+    if [ ! -x "$REPO/core/fetch_corefonts.sh" ]; then
+      bad "no build on this box carries:$miss and $REPO/core/fetch_corefonts.sh is not here to fetch them"
+    else
+      if [ "$FONT_FORCE" = 1 ]; then
+        note "--fonts -- re-fetching the faces from Microsoft, whether or not this box already has them"
+      else
+        note "no build on this box carries:$miss -- fetching the core fonts from Microsoft (winetricks corefonts, on this machine, under Microsoft's EULA)"
+      fi
+      rc=0
+      timeout -k 30 "$WT_TIMEOUT" env WINEPREFIX="$PREFIX" "$REPO/core/fetch_corefonts.sh" "$RUNNER" >"$LOGS/corefonts.log" 2>&1 || rc=$?
+      case $rc in
+        0) ok "Microsoft core fonts installed into the prefix" ;;
+        124|137|143)
+          bad "the core-font fetch hit the ${WT_TIMEOUT}s bound (rc=$rc) -- $LOGS/corefonts.log ends:"
+          tail -4 "$LOGS/corefonts.log" | sed 's/^/    /'
+          fix "retry the fetch alone, still bounded: timeout -k 30 $WT_TIMEOUT env WINEPREFIX=$PREFIX $REPO/core/fetch_corefonts.sh $RUNNER   (MABI_WT_TIMEOUT=<s> raises the bound)"
+          ;;
+        *) bad "the core-font download failed (rc=$rc) -- $LOGS/corefonts.log ends:"
+           tail -4 "$LOGS/corefonts.log" | sed 's/^/    /' ;;
+      esac
+      miss=$(missing_faces)
+    fi
   fi
   if [ -n "$miss" ]; then
     bad "still no face for:$miss"
     fix "WINEPREFIX=$PREFIX $REPO/core/fetch_corefonts.sh $RUNNER   -- the login page names those families and draws no text without them"
     PROBLEMS=$((PROBLEMS + 1))
   fi
+  # Keep what was paid for: whatever the prefix holds now goes into the durable cache, so the next install in
+  # this folder -- or a repair after a runner re-pin broke every font link -- does not go back to Microsoft.
+  ncp=$(cache_faces)
+  [ "${ncp:-0}" -gt 0 ] && ok "cached $ncp face(s) in $FONT_CACHE -- a repair or a second prefix copies from there instead of downloading"
   cjk=$(missing_cjk)
   [ -n "$cjk" ] && note "no CJK face yet:$cjk -- the page paints without them, but Korean text falls back to them"
   # Same finding, applied rather than reported: if the registry font table still points at host paths, import
@@ -1323,38 +1428,172 @@ elif [ -n "$linked" ]; then
 else
   ok "d3d dlls already ${GPU##*/}'s copies in both arch trees ($(cat "$GPU/files/lib/wine/dxvk/version" 2>/dev/null))"
 fi
-# The VC++/XAudio verbs are opt-in. The only prefix on this box that reaches the launcher's login page
-# (built by the tarball's own Proton tool) has no winetricks.log, while every prefix carrying these
-# verbs dies the same way: the launcher's Electron coreapp takes a 4 MiB stack overflow (0xc00000fd)
-# right after its version line. The verbs drop Microsoft's UCRT/MSVCP copies into the prefix, and
-# Proton's config_info forces exactly that family (ucrtbase, msvcp1*, vcruntime1*, vccorlib1*,
-# concrt*, msvcrt*, comctl32, ntdll, vulkan-1, d3dcompiler_*, d3dx*, xinput*) back to *builtin* on
-# every launch instead. Mabinogi.exe itself wants d3dx9/XAudio, so --vc-verbs stays available.
+# The VC++/XAudio verbs are opt-in, and when they are asked for, each verb is gated on what this prefix
+# already answers. Two sets of measurements both point the same way -- against running them.
+#  - The only prefix on this box that reaches the launcher's login page (built by the tarball's own Proton
+#    tool) has no winetricks.log, while every prefix carrying these verbs dies the same way: the launcher's
+#    Electron coreapp takes a 4 MiB stack overflow (0xc00000fd) right after its version line. The verbs drop
+#    Microsoft's UCRT/MSVCP copies into the prefix, and Proton's config_info forces exactly that family
+#    (ucrtbase, msvcp1*, vcruntime1*, vccorlib1*, concrt*, msvcrt*, comctl32, ntdll, vulkan-1,
+#    d3dcompiler_*, d3dx*, xinput*) back to *builtin* on every launch instead. Mabinogi.exe itself wants
+#    d3dx9/XAudio, so --vc-verbs stays available.
+#  - Box 2, 2026-12-12/13 report (dev_notes.md, "the redist step"): the install froze with the DirectX and
+#    VC++ runtimes being offered, and cancelling them cost nothing because every name was already answered in
+#    the prefix -- there, `wine redist\vc2010\vcredist_x86.exe /install /quiet /norestart` exits 0 in ~2 s and
+#    writes nothing at all. Measured on this prefix the same way, 2026-12-13: system32/msvcr100.dll is a link
+#    into the runner (files/lib/wine/x86_64-windows/msvcr100.dll, 86 B of Wine builtin) and system32/msvcp100.dll
+#    is a real Microsoft copy, 608 080 B, left behind by an older verb run. On a prefix like that the verbs buy
+#    a freeze and nothing else.
+# So the question asked before each verb is: is there a name this verb would place that nothing here answers?
+# A name counts as answered when the prefix holds the resolved runner's own copy (md5 -- the same test the VC++
+# re-pin below and start_mabi.sh runtime_stale use), or a real Microsoft copy, or a Wine builtin (classified by
+# content, as core/fetch_directx.sh and start_mabi.sh game_dll_stale do: the PE carries "Wine builtin DLL"), or
+# when only the prefix lacks it and the runner ships it -- that is what the seed laid down and what every
+# `play` re-pins. A name is also answered when only one arch tree carries it and the build ships no file of
+# that name for the other arch at all (vcruntime140_1.dll is such a name: measured 2026-12-13, this prefix has
+# the runner's x86_64 copy in system32 and no i386 copy exists in wine-12.0rc1-h4 -- no 32-bit import can ask
+# for it, so the redist verb would place nothing there either). Anything else -- a name neither arch answers,
+# or a file matching none of those descriptions -- is a gap, and only then does the verb run, bounded by
+# timeout in wt_run.
 VERBS='vcrun2010 vcrun2012 vcrun2013 vcrun2015 d3dcompiler_43 d3dx9'
-if [ "$VC_VERBS" = 0 ]; then
-  ok "no winetricks verbs (the verified prefix carries none; --vc-verbs adds them)"
-elif [ "$CHECK_ONLY" = 1 ]; then
-  # --check must not download or install anything: the prefix's own winetricks.log says which
-  # verbs it already has.
-  for verb in $VERBS; do
-    if grep -qx "$verb" "$PREFIX/winetricks.log" 2>/dev/null; then ok "winetricks $verb (already applied)";
-    else bad "winetricks $verb not applied to $PREFIX"; PROBLEMS=$((PROBLEMS+1)); fi
+verb_dlls() { # verb_dlls <verb> -> the dll base names that verb places (winetricks master: vcrun2010 ->
+  # msvcr100, vcrun2012 -> msvcr110, vcrun2013 -> msvcr120, vcrun2015 -> the 2014 redist's set,
+  # d3dcompiler_43 -> one name, d3dx9 -> the June-2010 d3dx9_24..43 series). msvcp100 rides with vcrun2010
+  # because that is the pair the 2010 redistributable installs.
+  case $1 in
+    vcrun2010)      printf 'msvcr100 msvcp100' ;;
+    vcrun2012)      printf 'msvcr110 msvcp110' ;;
+    vcrun2013)      printf 'msvcr120 msvcp120' ;;
+    vcrun2015)      printf 'ucrtbase vcruntime140 vcruntime140_1 msvcp140 vccorlib140 concrt140' ;;
+    d3dcompiler_43) printf 'd3dcompiler_43' ;;
+    d3dx9)          printf 'd3dx9_%s ' $(seq 24 43) ;;
+    *)              printf '' ;;
+  esac
+}
+dll_state() { # dll_state <archdir> <arch> <dll> -> how this prefix answers one name in one tree:
+  # runner | MS | builtin | seed (the build ships it, the prefix does not) | absent | other <bytes>
+  local archdir=$1 arch=$2 dll=$3
+  local f=$PREFIX/drive_c/windows/$archdir/$dll.dll
+  local src=$RUNNER/files/lib/wine/$arch-windows/$dll.dll
+  if [ ! -e "$f" ]; then
+    [ -f "$src" ] && printf 'seed' || printf 'absent'
+    return
+  fi
+  if [ -f "$src" ] && [ "$(md5sum "$f" 2>/dev/null | cut -d' ' -f1)" = "$(md5sum "$src" | cut -d' ' -f1)" ]; then
+    printf 'runner'; return
+  fi
+  LC_ALL=C grep -qa 'Microsoft Corporation' "$f" 2>/dev/null && { printf 'MS'; return; }
+  LC_ALL=C grep -qa 'Wine builtin DLL' "$f" 2>/dev/null && { printf 'builtin'; return; }
+  printf 'other %sB' "$(stat -c '%s' "$f" 2>/dev/null)"
+}
+shorten() { # shorten <name list> - keep one evidence line readable for the 20-name d3dx9 verb
+  local arr=($1)
+  if [ "${#arr[@]}" -le 5 ]; then printf '%s' "$1"
+  else printf '%s %s %s (+%d more)' "${arr[0]}" "${arr[1]}" "${arr[2]}" "$((${#arr[@]} - 3))"; fi
+}
+verb_gate() { # verb_gate <verb> -> exit 0 with the evidence when every name the verb places is already
+  # answered here; exit 1 with the gap (name plus both trees' state) when it is not.
+  local verb=$1 dll s32 sw ev='' gap='' g_runner='' g_ms='' g_builtin='' g_seed='' g_mixed='' g_arch=''
+  for dll in $(verb_dlls "$verb"); do
+    s32=$(dll_state system32 x86_64 "$dll")
+    sw=$(dll_state syswow64 i386 "$dll")
+    # A file that is neither the build's copy nor a Microsoft copy nor a Wine builtin is a gap wherever it
+    # sits: something else wrote there, and replacing it is the one thing the verb is good for.
+    case " $s32 $sw " in
+      *other*) gap="${gap:+$gap,}$dll(system32=$s32 syswow64=$sw)"; continue ;;
+    esac
+    # `absent` already means "not in the prefix and not in the resolved build for that arch", so an arch with
+    # no such file anywhere on the box is not a hole to fill: the verb cannot place a file it has no copy of
+    # either. Only a name both arches come up empty on is a gap.
+    case "$s32/$sw" in
+      absent/absent) gap="${gap:+$gap,}$dll(system32=absent syswow64=absent)"; continue ;;
+      absent/*)      g_arch="${g_arch:+$g_arch,}$dll(system32=absent syswow64=$sw)"; continue ;;
+      */absent)      g_arch="${g_arch:+$g_arch,}$dll(system32=$s32 syswow64=absent)"; continue ;;
+    esac
+    case $s32/$sw in
+      runner/runner)   g_runner="${g_runner:+$g_runner }$dll" ;;
+      MS/MS)           g_ms="${g_ms:+$g_ms }$dll" ;;
+      builtin/builtin) g_builtin="${g_builtin:+$g_builtin }$dll" ;;
+      seed/seed)       g_seed="${g_seed:+$g_seed }$dll" ;;
+      *)               g_mixed="${g_mixed:+$g_mixed,}$dll(system32=$s32 syswow64=$sw)" ;;
+    esac
   done
+  if [ -n "$gap" ]; then printf '%s' "$gap"; return 1; fi
+  [ -n "$g_runner" ]  && ev="${ev:+$ev; }$(shorten "$g_runner")= $RUNNER_NAME's own copy in system32+syswow64"
+  [ -n "$g_ms" ]      && ev="${ev:+$ev; }$(shorten "$g_ms")= a Microsoft copy in both trees"
+  [ -n "$g_builtin" ] && ev="${ev:+$ev; }$(shorten "$g_builtin")= Wine builtin answers the import in both trees"
+  [ -n "$g_seed" ]    && ev="${ev:+$ev; }$(shorten "$g_seed")= absent from the prefix, but $RUNNER_NAME ships it and the seed plus every play lays it down"
+  [ -n "$g_arch" ]    && ev="${ev:+$ev; }$g_arch= a name only one arch has; the other tree ships no such file in $RUNNER_NAME, so nothing there imports it"
+  [ -n "$g_mixed" ]   && ev="${ev:+$ev; }answered per tree: $g_mixed"
+  printf '%s' "$ev"
+  return 0
+}
+# One more thing not to step on: the launcher's own redist step is fetching these same runtimes.
+# `core/start_mabi.sh redist` is read-only (a /proc scan, no Wine) and answers none | running 45s | stuck 48m;
+# MABI_GAMEDIR pins the answer to the folder being installed instead of whatever the saved setting points at.
+rd=$(MABI_GAMEDIR="$GAMEDIR" timeout 20 "$REPO/core/start_mabi.sh" redist 2>/dev/null | sed -n 's/^redist *: *//p')
+case ${rd:-} in
+  ''|none) ;;
+  *) note "the launcher's own runtime step is $rd in this prefix -- it is fetching these same runtimes. Cancel that window instead of layering a verb on it: it cannot finish under Wine (inseng RegisterInstallEngineCallback is exported by nothing we ship), and a verb on top of it is how the install freezes (2026-12-10, second box)" ;;
+esac
+builtin_hint=0
+if [ "$CHECK_ONLY" = 1 ]; then
+  # --check asks the run path's question and changes nothing: no verb is started, and the evidence that
+  # decided each answer is printed with the answer.
+  for verb in $VERBS; do
+    if grep -qx "$verb" "$PREFIX/winetricks.log" 2>/dev/null; then
+      ok "winetricks $verb already present (recorded in $PREFIX/winetricks.log) -- skipped"
+      continue
+    fi
+    if ev=$(verb_gate "$verb"); then
+      ok "winetricks $verb already present ($ev) -- skipped"
+      case $ev in *'Wine builtin'*) builtin_hint=1 ;; esac
+    else
+      note "winetricks $verb would run -- nothing here answers $ev"
+      [ "$VC_VERBS" = 1 ] && PROBLEMS=$((PROBLEMS + 1))
+    fi
+  done
+  [ "$VC_VERBS" = 0 ] && note "  --vc-verbs was not given, so an install run would not attempt any of these verbs"
+elif [ "$VC_VERBS" = 0 ]; then
+  ok "no winetricks verbs (the verified prefix carries none; --vc-verbs adds them)"
 elif [ -x "$WINETRICKS" ]; then
   for verb in $VERBS; do
     lf=$LOGS/winetricks-$verb.log
     if grep -qx "$verb" "$PREFIX/winetricks.log" 2>/dev/null; then
-      ok "winetricks $verb (already applied)"
+      ok "winetricks $verb already present (recorded in $PREFIX/winetricks.log) -- skipped"
       continue
     fi
-    if wt_run "$verb" >"$lf" 2>&1 && grep -qx "$verb" "$PREFIX/winetricks.log" 2>/dev/null; then
-      ok "winetricks $verb"
-    else
-      note "winetricks $verb did not finish (see $lf) - the launcher may still need it"
+    if ev=$(verb_gate "$verb"); then
+      ok "winetricks $verb already present ($ev) -- skipped"
+      case $ev in *'Wine builtin'*) builtin_hint=1 ;; esac
+      continue
     fi
+    note "winetricks $verb -- nothing here answers $ev; running it, bounded at ${WT_TIMEOUT}s (log: $lf)"
+    rc=0
+    wt_run "$verb" >"$lf" 2>&1 || rc=$?
+    case $rc in
+      0)
+        if grep -qx "$verb" "$PREFIX/winetricks.log" 2>/dev/null; then ok "winetricks $verb";
+        else note "winetricks $verb exited 0 but left no line in $PREFIX/winetricks.log (see $lf)"; fi ;;
+      124|137|143)
+        bad "winetricks $verb timed out at ${WT_TIMEOUT}s (rc=$rc) -- it was still fetching/installing $ev; $lf ends:"
+        tail -4 "$lf" | sed 's/^/    /'
+        fix "retry just that verb: timeout -k 30 $WT_TIMEOUT env WINEPREFIX=$PREFIX WINE=$WINE W_CACHE=$PREFIX/drive_c/windows/temp/wt $WINETRICKS -q $verb   (MABI_WT_TIMEOUT=<s> raises the bound; or re-run ./core/install_mabi_debian.sh --dir $GAMEDIR --vc-verbs)"
+        ;;
+      *) note "winetricks $verb did not finish (rc=$rc, see $lf) - the launcher may still need it" ;;
+    esac
   done
 else
   note "skipping VC++/XAudio verbs: no winetricks in the runner"
+fi
+# "Answered by a Wine builtin" is not always enough for the *guarded* client image, which is what
+# core/fetch_directx.sh exists for -- it unpacks Microsoft's own June-2010 redist into both arch trees and pins
+# native, with no verb and no msiexec anywhere (dev_notes.md 2026-12-10: DXSETUP.exe exits 247 having installed
+# nothing, and d3dcsx_43 is the one name in that pack with no Wine builtin at all).
+if [ "$builtin_hint" = 1 ]; then
+  note "  names answered by a Wine builtin above resolve, but a guarded import can still reject them: if PLAY"
+  note "  stops at \"An Error has occured while loading imports. Wrong DLL present.\", run"
+  note "  core/start_mabi.sh directx --check, then directx --only <names> -- no winetricks verb involved"
 fi
   # The launcher installs its own runtime after the client download (nexon_agent.exe install -> cmd.exe /c
   # "...\redist\directx\dxwesetup.exe"). On a box that cannot reach Microsoft from inside the prefix that web

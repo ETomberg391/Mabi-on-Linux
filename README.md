@@ -3,9 +3,10 @@
 
 Mabinogi has no Linux build. This repository is a reproducible, script-only way to run the 32-bit Nexon
 launcher and the D3D9 client on Debian-family desktops (Debian, Ubuntu, Pop!_OS): a wine build compiled from
-upstream 12.0-rc1 with this repository's two identity patches (`build/wine12-h1.sh` → `wine-12.0rc1-h3`) for
-the process tree; a separate pinned build for the GPU dlls (`GE-Proton11-16-x86_64`'s DXVK, vkd3d-proton,
-dxvk-nvapi and ICU), DXVK's five `d3d*` dlls `native` in the prefix and checked by md5 in both arch trees; the
+upstream 12.0-rc1 with this repository's two identity patches (`build/wine12-h1.sh` → `wine-12.0rc1-h4`) for
+the process tree; the GPU dlls come from that same download (`build/runner-tarball.sh` folds GE-Proton11-16's DXVK,
+vkd3d-proton, dxvk-nvapi and ICU copies into the runner archive), DXVK's five `d3d*` dlls `native` in the prefix and
+checked by md5 in both arch trees; the
 VC++ runtime taken from the wine build rather than from winetricks; a machine identity that the prefix answers
 with instead of the host's — hostname, MACs and adapter names, disk and volume serials, and the SMBIOS firmware
 table (`GetSystemFirmwareTable`) down to the type-1 UUID, written into both the 64-bit and the WoW64 registry
@@ -150,9 +151,12 @@ dead page, and `$GAMEDIR/logs/web/httpd.pid` is removed either way.
 
 ## The page and the API
 
-`busybox httpd -f -p 127.0.0.1:PORT -h ui`, `PORT` from `MABI_PORT` (default 41777, then +1…+3). Loopback only:
-nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi-api.sh/<action>` — `state`,
-`check`, `run`, `stop`, `cap`, `hud`, `identity`, `log`, `report`, `install`, `job`, `shutdown`.
+`busybox httpd -f -p 127.0.0.1:PORT -h ui`, `PORT` from `MABI_PORT` (default: a random port in 20000-31999, then
++1…+3 — a fixed default collides between two game folders, or with an httpd left listening by a run whose window was
+killed). Loopback only: nothing here is reachable from another machine. The CGI answers
+`ui/cgi-bin/mabi-api.sh/<action>` — `state`, `check`, `run`, `stop`, `cap`, `hud`, `gpu`, `options`, `load`, `dir`,
+`setdir`, `runner`, `runners`, `setrunner`, `setgpupin`, `identity`, `harden`, `diagnose`, `kick`, `bundle`, `watch`,
+`watchjob`, `watchstop`, `log`, `report`, `install`, `job`, `shutdown`.
 
 - **Token.** The first response sets a `mabitok` cookie; everything that changes something (`run`, `stop`,
   `cap`, `hud`, `install`, `shutdown`) requires it. `SameSite=Lax` means a page on another origin cannot send
@@ -207,9 +211,9 @@ nothing here is reachable from another machine. The CGI answers `ui/cgi-bin/mabi
 | `MABI_CORE` | `<launcher dir>/core` (the AppImage sets it to the `core/` inside itself) | where the two core scripts live |
 | `MABI_GAMEDIR` | `~/Games/mabinogi` | the game folder: prefix, logs, toggles |
 | `MABI_RUNNER` | `$GAMEDIR/pfx/.mabi-runner`, else the saved `RUNNER=` setting, else `~/Games/runners/wine-12.0rc1-h4` | the wine build, for one command only — the prefix's own marker wins, so a prefix is never driven by a build it was not created with; `start_mabi.sh runner NAME` or the Settings tab *saves* the choice |
-| `MABI_GPU` | the saved `GPUBUILD=` setting, else `~/Games/runners/GE-Proton11-16-x86_64` | which build's DXVK / vkd3d-proton / nvapi / ICU copies get pinned into the prefix; `start_mabi.sh gpupin NAME|default|follow` saves it |
+| `MABI_GPU` | the saved `GPUBUILD=` setting, else the wine build itself when it ships a DXVK (the build this project publishes does), else `~/Games/runners/GE-Proton11-16-x86_64` | which build's DXVK / vkd3d-proton / nvapi / ICU copies get pinned into the prefix; `start_mabi.sh gpupin NAME|default|follow` saves it |
 | `MABI_IDENTITY` | the `PROFILE=` line in `$GAMEDIR/identity.env`, else `aero15-2019` | which machine profile a prefix draws — see *Machine identity* in `core/README.md`; for a one-off comparison only |
-| `MABI_PORT` | `41777` | first port to try (+1…+3 after it) |
+| `MABI_PORT` | a random port in 20000-31999 | first port to try (+1…+3 after it); pinned only for a terminal |
 | `MABI_VERSION` | `$PWD/version`, else `development` | header pill; `build/appimage.sh` writes that file |
 
 An `export MABI_GAMEDIR=… MABI_RUNNER=…` outranks the saved config for **every later command in that shell**,
@@ -412,8 +416,9 @@ minutes, ~12 GB of scratch, 1.7 GB installed) instead of doing it silently, and 
 
 ## Status
 
-`wine-12.0rc1-h4` — upstream 12.0-rc1 plus this repository's identity, SMBIOS and environment patches — with
-`GE-Proton11-16-x86_64`'s DXVK v3.2-11 pinned in both arch trees): dependency check, install (packages, the
+`wine-12.0rc1-h4` — upstream 12.0-rc1 plus this repository's identity, SMBIOS and environment patches — with its own
+DXVK v3.2-11 set (GE-Proton11-16's copies, folded into the archive by `build/runner-tarball.sh`) pinned in both arch
+trees. Verified end to end: dependency check, install (packages, the
 wine build's own VC++ set, Nexon launcher bootstrap, host-path scrub), `status`/`probe` reporting the real
 prefix, login, character select, the world rendering textured with zero `wined3d` mappings, `watch` censuses,
 and clean stop. `build/runner-tarball.sh` produces the archive the installer fetches and refuses to ship a tree

@@ -211,13 +211,13 @@
     <div class=card>
       <h3>Wine build</h3>
       <p class=note>Picking a wine build saves it and re-pins this prefix's VC++ runtime to that build's
-      copies, so the switch is complete instead of half-applied. The GPU dlls (DXVK, vkd3d-proton,
-      dxvk-nvapi, ICU) are a separate choice on purpose: the wine build that gets past the anti-cheat kick
-      band ships an older DXVK than this client runs well on, so the d3d set comes from the build named under
-      <em>GPU dlls from</em> below, and the two pills say which build is doing each job right now. Re-pinning needs
-      the session stopped first. One session on other builds without saving anything:
-      <code>MABI_RUNNER=NAME MABI_GPU=NAME core/start_mabi.sh play</code>. Every build under
-      <code>~/Games/runners</code> is listed here, so a new Proton or dwproton extract appears on reload.</p>
+      copies, so the switch is complete instead of half-applied. The build this project publishes carries its
+      own GPU dlls (DXVK, vkd3d-proton, dxvk-nvapi, ICU), so one download covers both jobs; the
+      <em>GPU dlls from</em> row exists for the A/B case, and the two pills say which build is doing each job
+      right now. Re-pinning needs the session stopped first. One session on another build without saving
+      anything: <code>MABI_RUNNER=NAME MABI_GPU=NAME core/start_mabi.sh play</code>. The dropdown leads with
+      this project's hardened builds; other extracts sitting in <code>~/Games/runners</code> wait under their
+      own heading, and a build from anywhere on disk goes in the path box.</p>
       <div class=row>
         <label>Wine build<select id=runnerSelect></select></label>
         <button id=runnerBtn>Use this build</button>
@@ -227,6 +227,10 @@
         <label>GPU dlls from<select id=gpuSelect></select></label>
         <button id=gpuBtn>Pin these dlls</button>
         <span class=pill id=gpuPill><i></i>—</span>
+      </div>
+      <div class=row>
+        <label>Runner path<input id=runnerCustom placeholder="a name under ~/Games/runners, or a full path"></label>
+        <button id=runnerCustomBtn>Use that build</button>
       </div>
       <p class=note id=runnerBuilt></p>
       <pre id=runnerOut hidden></pre>
@@ -240,7 +244,9 @@
       CPU this prefix reports, because a laptop board next to a desktop CPU is a tell by itself. Saving the
       current one under a name of your own writes an editable file into <code>identities/</code> in this game
       folder. The UUID and the serials stay drawn per prefix either way, so two folders never share one. The
-      session has to be stopped to change it, and it takes effect on the next start.</p>
+      session has to be stopped to change it, and it takes effect on the next start. The report button prints
+      core's own pre-flight: which patches the wine build actually carries, read out of its binaries, and every
+      place this prefix still answers as the Linux box underneath it.</p>
       <div class=row>
         <label>This prefix answers as<select id=identSelect></select></label>
         <button id=identBtn>Use this machine</button>
@@ -250,6 +256,11 @@
         <label>Save this one as<input id=identNew placeholder="my-box" maxlength=48></label>
         <button id=identNewBtn>Save a copy</button>
       </div>
+      <div class=row>
+        <button id=hardBtn>Compliance report</button>
+        <span class=pill id=hardPill><i></i>—</span>
+      </div>
+      <p class=note id=hardNote hidden></p>
       <pre id=identOut hidden></pre>
     </div>
   </section>
@@ -289,6 +300,30 @@
       <div class=row><label>Every (seconds)<input type=number id=watchEvery min=1 max=600 step=1 value=15></label><label>Until<input type=text id=watchUntil size=8 placeholder="2h"></label><button id=watchStart>Start census</button><button class="ghost danger" id=watchStop disabled>Stop census</button><span class=pill id=watchPill><i></i>—</span></div>
       <p class=note id=watchCsv></p>
       <pre id=watchOut hidden></pre>
+    </div>
+    <div class=card>
+      <h3>Diagnose, and what to send when it breaks</h3>
+      <p class=note>Four commands that never start Wine: <b>Diagnose</b> answers the two questions the folder gets asked
+      most — why does the login window stay blank, and why does the picture stop painting — with the same pre-flight
+      core runs before it launches (which patches the wine build really carries, whether <code>dxgi</code> is DXVK or
+      Wine's builtin, whether a font face the page asks for can be answered, how many registry values name this
+      host's filesystem) plus what only a log knows: the kernel's <code>Xid</code> lines next to DXVK's
+      <code>VK_ERROR_DEVICE_LOST</code>, and a wedged client still holding GPU memory. <b>Kick report</b> rebuilds one
+      session from those artifacts and says which of <i>anti-cheat kick</i>, <i>GPU device-lost</i>, <i>clean exit</i>
+      the evidence supports — or <i>cannot tell</i>, naming what is missing. <b>Make report bundle</b> writes one
+      <code>.tar.gz</code> under <code>logs/</code> with all of it inside, so a bug report is one file. <b>Check for
+      updates</b> asks GitHub which launcher release and which published runner are newest, and says whether this box
+      is on them — the answer is cached a day under <code>logs/update-check</code>, so opening the page repeatedly
+      costs one request a day. None of the four touches the prefix.</p>
+      <div class=row>
+        <button id=diagBtn>Diagnose</button>
+        <button id=kickBtn>Kick report</button>
+        <button id=bundleBtn>Make report bundle</button>
+        <button id=updBtn>Check for updates</button>
+        <span class=pill id=faultPill><i></i>—</span>
+      </div>
+      <p class=note id=faultNote></p>
+      <pre id=diagOut hidden></pre>
     </div>
   </section>
 
@@ -442,6 +477,20 @@ function renderState(){
   $('#cSession').textContent=running?('pids '+running+(note?'  ('+note+')':'')):'nothing running';
   $('#cSessionPath').textContent=s.gpu?('dGPU '+s.gpu):'';
   if(s.other) $('#cSessionPath').textContent+=' · other prefix: '+s.other;
+  // What the GPU was asked to do and how it answered, counted by core out of the kernel journal and DXVK's own
+  // log. A kick, a device-lost and a clean player exit are the same shape in the process table, so the difference
+  // has to be visible while the player is still looking at this page.
+  if($('#faultPill')){
+    const fk=(s.gpufaults||'').split(/\s+/), sp=(s.gpuswap||'').split(/\s+/);
+    const xid=fk[0], lost=fk[1];
+    const bad=(lost&&lost!=='0')||s.faultmark;
+    pill($('#faultPill'),bad?'warn':'',bad
+      ? `${lost||'?'} device-lost · ${xid==='n/a'?'kernel journal not readable':xid+' kernel Xid'}`
+      : 'no GPU fault recorded');
+    $('#faultNote').textContent = s.faultmark
+      ? `the last session left a fault marker (logs/gpu-fault): ${s.faultmark} — the small-card preset is one command away: core/start_mabi.sh options lowgpu`
+      : (sp[0]&&sp[0]!=='0' ? `${sp[0]} swapchain recreates in the session log${sp[1]&&sp[1]!=='n/a'?`, and the kernel could not read the display's EDID ${sp[1]} time(s)`:''}` : '');
+  }
   seedRes();
   // The build / GPU-pin / identity pickers were painted once at startup, from whatever `state` answered first.
   // A cold wineserver, or opening the page while a session is starting, answers that first read without the
@@ -589,7 +638,7 @@ async function instPoll(){
   if(code===0){
     dlgVerdict('ok','Setup finished','Prefix, wine build, runtime libraries and the Nexon launcher are in place. Start the launcher, log in, and it downloads the game client (~16 GB).');
     dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'r',t:'Run the launcher',c:'primary go',
-      fn:async()=>{ dlg.close(); const r=await api('run'); toast(r.ok?'started':(r.out||'it did not start')); setTimeout(state,1500); }}]);
+      fn:()=>{ dlg.close(); doRun(); }}]);
   }else{
     const fixes=(j.fixes||'').trim(), perm=j.perm==='yes';
     dlgVerdict('bad','Setup stopped',`the installer exited with code ${code===null?'?':code}${fails?` after ${fails} failed step(s)`:''}. The log below shows where.`);
@@ -631,14 +680,44 @@ async function runAction(act){
   if(act==='check') return doCheck();
   if(act==='jobwin') return instOpen();
   if(act==='logtab') return showTab('log');
+  if(act==='run') return doRun();
   const r=await api(act);
   paintpre($('#setOut'),r.out||r.error||''); $('#setOut').hidden=false;
-  // a stop that found nothing running gets core's words instead of a flat "stopped"; run keeps its one word,
-  // because core's first line there is the path of the thing it is launching
-  toast(act==='run'?(r.ok?'started':(r.error||'did not start')):((r.out||'').trim().split('\n')[0]||'stopped'));
+  // a stop that found nothing running gets core's words instead of a flat "stopped"
+  toast((r.out||r.error||'').trim().split('\n')[0]||'stopped');
   if(!r.ok) showTab('log');
   setTimeout(state,1200);
 }
+// core checks the environment before it launches anything: the patch level read out of the wine build's own
+// binaries, whether the identity keys answer in both registry views, the faces the login page needs, and whether
+// dxgi is DXVK or Wine's builtin. `hardblocks` is core's own count, carried by probe, so this page never
+// re-judges it — it only turns core's refusal into a window, because "answer as the host underneath, or fix it
+// first" is a decision and not a setting (2026-12-13 review, idea 3).
+async function doRun(force){
+  if(!force && (+st.hardblocks||0)>0){
+    dlgOpen('Answer as this host, or fix it first');
+    dlgVerdict('note',`core's pre-flight leaves ${st.hardblocks} open item(s)`,
+      'The game starts either way. What changes is what the security client reads about this machine: a wine build without a patch, a missing 32-bit identity view, or a Windows version nobody drew all leave part of that answer coming from the Linux box underneath. Each item is one command to fix.');
+    $('#dlgBody').insertAdjacentHTML('beforeend',
+      `<div class=grp><h4>Open items</h4><pre class=fix>${esc((st.hardwhy||'').split(';').filter(Boolean).map(s=>'· '+s).join('\n'))}</pre>`+
+      `<p class=note>Same report with the command for each line: <code>core/start_mabi.sh hardening</code>, or press Report.</p></div>`);
+    dlgFoot([{id:'c',t:'Cancel',fn:()=>dlg.close()},
+             {id:'r',t:'Report',fn:showHardening},
+             {id:'i',t:'Play anyway',c:'primary go',fn:async()=>{dlg.close(); await doRun(1);}}]);
+    return;
+  }
+  const r=await api('run', force?'?force=1':'');
+  toast(r.ok?'started':((r.out||r.error||'did not start').trim().split('\n')[0]||'did not start'));
+  if(!r.ok) showTab('log');
+  setTimeout(state,1500);
+}
+async function showHardening(){
+  dlg.close();
+  const r=await api('harden');
+  paintpre($('#identOut'),r.out||r.error||''); $('#identOut').hidden=false;
+  showTab('settings');
+}
+$('#hardBtn').onclick=showHardening;
 
 $('#primary').onclick=()=>runAction($('#primary').dataset.act);
 $('#secondary').onclick=()=>runAction($('#secondary').dataset.act);
@@ -669,18 +748,39 @@ dirShow();
 // this page. The label is the only thing the page decides; every number beside it is core's.
 const VERIFIED={'wine-12.0rc1-h1':'identity patch (5 timed runs)','wine-12.0rc1-h2':'identity patch','wine-12.0rc1-h3':'identity + SMBIOS mask','wine-12.0rc1-h4':'identity + SMBIOS + no Unix environment (43 vars vs 155)'};
 const rlabel=b=>`${b.name}${VERIFIED[b.name]?` · ${VERIFIED[b.name]}`:''} — ${b.wine||'wine ?'}${b.dxvk?', DXVK '+b.dxvk:', ships no DXVK'}`;
+
+// The family this project compiles (build/wine12-h*.sh, published as the runner-wine-* asset). Only these
+// carry the identity / SMBIOS / environment patches, so they lead the picker and a pick from anywhere else is
+// confirmed instead of assumed.
+const HARD=/^wine-[0-9][0-9.]*rc[0-9]+-h[0-9]+$/;
+const hnum=b=>+((b.name.match(/-h([0-9]+)$/)||[])[1]||0);
+const hardened=n=>HARD.test(String(n||'').split('/').pop());
+let runnerCache=[];
 async function runnerShow(){
   try{
     // Which build drives this prefix comes from core twice over — probe's winebuild= line and the in-use
     // column of `core/start_mabi.sh runner --list` — never from what this page resolved for itself.
     if(!st.winebuild) await state();
     const r=await api('runners'), list=r.runners||[], active=st.winebuild||'', pin=st.gpupin||'';
+    runnerCache=list;
+    // The build this project publishes is the one that carries the identity / SMBIOS / environment patches, so
+    // it leads the list and everything else sits under its own heading. The flat list made a dwproton or GE pick
+    // look equally supported, and the notes are unambiguous about where those picks led (2026-12-13 review).
+    const ours=list.filter(b=>HARD.test(b.name)).sort((a,b)=>hnum(b)-hnum(a));
+    const others=list.filter(b=>!HARD.test(b.name));
     const sel=$('#runnerSelect'); sel.innerHTML=''; let cur=null;
-    for(const b of list){
+    const addOpt=b=>{
       const o=document.createElement('option');
       o.value=b.name; o.textContent=rlabel(b);
       if(b.inuse==='1'||b.name===active){ o.selected=true; cur=b; }
       sel.appendChild(o);
+    };
+    ours.forEach(addOpt);
+    if(others.length){
+      const d=document.createElement('option'); d.disabled=true;
+      d.textContent='other builds on this box (not built here: no identity or SMBIOS patch)';
+      sel.appendChild(d);
+      others.forEach(addOpt);
     }
     pill($('#runnerPill'),'',cur?`${cur.name} · ${cur.wine}`:(active||'no builds installed'));
     // Only a build that ships a DXVK can supply the pinned d3d set. `follow` puts the wine build's own
@@ -689,21 +789,26 @@ async function runnerShow(){
     // third case: the dropdown must not land silently on the first build, and the pill must not say none are
     // installed, which is what a build switch showed on 2026-12-13.
     const withdxvk=list.filter(b=>b.dxvk);
+    const activeBuild=list.find(b=>b.name===active);
+    const canFollow=!!(activeBuild&&activeBuild.dxvk);
     const follows=pin==='same-as-wine', unknown=!pin;
     const gpuSrc=follows?(active?`the wine build itself (${active})`:'the wine build itself')
               :unknown?'a build this prefix does not record':pin;
     const gs=$('#gpuSelect'); gs.innerHTML='';
+    // "the wine build itself" first: that is what a fresh install pins, because the published runner carries
+    // its own DXVK set (core resolves GPU_DEFAULT only for a build that ships none).
+    const fo=document.createElement('option');
+    fo.value='follow';
+    fo.textContent=`the wine build itself (${active||'?'}${VERIFIED[active]?` · ${VERIFIED[active]}`:''}${canFollow?' — what a fresh install uses':''})`;
+    if(follows) fo.selected=true;
+    gs.appendChild(fo);
     for(const b of withdxvk){
+      if(b.name===active) continue;                 // already the first choice above
       const o=document.createElement('option');
       o.value=b.name; o.textContent=`${b.name} — DXVK ${b.dxvk}, vkd3d ${b.vkd3d||'?'}`;
       if(b.name===pin) o.selected=true;
       gs.appendChild(o);
     }
-    const fo=document.createElement('option');
-    fo.value='follow';
-    fo.textContent=`the wine build itself (${active||'?'}${VERIFIED[active]?` · ${VERIFIED[active]}`:''})`;
-    if(follows) fo.selected=true;
-    gs.appendChild(fo);
     if(unknown){
       const ph=document.createElement('option');
       ph.value=''; ph.disabled=true; ph.textContent='— not recorded —';
@@ -715,17 +820,40 @@ async function runnerShow(){
       ? `This prefix was created by ${built.name}; the saved choice wins over that record, and switching re-pins the prefix's runtime. The prefix's GPU dlls come from ${gpuSrc}${r.gpu_saved?` (saved choice: ${r.gpu_saved.split('/').pop()})`:''}.`
       : 'Nothing recorded which wine build created this prefix.';
     $('#runnerBtn').disabled=!list.length;
-    $('#gpuBtn').disabled=!withdxvk.length;
+    $('#gpuBtn').disabled=!(withdxvk.length||canFollow);
   }catch(e){ pill($('#runnerPill'),'err','launcher not answering'); }
 }
-$('#runnerBtn').onclick=async()=>{
-  const name=$('#runnerSelect').value;
+async function applyRunner(name){
   const r=await api('setrunner','?runner='+encodeURIComponent(name));
   // core's own words go on the page, including the refusal to switch while a session is up: overwriting a
   // d3d dll a running process has already mapped is how a session dies of a segfault instead.
   paintpre($('#runnerOut'),r.out||r.error||''); $('#runnerOut').hidden=false;
   toast(r.ok?('wine build is now '+name):(r.out||'that build is not installed'));
   if(r.ok){ await state(); runnerShow(); }
+}
+function confirmForeign(name,extra){
+  // A path typed into the box still describes a build the page listed under its own name, so match the last
+  // element of it too; an unknown build says nothing rather than guessing "ships no DXVK" (tested 2026-12-13 with
+  // a dwproton path, which does ship one).
+  const base=String(name).split('/').pop();
+  const b=runnerCache.find(x=>x.name===name||x.name===base)||{name:base};
+  const meta=[b.wine?'wine '+b.wine:'',b.dxvk?('DXVK '+b.dxvk):''].filter(Boolean).join(' · ');
+  dlgOpen('Use another wine build');
+  dlgVerdict('note',`${base} was not built here`,
+    `${meta?meta+' — ':''}it carries no identity, SMBIOS or environment patch, so this prefix answers as the real machine it runs on, which is exactly what the anti-cheat layer looks for. ${extra||'Switch only if you are testing that build on purpose.'}`);
+  dlgFoot([{id:'c',t:'Cancel',fn:()=>dlg.close()},
+           {id:'i',t:'Switch anyway',c:'primary',fn:()=>{dlg.close();applyRunner(name);}}]);
+}
+$('#runnerBtn').onclick=()=>{
+  const name=$('#runnerSelect').value;
+  if(hardened(name)) return applyRunner(name);
+  confirmForeign(name);
+};
+$('#runnerCustomBtn').onclick=()=>{
+  const name=($('#runnerCustom').value||'').trim();
+  if(!name){ toast('type a build name under ~/Games/runners, or a full path'); return; }
+  if(hardened(name)) return applyRunner(name);
+  confirmForeign(name,'Core refuses a path with no wine in it, and says why below.');
 };
 $('#gpuBtn').onclick=async()=>{
   const name=$('#gpuSelect').value;
@@ -749,6 +877,13 @@ async function identShow(){
     }
     pill($('#identPill'),'',cur?(st.identity?cur+' — '+st.identity:cur):'no identity drawn yet');
     $('#identBtn').disabled=!list.length;
+    // The pre-flight verdict, painted from the same probe the Run button reads. The label is core's patch level
+    // (runner_level), not a version table this page keeps.
+    const hb=+st.hardblocks||0;
+    const lv={'0':'no identity patch','1':'identity only','2':'identity + firmware table','3':'identity + firmware table + hidden environment'}[st.hardlvl]||'patch level unknown';
+    pill($('#hardPill'),hb?'warn':'',hb?`${hb} open item(s) on ${st.winebuild||'this build'}`:`hardened — ${lv}`);
+    const hn=$('#hardNote');
+    if(hn){ hn.hidden=!hb; if(hb) hn.textContent=(st.hardwhy||'').split(';').filter(Boolean).join(' · '); }
   }catch(e){ pill($('#identPill'),'err','launcher not answering'); }
 }
 $('#identBtn').onclick=async()=>{
@@ -889,6 +1024,29 @@ $('#watchStop').onclick=async()=>{
   toast(r.ok?(r.out||'census stopped'):(r.out||'the census did not stop'));
   watchPaint();
 };
+// Diagnose, kick report and the bundle are core's own words, painted as they arrive; the page never re-reads a log
+// or re-decides a verdict. The button goes dark while one runs — `diagnose` greps the kernel journal and `bundle`
+// tars the logs, so a second click would only queue the same read again.
+async function diagRun(what,btn,label){
+  const b=$(btn); if(b) b.disabled=true;
+  const r=await api(what);
+  paintpre($('#diagOut'),r.out||r.error||'(core answered nothing)'); $('#diagOut').hidden=false;
+  if(b) b.disabled=false;
+  toast(r.ok?label:(r.out||r.error||label+' failed'));
+  const old=$('#diagCopy'); if(old) old.remove();
+  const m=(r.out||'').match(/^bundle\s*:\s*(.+)$/m);
+  if(m){
+    const path=m[1].trim();
+    const d=document.createElement('div'); d.className='row'; d.id='diagCopy';
+    d.innerHTML=`<button data-f="copy">Copy bundle path</button><span class=pill><i></i>${esc(path.split('/').pop())}</span>`;
+    $('#diagOut').after(d);
+    d.querySelector('[data-f="copy"]').onclick=()=>copyText(path);
+  }
+}
+$('#diagBtn').onclick=()=>diagRun('diagnose','#diagBtn','diagnose finished');
+$('#kickBtn').onclick=()=>diagRun('kick','#kickBtn','kick report finished');
+$('#bundleBtn').onclick=()=>diagRun('bundle','#bundleBtn','report bundle written');
+$('#updBtn').onclick=()=>diagRun('update','#updBtn','update check finished');
 let watchTimer=null;
 async function showLog(){
   const l=await api('log');

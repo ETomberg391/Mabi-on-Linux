@@ -200,11 +200,17 @@ open_window() { # open_window <url> - leaves the window process in WINPID, empty
   return 1
 }
 
-# serve [browser:1|0]: bind 127.0.0.1, prove the CGI answers, then hold the foreground so Ctrl-C (or
+# serve [browser:1|0] [PORT]: bind 127.0.0.1, prove the CGI answers, then hold the foreground so Ctrl-C (or
 # the page's Close button) takes the server down with the launcher.
 act_serve() {
   local browser=${1:-0} port=${2:-}
-  port=${port:-${MABI_PORT:-41777}}
+  # A fixed default port makes two launchers on one box collide -- two game folders side by side, or an httpd
+  # still listening from a run whose window was killed (STATUS 2026-12-13: three stale launcher servers held
+  # 41777-41780, one of them serving an already-deleted extraction folder, so the next launcher silently landed
+  # on 41778 and nobody could tell which window belonged to which prefix). Nothing in the game cares about the
+  # number: the page opens whichever port answered, the CLI reads the pid file, and the CGI is same-origin. So
+  # start from a random port below the ephemeral range and let MABI_PORT pin one for a terminal.
+  port=${port:-${MABI_PORT:-$((20000 + RANDOM % 12000))}}
   need_httpd
   [[ -d $HERE/ui/cgi-bin ]] || die "main/ui is missing next to this script ($HERE/ui)"
   web_env || die "cannot write $WEB"

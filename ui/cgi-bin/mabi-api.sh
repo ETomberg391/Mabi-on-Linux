@@ -266,8 +266,29 @@ case $action in
     json "{\"ok\":true,\"rc\":$rc,$(check_json <<<"$out"),\"out\":\"$(jesc "$out")\"}"
     ;;
 
-  run)  need_token_or || exit 0; run_core "$START_SH" play ;;
+  harden)
+    # core's own compliance report, verbatim: patch level read out of the runner's binaries, what this prefix
+    # answers for the machine, and a fix line per open item. No re-deriving any of it on this side.
+    run_core "$START_SH" hardening ;;
+
+  run)  need_token_or || exit 0
+        # core checks the environment before it launches and refuses when the prefix answers partly as the host
+        # underneath it. The page shows that answer and only comes back here with force=1 after a click on
+        # "Play anyway"; core writes the verdict into logs/hardening.log whether or not that click happens.
+        [[ $(qparam force) = 1 ]] && export MABI_PLAY_ANYWAY=1
+        run_core "$START_SH" play ;;
   stop) need_token_or || exit 0; run_core "$START_SH" stop ;;
+
+  # The three read-the-logs verbs (core/start_mabi.sh diagnose|kick|bundle). Nothing here interprets their
+  # output: the page shows core's lines, `ok`/`fix`/`note` and the verdict verbatim. `bundle` writes a file
+  # inside the game folder, so it asks for the token like anything else that changes state.
+  diagnose) run_core "$START_SH" diagnose ;;
+  kick)     run_core "$START_SH" kick ;;
+  bundle)   need_token_or || exit 0; run_core "$START_SH" bundle ;;
+  update)
+    # "Am I on the current build?" -- core caches the answer a day, so the button costs one GitHub request per
+    # day per box no matter how often the page is opened.
+    need_token_or || exit 0; run_core "$START_SH" update ;;
 
   cap)
     need_token_or || exit 0

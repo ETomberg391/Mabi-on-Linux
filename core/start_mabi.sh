@@ -11,6 +11,10 @@
 #   ./start_mabi.sh wine CMD...           wine command in this prefix (winecfg, regedit, cmd...)
 #   ./start_mabi.sh winetricks VERB...    winetricks verb in this prefix (vcrun2015, d3dx9, ...)
 #   ./start_mabi.sh probe                 key=value state for the web interface (one per line)
+#   ./start_mabi.sh diagnose            blank-window report: ok / fix / note per thing that can stop the page painting
+#   ./start_mabi.sh kick [SECONDS]      reconstruct a finished session: Nexon kick vs GPU device-lost vs clean exit
+#   ./start_mabi.sh bundle              reports + logs + versions into logs/mabi-report-*.tar.gz to attach to a bug report
+#   ./start_mabi.sh update [--force]    is a newer launcher AppImage / published runner out there (GitHub, cached a day)
 #   ./start_mabi.sh directx [--check|--revert|--only n]  Microsoft's DirectX runtime, from Microsoft's package
 #   ./start_mabi.sh redist            whether the launcher's runtime-redist step is running or wedged
 #   ./start_mabi.sh watch [EVERY [UNTIL]] sample this prefix until the session ends (anti-cheat kicks)
@@ -141,7 +145,13 @@ fi
 GPU_BUILD=${MABI_GPU:-$(cat "$PREFIX/.mabi-gpu" 2>/dev/null)}
 [[ -n $GPU_BUILD ]] || GPU_BUILD=$(setting_get GPUBUILD)
 case $GPU_BUILD in
-    '') GPU_BUILD=$GPU_DEFAULT ;;
+    '') # Nothing recorded anywhere. A published runner carries its own DXVK / vkd3d / nvapi / ICU set, and
+        # the installer pins the prefix to exactly that build, so following the wine build is the default;
+        # GPU_DEFAULT only partners a build that ships none of its own. Measured 2026-12-13: h4's
+        # files/lib/wine/dxvk copies are byte-identical to GE-Proton11-16's (both `dxvk v3.2-11-ga541938e3`,
+        # i386 d3d9 md5 865336d2e74250eb3c311f617195618a), so a prefix that had been pinned to GE re-pinned to
+        # h4 with not one file in system32/syswow64 changing.
+        [[ -d $RUNNER/files/lib/wine/dxvk ]] && GPU_BUILD=$RUNNER || GPU_BUILD=$RUNNERS/$GPU_DEFAULT ;;
     /*) ;;
     *)  GPU_BUILD="$RUNNERS/$GPU_BUILD" ;;
 esac
@@ -1167,13 +1177,27 @@ export_toggles() {
 # that starts with its own folder as cwd (the launcher's GPU process, the game client), which is where
 # the relative lookup lands. Both routes are kept: an unpatched runner still reads the env var, and the
 # file is what a patched one reads.
+#
+# The HUD token is deliberately left out of the launcher's copy. The Electron patcher repaints its own
+# window constantly, so an FPS counter or frametime graph over it is unreadable and looks like a fault:
+# measured 2026-12-12, the overlay "goes haywire" the moment the game starts and is normal again once the
+# patcher window is closed. The cap and the latency have to apply to the launcher as well, so the two
+# copies of the file differ by exactly that one line.
 write_dxvk_conf() {
-    local cfg=${CFG:-} d wrote='' cur
+    local cfg=${CFG:-} d wrote='' all='' nonhud=''
     [[ -z $cfg ]] && return 0
-    cur=$(printf '%s\n' "$cfg" | tr ';' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-    for d in "$(client_dir)" "$(client_dir)/appdata" "${EXE%/*}" "${EXE%/*}/bin/nexon_client"; do
-        [[ -d $d ]] || continue
-        [[ $(cat "$d/dxvk.conf" 2>/dev/null) == "$cur" ]] || { printf '%s\n' "$cur" >"$d/dxvk.conf"; wrote+="${wrote:+, }$(basename "$d")"; }
+    all=$(printf '%s\n' "$cfg" | tr ';' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^[[:space:]]*$')
+    nonhud=$(printf '%s\n' "$all" | grep -v '^dxvk\.hud[[:space:]]*=')
+    local -a game=() lch=()
+    for d in "$(client_dir)" "$(client_dir)/appdata"; do [[ -d $d ]] && game+=("$d"); done
+    for d in "${EXE%/*}" "${EXE%/*}/bin/nexon_client"; do [[ -d $d ]] && lch+=("$d"); done
+    for d in "${game[@]}"; do
+        [[ $(cat "$d/dxvk.conf" 2>/dev/null) == "$all" ]] ||
+            { printf '%s\n' "$all" >"$d/dxvk.conf"; wrote+="${wrote:+, }game/$(basename "$d")"; }
+    done
+    for d in "${lch[@]}"; do
+        [[ $(cat "$d/dxvk.conf" 2>/dev/null) == "$nonhud" ]] ||
+            { printf '%s\n' "$nonhud" >"$d/dxvk.conf"; wrote+="${wrote:+, }launcher/$(basename "$d")"; }
     done
     [[ -n $wrote ]] && echo "dxvk.conf written: $wrote (the file route; the env route needs the unhidden environment)"
     return 0
@@ -1333,16 +1357,20 @@ link_runtime() {
 # second list is for Korean text -- linked when available, never a reason to call a prefix stale.
 MS_FACES='arial.ttf arialbd.ttf cour.ttf courbd.ttf georgia.ttf times.ttf'
 CJK_FACES='lucon.ttf micross.ttf malgun.ttf msgothic.ttc msyh.ttf msyhbd.ttf nirmala.ttf simsun.ttc'
+# Every folder font_src is allowed to take a face from, in the order it tries them. A named array rather
+# than an inline for-list because `diagnose` prints it verbatim: a report that says "nothing on this box
+# has arial.ttf" has to say which boxes it looked in, and a second copy of this list would drift.
+FONT_DIRS=("$GPU_BUILD/files/share/fonts" "$GPU_BUILD/files/share/fonts/alt"
+           "$GPU_BUILD/files/share/wine/fonts" "$RUNNER/files/share/fonts"
+           "$RUNNER/files/share/fonts/alt" "$RUNNER/files/share/wine/fonts"
+           "$HOME"/Games/runners/*/files/share/fonts
+           "$HOME"/Games/build/*/runners/*/files/share/fonts
+           "$HOME"/Games/*/pfx/drive_c/windows/Fonts)
 font_src() { # font_src <name> -> a copy this box already owns, or nothing
     # The hardened runners ship no text faces at all, so the search has to leave the resolved build:
     # any other runner on the box, or any other prefix that already has the face, can supply it.
     local n=$1 d hit
-    for d in "$GPU_BUILD/files/share/fonts" "$GPU_BUILD/files/share/fonts/alt" \
-             "$GPU_BUILD/files/share/wine/fonts" "$RUNNER/files/share/fonts" \
-             "$RUNNER/files/share/fonts/alt" "$RUNNER/files/share/wine/fonts" \
-             "$HOME"/Games/runners/*/files/share/fonts \
-             "$HOME"/Games/build/*/runners/*/files/share/fonts \
-             "$HOME"/Games/*/pfx/drive_c/windows/Fonts; do
+    for d in "${FONT_DIRS[@]}"; do
         [[ -d $d ]] || continue
         hit=$(find "$d" -maxdepth 1 -iname "$n" -printf '%p\n' 2>/dev/null | head -1)
         [[ -n $hit && -s $hit ]] && { printf '%s' "$hit"; return 0; }
@@ -1539,6 +1567,94 @@ host_path_count() { # host_path_count - how many such values are still in the hi
     grep -cF -e '"Z:\\' -e '"\\??\\unix\\' "$PREFIX/system.reg" "$PREFIX/user.reg" 2>/dev/null |
         awk -F: '{ s += $NF } END { print s + 0 }'
 }
+
+# --- is this prefix answering as a machine, or as the Linux box underneath it? -----------------
+# The hardening this project ships is three patches in three different files, and any one of them can be
+# missing on its own. Measured 2026-12-13 on this box's own runner: an install out of the build tree overwrote
+# every windows-side dll of wine-12.0rc1-h4 with unpatched copies at 08:33, while ntdll.so kept the SMBIOS and
+# environment patches. The computer name, adapter names, MACs and disk serials in every session after that came
+# straight off the host, and nothing in the launcher said so -- `identity show` only told anyone when asked
+# directly, and the published tarball (the thing users install) was fine the whole time. Reading the binaries is
+# the one check that cannot go stale: three greps, works on any build, and it separates h1 from h3 from h4
+# without a version table that has to be updated by hand.
+runner_level() { # runner_level -> 0 unpatched, 1 identity, 2 + SMBIOS firmware table, 3 + hidden Unix environment
+    local w64="$RUNNER/files/lib/wine/x86_64-windows/iphlpapi.dll"
+    local w32="$RUNNER/files/lib/wine/i386-windows/iphlpapi.dll"
+    local so="$RUNNER/files/lib/wine/x86_64-unix/ntdll.so"
+    local lvl=0
+    grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$w64" 2>/dev/null &&
+        grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$w32" 2>/dev/null && lvl=1
+    [[ $lvl = 1 ]] && grep -qaP 'S\0M\0B\0I\0O\0S' "$so" 2>/dev/null && lvl=2
+    [[ $lvl = 2 ]] && grep -qa 'WINE_HIDE_ENV' "$so" 2>/dev/null && lvl=3
+    printf '%s' "$lvl"
+}
+dxgi_is_builtin() { # dxgi_is_builtin -> 0 while dxgi still resolves to Wine's own builtin (wined3d)
+    local tgt; tgt=$(readlink -f "$PREFIX/drive_c/windows/system32/dxgi.dll" 2>/dev/null)
+    [[ $tgt == "$RUNNER/files/lib/wine/x86_64-windows/"* ]]
+}
+# hardening_blockers [light] - one line per reason this environment is not what a real machine would answer,
+# each ending with the command that clears it. `light` skips the one check that has to ask Wine a question (the
+# 32-bit registry view), because `probe` runs this on a poll every few seconds and one regq costs a second or two.
+# Every line is something `play` cannot fix on its own: play re-links DXVK, the VC++ runtime, the game's own dlls
+# and the fonts, and it writes the identity into the hive. What it cannot do is compile a patch, or decide to
+# change the machine this prefix answers as mid-session.
+hardening_blockers() {
+    local lvl light=${1:-}; lvl=$(runner_level)
+    case $lvl in
+        0) echo "wine build ${RUNNER##*/} carries no identity patch: the computer name, adapter names, MACs and disk serials in this session come off this host | fix: '$(self_cmd) runner NAME' picks a hardened build, or core/install_mabi_debian.sh installs one" ;;
+        1) echo "${RUNNER##*/} is an identity-only build: GetSystemFirmwareTable still answers with this machine's firmware strings | fix: '$(self_cmd) runner NAME' with wine-12.0rc1-h3 or newer" ;;
+        2) echo "${RUNNER##*/} imports the Unix environment into every Windows process (HOME, PATH, DBUS_*, XAUTHORITY and the rest) | fix: '$(self_cmd) runner NAME' with wine-12.0rc1-h4 or newer" ;;
+    esac
+    if identity_patched; then
+        [[ $light = light ]] || wow64_view ||
+            echo "the 32-bit view of the identity keys is missing, and the client is 32-bit, so it falls back to this host's values | fix: $(self_cmd) identity apply"
+        [[ -n $(ident_get CX_SUPPORT_ID) ]] ||
+            echo "CxSupportId is Wine's shipped constant -- the same 16 bytes in every prefix this build creates, so it matches no real machine and every other prefix here | fix: $(self_cmd) identity cxsupport"
+        [[ -n $(ident_get WIN_BUILD) ]] ||
+            echo "no claimed Windows version: the registry answers wine.inf's build number, not one this identity drew | fix: $(self_cmd) identity win11 (or win10)"
+    fi
+    fonts_stale &&
+        echo "a font family the login page asks for cannot be answered from this box -- the window maps and the page stays blank | fix: core/install_mabi_debian.sh --fonts (it fetches the Microsoft core faces once and caches them)"
+    dxgi_is_builtin &&
+        echo "this prefix's dxgi resolves to Wine's builtin (wined3d) -- the window maps, nothing paints | fix: $(self_cmd) gpupin default"
+}
+hardening_show() { # hardening_show - the whole compliance picture in one command, for a person or a bug report
+    local lvl bad; lvl=$(runner_level)
+    case $lvl in
+        0) bad='none -- no identity patch at all' ;;
+        1) bad='identity only (the h1/h2 level)' ;;
+        2) bad='identity + SMBIOS (the h3 level)' ;;
+        3) bad='identity + SMBIOS + hidden Unix environment (the h4 level)' ;;
+    esac
+    echo "wine build  : ${RUNNER##*/}"
+    echo "  patches   : $bad"
+    echo "  gpu dlls  : $(cat "$GPU_BUILD/files/lib/wine/dxvk/version" 2>/dev/null || echo 'this build ships no DXVK')$([[ $GPU_BUILD == "$RUNNER" ]] || echo "   (pinned from ${GPU_BUILD##*/})")"
+    echo "  dxgi      : $(dxgi_is_builtin && echo 'Wine builtin (wined3d) -- nothing paints' || echo 'DXVK, md5-matched to the pinned build')"
+    echo "  fonts     : $(fonts_stale && echo 'a face the login page needs is missing -- blank page' || echo 'every face the login page asks for is answered')"
+    echo "  registry  : $(host_path_count) value(s) name this host's filesystem (0 is what every prefix that paints holds)"
+    echo "  identity  : $( [[ -f $IDENTF ]] && printf '%s (profile %s)' "$(ident_get COMPUTERNAME)" "$(ident_profile)" || echo 'none yet -- play draws one') in $IDENTF"
+    echo "  ntsync    : $([[ -e /dev/ntsync ]] && echo present || echo 'absent -- esync/fsync instead')"
+    local blocks; blocks=$(hardening_blockers)
+    if [[ -z $blocks ]]; then
+        echo "verdict     : hardened -- nothing above names this host"
+    else
+        echo "verdict     : $(grep -c . <<<"$blocks") open item(s), each with its fix below"
+        sed 's/^/  fix       : /' <<<"$blocks" | sed 's/ | fix: /\n               /'
+    fi
+    echo "  prove it    : $(self_cmd) identity verify (the firmware table, both bitnesses) and tools/envdump (the environment block)"
+}
+identity_cxsupport() { # identity_cxsupport - give this identity its own CxSupportId blob. Wine ships one fixed
+    # value in every default prefix, so all Wine prefixes ever created answer with the same 16 bytes; a real
+    # machine's differs. Fresh identities draw one (identity_gen), so this only exists to bring an old identity
+    # up to date without redrawing the machine it already answers as.
+    [[ -f $IDENTF ]] || identity_gen
+    [[ -f $IDENTF ]] || { echo "identity    : cannot write $IDENTF" >&2; return 1; }
+    local tmp; tmp=$(mktemp)
+    grep -v '^CX_SUPPORT_ID=' "$IDENTF" >"$tmp" &&
+        printf 'CX_SUPPORT_ID=%s\n' "$(rand_str 32 '0-9a-f')" >>"$tmp" && mv "$tmp" "$IDENTF" ||
+        { rm -f "$tmp"; echo "identity    : could not rewrite $IDENTF" >&2; return 1; }
+    rm -f "$PREFIX/.mabi-identity"   # the import below is keyed on the file's md5; this says so explicitly
+}
 # --- what the GPU actually did, read out of the session log and the kernel ---------------------
 # dxvk_device - the adapter DXVK created its device on, not the last one it enumerated. `Found device:` lists
 # every adapter and DXVK follows it with `Skipping: Software driver`, so the tail of that list is Mesa's
@@ -1554,17 +1670,36 @@ dxvk_device() { # dxvk_device -> "adapter (driver)" from $LOG; empty when nothin
     sed -n 's/^info:[[:space:]]*Found device: //p' "$LOG" 2>/dev/null |
         grep -viE 'llvmpipe|lavapipe|swiftshader|softpipe|virtio|gfxstream' | tail -1
 }
+# One kernel-journal read per command, not one per counter, and the caller may narrow the window. Measured
+# 2026-12-13 on this box: reading this boot's kernel log costs 2.3 s (78 125 lines) while the same query with
+# `--since @epoch` costs 0.10 s -- and `probe` asks both GPU counters below on a poll that runs every few
+# seconds, so an unbounded pair would spend five seconds of every poll in journalctl. The window is the memo
+# key, so two counters asking for the same window read the journal once. KJ_READABLE carries whether
+# journalctl could be read at all, which is what the `n/a` below means: an empty window is a real zero, an
+# unreadable journal is not.
+KJ_KEY=__unset__ KJ_TEXT='' KJ_READABLE=0
+kernel_journal() { # kernel_journal [SECONDS] -> this boot's kernel log, narrowed to the last SECONDS if given
+    local win=${1:-}
+    [[ $KJ_KEY == "$win" ]] && { printf '%s' "$KJ_TEXT"; return; }
+    KJ_KEY=$win KJ_TEXT='' KJ_READABLE=0
+    command -v journalctl >/dev/null 2>&1 || return
+    if [[ -n $win ]]; then
+        KJ_TEXT=$(journalctl -k -b --no-pager --since "@$(( $(date +%s) - win ))" 2>/dev/null)
+    else
+        KJ_TEXT=$(journalctl -k -b --no-pager 2>/dev/null)
+    fi
+    [[ $? = 0 ]] && KJ_READABLE=1
+    printf '%s' "$KJ_TEXT"
+}
 # gpu_fault_count - "<kernel Xid> <DXVK DEVICE_LOST/CS-thread>". A driver fault and a Nexon kick are identical
 # in the process table -- the picture stops, the client disappears minutes later -- and only these two sources
 # separate them: the kernel prints Xid lines carrying `pid=… name=client.exe`, DXVK answers with
 # VK_ERROR_DEVICE_LOST. `journalctl -k` needs no root on a stock Ubuntu; when the journal is not readable the
 # count comes back n/a, and the callers say so rather than claiming zero.
-gpu_fault_count() {
+gpu_fault_count() { # gpu_fault_count [SECONDS] -> "<kernel Xid> <DXVK DEVICE_LOST/CS-thread>"; SECONDS narrows the kernel half
     local j x='' d
-    if command -v journalctl >/dev/null 2>&1; then
-        j=$(journalctl -k -b --no-pager 2>/dev/null)
-        [[ -n $j ]] && x=$(grep -c 'Xid' <<<"$j")
-    fi
+    j=$(kernel_journal "${1:-}")
+    [[ $KJ_READABLE = 1 ]] && x=$(grep -c 'Xid' <<<"$j")
     d=$(grep -c 'VK_ERROR_DEVICE_LOST\|Exception on CS thread' "$LOG" 2>/dev/null)
     printf '%s %s' "${x:-n/a}" "${d:-0}"
 }
@@ -1573,12 +1708,12 @@ gpu_fault_count() {
 # kernel logged the shader exception, and the kernel was also printing `Unable to read EDID for display device
 # … (HDMI-0)` about every 16 s all day. Recreating a swapchain is where DXVK builds presenter pipelines, so a
 # display whose mode negotiation keeps failing is a candidate for the fault itself, not scenery.
-gpu_swap_pressure() {
+gpu_swap_pressure() { # gpu_swap_pressure [SECONDS] -> "<swapchain recreates> <EDID complaints>"; SECONDS narrows the kernel half
     local j s e
     s=$(grep -c 'VK_SUBOPTIMAL_KHR\|ResetSwapChain' "$LOG" 2>/dev/null)
     e=''
-    command -v journalctl >/dev/null 2>&1 &&
-        e=$(journalctl -k -b --no-pager 2>/dev/null | grep -ciE 'unable to read EDID|EDID .* (fail|invalid)')
+    j=$(kernel_journal "${1:-}")
+    [[ $KJ_READABLE = 1 ]] && e=$(grep -ciE 'unable to read EDID|EDID .* (fail|invalid)' <<<"$j")
     printf '%s %s' "${s:-0}" "${e:-n/a}"
 }
 # gpu_identity_answer - what the last session's log says DXGI answered for the adapter: the real card, or
@@ -1975,6 +2110,504 @@ bc_census() { # bc_census <pid> -- one block on stdout
     echo
 }
 
+# --- three read-only reports: what is wrong now, what happened then, how to send it --------------
+# `diagnose` answers the question a player arrives with: the window maps and paints nothing, or nothing
+# maps at all. Every cause this project has measured is one line here -- the runner's patch level, dxgi left
+# on Wine's builtin, a named font face this box cannot answer, host paths in the font table, a dll tree that
+# stopped being links, a wedged client holding GPU memory, a driver fault -- each read off files with no Wine
+# launched, and every broken one followed by the command that clears it. `fix` is the only line that decides
+# the exit status, so the panel and a bug report can tell "noted" from "broken".
+# `kick` answers the question that arrives after a session ends, and `bundle` puts both reports plus the
+# artifacts they read into one tarball that carries no hives and no client files.
+DIAG_FIXES=0
+diag_ok()   { printf '  ok    : %s\n' "$*"; }
+diag_fix()  { printf '  fix   : %s\n' "$*"; DIAG_FIXES=$((DIAG_FIXES + 1)); }
+diag_note() { printf '  note  : %s\n' "$*"; }
+diag_blockers() { # diag_blockers LINES - each hardening_blockers line as a fix, its `| fix:` tail made runnable
+    local l
+    while IFS= read -r l; do
+        [[ -n $l ]] || continue
+        diag_fix "${l%%' | fix: '*} -- run: ${l##*' | fix: '}"
+    done <<<"$1"
+}
+diagnose_report() { # diagnose_report - the blank-window report; exit 1 when any fix line was printed
+    local lvl hb rest f miss hp rd td links reg pids oth wed xid devlost swap edid hl lines l
+    DIAG_FIXES=0
+    printf 'blank-window report for %s\n' "$PREFIX"
+    printf '  wine build %s   gpu dlls from %s   (read %s)\n' "$RUNNER" "$GPU_BUILD" "$(date '+%F %T')"
+    lvl=$(runner_level)
+    hb=$(hardening_blockers)
+    # Two of the helper's lines are said below in more detail than it can say them -- the runner level with
+    # the patch each level adds, the fonts by face name with the folders that were searched -- so its two
+    # generic versions are dropped here rather than printed twice.
+    rest=$(grep -vF -e 'a font family the login page asks for' -e "dxgi resolves to Wine's builtin" <<<"$hb")
+    case $lvl in
+        3) diag_ok "runner ${RUNNER##*/} is patch level 3: the identity keys, the SMBIOS firmware table and the hidden Unix environment are all in its binaries" ;;
+        *) diag_blockers "$(head -1 <<<"$hb")"
+           diag_note 'patch levels: 0 unpatched, 1 identity keys, 2 + SMBIOS firmware table, 3 + hidden Unix environment' ;;
+    esac
+    diag_blockers "$rest"
+    if dxgi_is_builtin; then
+        diag_fix "this prefix's dxgi resolves to Wine's own builtin (wined3d): the frame maps and nothing is ever painted -- run: $(self_cmd) gpupin default"
+    else
+        diag_ok "dxgi is DXVK, not the builtin (system32/dxgi.dll $(stat -c%s "$PREFIX/drive_c/windows/system32/dxgi.dll" 2>/dev/null) bytes 64-bit, syswow64 $(stat -c%s "$PREFIX/drive_c/windows/syswow64/dxgi.dll" 2>/dev/null) bytes 32-bit)"
+    fi
+    if dxvk_stale; then
+        diag_fix "a pinned d3d/dxgi name in system32 or syswow64 is missing or is not ${GPU_BUILD##*/}'s copy -- that build pins dxvk $(dxvk_ver) -- run: $(self_cmd) play, which re-pins both arch trees before launching, or $(self_cmd) gpupin NAME to change which build supplies them"
+    else
+        diag_ok "the d3d/dxgi pair md5-matches the pinned build ${GPU_BUILD##*/}: dxvk $(dxvk_ver), vkd3d-proton $(vkd3d_ver)"
+    fi
+    if fonts_stale; then
+        miss=''
+        for f in $MS_FACES; do [[ -e $PREFIX/drive_c/windows/Fonts/$f ]] || miss+=" $f"; done
+        diag_fix "the prefix cannot answer:${miss} -- the login page names those families and draws no glyph without them (measured 2026-12-09: the same prefix reads 0.00 % bright pixels without them and paints at 17.85 % with them, same runner both times)"
+        diag_note "searched ${#FONT_DIRS[@]} folders for a copy this box owns: ${FONT_DIRS[*]}"
+        diag_note "fetch them from Microsoft once, on this machine: core/install_mabi_debian.sh --fonts, or WINEPREFIX=$PREFIX '${0%/*}/fetch_corefonts.sh' $RUNNER"
+    else
+        diag_ok "fonts: every family the login page names is answered in the prefix ($MS_FACES)"
+    fi
+    hp=$(host_path_count)
+    if (( hp )); then
+        diag_fix "$hp registry values name this host's filesystem -- every prefix that paints holds 0 (measured 2026-12-10: mabi-v109 was blank at 0.00 % bright with hostpath=683) -- run: $(self_cmd) scrub"
+    else
+        diag_ok "registry: no value names this host's filesystem, which is what every prefix that paints holds (measured 2026-12-10)"
+    fi
+    if game_dll_stale; then
+        diag_fix "$(client_dir)/appdata's own copy of the game-owned name (d3dx9_43) is not what system32 holds -- missing, a symlink, a builtin or a different file -- run: $(self_cmd) play, which places the client's copy before launching"
+    else
+        diag_ok "the game-owned dll ($(echo $GAME_OWNED | tr ' ' ', ')) in system32 is the client's own copy, pinned native"
+    fi
+    rd=$(redist_state)
+    if [[ $rd = none ]]; then
+        diag_ok "the launcher's runtime-redist step is not running"
+    else
+        diag_fix "the launcher's redist step is $rd -- it cannot finish under Wine (no inseng RegisterInstallEngineCallback), and a prefix left without those runtimes stops at the client's \"Wrong DLL present\" window -- cancel that window, then run: $(self_cmd) stop, $(self_cmd) directx --check, $(self_cmd) directx"
+    fi
+    td=$(tree_drift); links=${td#links=}; links=${links%% *}; reg=${td##*regular=}
+    if (( links == 0 || reg > links )); then
+        diag_fix "dll trees are $td in system32/syswow64: mostly regular files, so something copied dlls while following the links into ${RUNNER##*/} and the launcher and client now load dll sets from two Wine builds at once (the prefix that could never paint the login page measured 1926 regular / 0 links; this box's working one reads $links links / $reg regular, and $reg is what the pinned native copies legitimately account for) -- run: $(self_cmd) runner NAME then $(self_cmd) play, or lay down a fresh prefix with core/install_mabi_debian.sh"
+    else
+        diag_ok "dll trees are $td in system32/syswow64: the links into ${RUNNER##*/} are intact, and the regular files are the pinned native copies play owns"
+    fi
+    pids=$(game_pids)
+    oth=$(other_sessions)
+    [[ -n $oth ]] &&
+        diag_note "another prefix on this box has a session up ($oth) -- two sessions do coexist, but a second launcher dying within seconds while another is up has been measured"
+    if [[ -n $pids ]]; then
+        diag_note "this prefix owns processes now: $(wedged_summary)  (pid state RSS)"
+        wed=$(wedged_summary | awk '{for(i=1;i<=NF;i+=3) if (substr($(i+1),1,1)=="S") printf "pid %s (%s, %s); ", $i, $(i+1), $(i+2)}')
+        [[ -n $wed ]] &&
+            diag_note "$wed sleeping with nothing pending -- if its window shows no picture it is wedged, and a wedged client never exits by itself and keeps its GPU memory (box 3, 2026-12-11: 2.74 GB RSS and about 450 MiB of a 2 GiB card held for half an hour) -- run: $(self_cmd) stop"
+    else
+        diag_ok "nothing of this prefix is running -- no wedged process holding GPU memory or a compositor fence"
+    fi
+    # Fill the journal memo in this shell before the two counters below: each of them runs in its own
+    # subshell through process substitution, where a read started there cannot be handed to the other, and
+    # two whole-boot reads would cost this report 5 s instead of 2.3.
+    kernel_journal >/dev/null
+    read -r xid devlost < <(gpu_fault_count)
+    read -r swap edid < <(gpu_swap_pressure)
+    if [[ $xid != 0 || $devlost != 0 ]]; then
+        diag_note "GPU fault counters: kernel Xid $xid this boot, VK_ERROR_DEVICE_LOST / CS-thread $devlost in $(basename "$LOG") -- journalctl -k -b 0 | grep Xid names the pid and the comm, and '$(self_cmd) kick' separates a driver fault from a Nexon kick"
+    else
+        diag_ok "no GPU fault this boot: 0 kernel Xid lines and 0 VK_ERROR_DEVICE_LOST / CS-thread lines in $(basename "$LOG")"
+    fi
+    [[ $swap != 0 || $edid != 0 ]] &&
+        diag_note "swapchain churn: $swap VK_SUBOPTIMAL / ResetSwapChain lines in $(basename "$LOG"), $edid EDID complaints in the kernel log this boot -- the 2026-12-11 fault landed inside a swapchain recreate while the kernel was renegotiating a display mode every 16 s"
+    if [[ -f $GAMEDIR/logs/gpu-fault ]]; then
+        diag_note "logs/gpu-fault is present, written $(date -r "$GAMEDIR/logs/gpu-fault" '+%F %T') -- the last session tripped gpuguard's VK_ERROR_DEVICE_LOST watch; if this one faults at the same place, '$(self_cmd) options lowgpu' clamps pixel count and effects and prints the way back"
+    else
+        diag_ok "no logs/gpu-fault marker -- no session here has tripped gpuguard's VK_ERROR_DEVICE_LOST watch"
+    fi
+    hl=$(tail -1 "$GAMEDIR/logs/hardening.log" 2>/dev/null)
+    if [[ -z $hl ]]; then
+        diag_note "no logs/hardening.log yet -- every 'play' from this version writes one line: patch level, started=hardened|anyway|refused, and the open items"
+    elif [[ $hl == *started=hardened* ]]; then
+        diag_ok "last start: $hl"
+    else
+        diag_note "last start: $hl -- that session did not start on a clean environment"
+    fi
+    lines=$(grep -hE 'DXVK: v|Creating device:|VK_ERROR_DEVICE_LOST|Exception on CS thread|libEGL warning' "$LOG" 2>/dev/null | tail -5)
+    if [[ -n $lines ]]; then
+        diag_note "last 5 interesting lines of $(basename "$LOG") (written $(date -r "$LOG" '+%F %T')); a Creating device: / Found device: line is DXVK reaching a real Vulkan ICD, and the libEGL warnings are the launcher's own EGL probe -- this box prints them and still paints (measured 2026-12-13, dxgi md5-matched to DXVK), so they are not on their own the blank page:"
+        while IFS= read -r l; do printf '            %s\n' "${l:0:150}"; done <<<"$lines"
+    else
+        diag_note "$(basename "$LOG") holds no DXVK version line, no Creating device:, no device-lost and no libEGL warning -- nothing in this prefix has drawn a frame into the log this command is reading; 'play' rotates it, so logs/session.log.1 may hold the attempt that faulted"
+    fi
+    if [[ -z ${DISPLAY:-} ]] || ! command -v xwininfo >/dev/null 2>&1 || ! command -v xprop >/dev/null 2>&1; then
+        diag_note "the window check is not available here (DISPLAY unset, or xwininfo/xprop missing -- apt install x11-utils). It has to be asked of the X server because the launcher's UI renders through OpenGL and DXVK logs no frame for it, so nothing in a log can answer it"
+    elif [[ -z $pids ]]; then
+        diag_note "no window check: this prefix owns no process right now, so there is no window to look for"
+    elif launcher_window; then
+        diag_ok "this prefix owns a mapped window on \$DISPLAY=$DISPLAY -- the frame arrives; if the frame is empty, the lines above are where to look"
+    else
+        diag_note "the processes are up and none of them owns a mapped window on \$DISPLAY=$DISPLAY -- the frame never arrived. The title is not a matcher: the blank prefix maps the same 1432x776 with no name at all"
+    fi
+    return $(( DIAG_FIXES > 0 ))
+}
+
+# kick [SECONDS] - reconstruct one session out of the artifacts it left, because a Nexon kick, a GPU
+# device-lost and a clean exit leave exactly the same process table: nothing. What separates them is
+# recorded elsewhere -- the census row where the `game` column falls (BlackCipher's watchdog takes only the
+# client, ExitProcess 0xE0300000 inside client.exe, and leaves the launcher up: measured 2026-12-07 and
+# 2026-12-11), VK_ERROR_DEVICE_LOST in the session log, the kernel's Xid lines carrying `pid=… name=…`,
+# logs/gpu-fault written by gpuguard at the moment DXVK faulted, and logs/hardening.log recording what the
+# session started on. The session log carries no per-line timestamps, so a file's mtime is its timestamp.
+# When those sources do not cover the death the answer is `cannot tell` and the missing artifact is named:
+# guessing a cause from "the process is gone" is the exact mistake this command exists to stop.
+kick_report() {
+    local win=${1:-21600} t0 t1 tl='' f e l csv cf drop rows first last x0 x1 d0 d1 pids wed xn=0 xnames='' xl aft
+    local gpu_ev='' kick_ev='' verdict='' ev='' miss='' le dl_lines afl aui csage dtcp
+    [[ $win =~ ^[0-9]+$ ]] || die "kick takes SECONDS, not '$1'"
+    t1=$(date +%s); t0=$((t1 - win))
+    add_tl() { tl+="$1 $2 $3"$'\n'; }
+    printf 'kick report for %s\n' "$PREFIX"
+    printf '  window %s .. %s  (the last %s s; a bigger SECONDS covers more, e.g. %s kick 43200 for a whole evening)\n' \
+        "$(date -d "@$t0" '+%F %T')" "$(date -d "@$t1" '+%F %T')" "$win" "$(self_cmd)"
+    # What the session started on. `play` writes one line per start, which is the only place a finished
+    # session's patch level is recorded at all: measured 2026-12-13, an unpatched dll set sat in this box's
+    # runner copy through a whole day of sessions and nothing had written that down.
+    if [[ -f $GAMEDIR/logs/hardening.log ]]; then
+        while IFS= read -r l; do
+            [[ -n $l ]] || continue
+            e=$(date -d "${l%% *}" +%s 2>/dev/null) || continue
+            (( e >= t0 )) && add_tl "$e" hardening "${l#* }"
+        done <"$GAMEDIR/logs/hardening.log"
+    fi
+    for f in "$LOG" "$LOG.1" "$LOG.2" "$LOG.3"; do
+        [[ -f $f ]] || continue
+        e=$(stat -c%Y "$f" 2>/dev/null) || continue
+        (( e >= t0 )) && add_tl "$e" session "$(basename "$f"): $(wc -l <"$f") lines, $(wc -c <"$f") bytes of wine/DXVK stderr, last written at this time"
+    done
+    if [[ -f $GAMEDIR/logs/gpu-fault ]]; then
+        e=$(stat -c%Y "$GAMEDIR/logs/gpu-fault" 2>/dev/null)
+        add_tl "${e:-$t1}" gpu-fault "gpuguard wrote the marker$(sed -n '1p;s/^/ -- /p' "$GAMEDIR/logs/gpu-fault"): VK_ERROR_DEVICE_LOST appeared in $(basename "$LOG") and the client was stopped before it could wedge the desktop"
+    fi
+    for f in "$GAMEDIR"/logs/ngs-watch-*-[0-9].txt; do
+        [[ -f $f ]] || continue
+        e=$(stat -c%Y "$f" 2>/dev/null) || continue
+        (( e >= t0 )) && add_tl "$e" snapshot "$(basename "$f"): the census snapshot taken at that death -- processes, peers, threads, anti-cheat files, the last log lines"
+    done
+    # The census. Its header is the contract, and the header has changed: the 2026-12-04/05 files hold 15
+    # columns and name the anti-cheat byte count `anticheat_bytes`, the 2026-12-11/12-12 ones hold 27 and
+    # name it `bc_bytes`, adding xid, dev_lost, cs_age, g_peers and the swap counters. Every lookup goes
+    # through the header, so an old census still answers, and the columns a given census holds are printed
+    # because which census covers which session is itself part of the evidence.
+    csv=$(ls -1t "$GAMEDIR"/logs/ngs-watch-*.csv 2>/dev/null | head -1)
+    cfget() { local k; for k in "${cf[@]}"; do [[ $k == "$1="* ]] && { printf '%s' "${k#*=}"; return 0; }; done; }
+    if [[ -n $csv ]]; then
+        mapfile -t cf < <(awk -F, '
+            NR==1 { for (i=1; i<=NF; i++) c[$i]=i; ncol=NF; next }
+            {
+              row++; ep=$1
+              if (first == "") first = ep
+              last = ep
+              if (c["xid"])      { if (xid_first == "") xid_first = $(c["xid"]);     xid_last = $(c["xid"]) }
+              if (c["dev_lost"]) { if (dev_first == "") dev_first = $(c["dev_lost"]); dev_last = $(c["dev_lost"]) }
+              g = (c["game"] ? $(c["game"]) : -1)
+              if (drop == "" && pgame >= 1 && g == 0) {
+                drop      = ep
+                dgametime = (c["game_s"]      ? $(c["game_s"])      : -1)
+                dlauncher = (c["launcher"]    ? $(c["launcher"])    : -1)
+                dui       = (c["launcher_ui"] ? $(c["launcher_ui"]) : -1)
+                daes      = (c["aes_procs"]   ? $(c["aes_procs"])   : -1)
+                dbc       = (c["bc_mods"]     ? $(c["bc_mods"])     : -1)
+                dngs      = (c["ngs_service"] ? $(c["ngs_service"]) : -1)
+                dcs       = (c["cs_age"]      ? $(c["cs_age"])      : -1)
+                dtcp      = (c["g_tcp"]       ? $(c["g_tcp"])       : -1)
+                dpeers    = (c["g_peers"]     ? $(c["g_peers"])     : "")
+              }
+              if (drop != "") {
+                after++
+                if (c["launcher"]    && $(c["launcher"])    > after_launcher) after_launcher = $(c["launcher"])
+                if (c["launcher_ui"] && $(c["launcher_ui"]) > after_ui)       after_ui       = $(c["launcher_ui"])
+              }
+              pgame = g
+            }
+            END {
+              printf "ncol=%s\nrows=%s\nfirst=%s\nlast=%s\ndrop=%s\ndgametime=%s\ndlauncher=%s\ndui=%s\ndaes=%s\ndbc=%s\ndngs=%s\ndcs=%s\ndtcp=%s\ndpeers=%s\nafter=%s\nafter_launcher=%s\nafter_ui=%s\nxid_first=%s\nxid_last=%s\ndev_first=%s\ndev_last=%s\n",
+                ncol, row, first, last, drop, dgametime, dlauncher, dui, daes, dbc, dngs, dcs, dtcp, dpeers,
+                after, after_launcher, after_ui, xid_first, xid_last, dev_first, dev_last
+            }' "$csv")
+        rows=$(cfget rows); first=$(cfget first); last=$(cfget last); drop=$(cfget drop)
+        if [[ -n $first ]]; then
+            add_tl "$first" census "$(basename "$csv"): $rows rows, columns it holds: $(head -1 "$csv" | tr ',' ' ')"
+            add_tl "$last" census "$(basename "$csv") ends here, $((t1 - last)) s before now"
+            (( last < t0 )) &&
+                add_tl "$last" census "this census ended before the window opened, so it speaks for the session it covers and not for the newest one"
+        else
+            # A census that got no further than its header line is evidence too: the watch loop writes a row
+            # only while the prefix owns a process whose environment carries this WINEPREFIX (measured
+            # 2026-12-08: six hours of watching, 0 rows, because the session was running in another game dir).
+            add_tl "$(stat -c%Y "$csv" 2>/dev/null || echo "$t1")" census "$(basename "$csv") holds only its header line -- $(head -1 "$csv" | tr ',' ' ') -- and no row, so the watch loop never saw one of this prefix's processes"
+        fi
+        aft=$(cfget after); aft=${aft:-0}
+        if [[ -n $drop ]]; then
+            add_tl "$drop" census "the game column fell to 0 with the client up for $(cfget dgametime) s: launcher $(cfget dlauncher) process(es), launcher_ui $(cfget dui), in-process shield modules $(cfget dbc), .aes helpers $(cfget daes), ngs_service $(cfget dngs), g_tcp $(cfget dtcp), character-select portrait $(cfget dcs) s old, peers $(cfget dpeers)"
+            (( aft > 0 )) &&
+                add_tl "$last" census "$aft census row(s) after the client died, launcher up to $(cfget after_launcher) process(es), launcher_ui $(cfget after_ui)"
+        elif [[ -n $last ]]; then
+            add_tl "$last" census "no row where the game column fell: this census never sampled a death -- the watch loop writes nothing once the prefix owns no process, so the last row is the last interval in which something was up"
+        fi
+        x0=$(cfget xid_first); x1=$(cfget xid_last); d0=$(cfget dev_first); d1=$(cfget dev_last)
+        [[ -n $x0 && -n $d0 ]] &&
+            add_tl "${last:-$first}" census "counters over the run: kernel xid $x0 -> $x1, DXVK dev_lost $d0 -> $d1 (both cumulative for the whole log and system, so read the delta, not the value)"
+    else
+        add_tl "$t1" census "no census CSV under $GAMEDIR/logs: nothing was ever sampled while this prefix ran. Next session: $(self_cmd) watch 10 8h"
+    fi
+    # Kernel GPU faults in the window, with their own timestamps. Read in short-iso rather than through
+    # kernel_journal because the timeline needs the year, and bounded: a box that has been printing Xid 13
+    # all day should not bury the session in it.
+    while IFS= read -r xl; do
+        [[ -n $xl ]] || continue
+        e=$(date -d "${xl%% *}" +%s 2>/dev/null) || continue
+        add_tl "$e" kernel "${xl#*kernel: }"
+        xn=$((xn + 1))
+        xnames+=" $(grep -oE 'pid=[0-9]+, name=[^,]*' <<<"$xl")"
+    done < <(journalctl -k -b --no-pager -o short-iso --since "@$t0" 2>/dev/null |
+              grep -iE 'Xid|Graphics Exception' | head -12)
+    pids=$(game_pids)
+    if [[ -n $pids ]]; then
+        add_tl "$t1" processes "still up now: $(wedged_summary)  (pid state RSS)"
+        wed=$(wedged_summary | awk '{for(i=1;i<=NF;i+=3) if (substr($(i+1),1,1)=="S") printf "%s(%s %s) ", $i, $(i+1), $(i+2)}')
+        [[ -n $wed ]] && add_tl "$t1" processes "sleeping with nothing pending: $wed"
+    else
+        add_tl "$t1" processes "nothing of this prefix is running now"
+    fi
+    ngs_installed &&
+        add_tl "$t1" ngs "installed (NGService.exe and its Services\\NGS key); the host $(ngs_running && echo 'is running now' || echo 'is not running now')" ||
+        add_tl "$t1" ngs 'not installed in this prefix (no NGService.exe, or no Services\NGS key)'
+    sort -k1,1n <<<"${tl%$'\n'}" | while read -r e l f; do
+        printf '  %s  %-9s: %s\n' "$(date -d "@$e" '+%F %T')" "$l" "$f"
+    done
+    # The gates, in the order the evidence gets stronger. A fault marker, a device-lost line in the log that
+    # belongs to this window, Xid lines in the kernel, or a census dev_lost/xid column that moved are direct
+    # statements that the driver dropped the context. Only when none of them speaks does the census shape
+    # decide: client gone with the launcher still up is BlackCipher's watchdog; a character-select portrait
+    # re-rendered seconds before the client vanished, with its peers still open, is the player leaving the
+    # world (the 4h49m run of 2026-12-07 ended that way: portrait 6 s old, all five peers still ESTAB).
+    dl_lines=$(grep -c 'VK_ERROR_DEVICE_LOST\|Exception on CS thread' "$LOG" 2>/dev/null); dl_lines=${dl_lines:-0}
+    le=$(stat -c%Y "$LOG" 2>/dev/null || echo 0)
+    [[ $dl_lines != 0 && $le -ge t0 ]] &&
+        gpu_ev+=" $(basename "$LOG") holds $dl_lines VK_ERROR_DEVICE_LOST / CS-thread line(s), last written $(date -d "@$le" '+%F %T');"
+    [[ -f $GAMEDIR/logs/gpu-fault ]] &&
+        gpu_ev+=" logs/gpu-fault, written $(date -r "$GAMEDIR/logs/gpu-fault" '+%F %T') by gpuguard;"
+    (( xn )) && gpu_ev+=" $xn kernel Xid / Graphics Exception line(s) in the window, naming:$xnames;"
+    [[ -n $(cfget dev_first) && -n $(cfget dev_last) ]] && (( $(cfget dev_last) > $(cfget dev_first) || $(cfget xid_last) > $(cfget xid_first) )) &&
+        gpu_ev+=" the census counters moved: dev_lost $(cfget dev_first) -> $(cfget dev_last), xid $(cfget xid_first) -> $(cfget xid_last);"
+    afl=$(cfget after_launcher); afl=${afl:-0}; aui=$(cfget after_ui); aui=${aui:-0}
+    csage=$(cfget dcs); csage=${csage:--1}; dtcp=$(cfget dtcp); dtcp=${dtcp:--1}
+    if [[ -n $pids ]]; then
+        verdict='still running'
+        ev="this prefix owns $(grep -c . <<<"$pids") process(es) at $(date '+%F %T'): $(wedged_summary)"
+    elif [[ -n $gpu_ev ]]; then
+        verdict='GPU device-lost'
+        ev="${gpu_ev%?}"
+    elif [[ -n $drop && ( $afl -ge 1 || $aui -ge 1 ) ]]; then
+        verdict='anti-cheat kick'
+        ev="census $(basename "$csv"): the game column fell to 0 at $(date -d "@$drop" '+%F %T') after $(cfget dgametime) s of play and $aft later row(s) still show a launcher (up to $afl process(es), launcher_ui $aui), with in-process shield modules $(cfget dbc) and .aes helpers $(cfget daes) in the death row, ngs_service $(cfget dngs), and no device-lost or Xid evidence above"
+        kick_ev="the shape only: Nexon's own reason string is in no log this box holds, so this says 'the client alone was taken while the launcher survived', not what the server objected to"
+    elif [[ -n $drop && $csage -ge 0 && $csage -le 120 && $dtcp -gt 0 ]]; then
+        verdict='clean exit'
+        ev="census $(basename "$csv"): at the death row the character-select portrait was $csage s old with $dtcp TCP session(s) still open ($(cfget dpeers)) -- the client re-rendered character select before it left, which is the logout / character-switch shape measured 2026-12-07, and there is no device-lost or Xid evidence above"
+    else
+        verdict='cannot tell'
+        if [[ -z $csv ]]; then
+            miss="no census CSV under $GAMEDIR/logs at all -- run '$(self_cmd) watch 10 8h' beside the next session;"
+        elif [[ -z $drop ]]; then
+            if [[ -z $rows || $rows = 0 ]]; then
+                miss="the newest census ($(basename "$csv")) holds no rows at all, so it never sampled a process of this prefix;"
+            else
+                miss="the newest census ($(basename "$csv")) never sampled a death: $rows rows ending $(date -d "@$last" '+%F %T'), $((t1 - last)) s before now;"
+            fi
+        fi
+        [[ ${dl_lines:-0} = 0 ]] &&
+            miss+=" no VK_ERROR_DEVICE_LOST / CS-thread line in $(basename "$LOG") (its mtime $(date -d "@${le:-0}" '+%F %T'));"
+        (( xn == 0 )) && miss+=' no kernel Xid / Graphics Exception line inside the window;'
+        [[ -z $miss ]] && miss="the sources agree on nothing and contradict each other -- re-read them with '$(self_cmd) watch 10 8h' running through the next session"
+        ev="no source that separates a kick from a device-lost from a clean exit covers this death"
+    fi
+    printf '%-10s: %s\n' verdict "$verdict"
+    printf '%-10s: %s\n' evidence "$ev"
+    [[ -n $kick_ev ]] && printf '%-10s: %s\n' caveat "$kick_ev"
+    [[ -n $miss ]] && printf '%-10s: %s\n' missing "${miss# }"
+    printf '%-10s: %s\n' 'send it' "$(self_cmd) bundle"
+}
+
+# The host packages install_mabi_debian.sh wants, in the apt names it maps them to: its REQ_MIN requirements
+# and the i386 set its multilib stage installs. versions.txt carries the versions because the installer's
+# own --check only ever says present / absent, and "it works on my box" is unanswerable without them.
+HOST_PKGS='curl ca-certificates tar xz-utils zstd cabextract libvulkan1 mesa-vulkan-drivers vulkan-tools
+           libc6:i386 libx11-6:i386 libgl1:i386 libvulkan1:i386 mesa-vulkan-drivers:i386 libasound2t64:i386
+           libgnutls30t64:i386 libgcrypt20:i386 libgpg-error0:i386 libosmesa6:i386 libopenal1:i386
+           libncurses6:i386'
+bundle_versions() {
+    local wv p v
+    wv=$(sed -n 's/^wine[[:space:]]\{1,\}//p' "$RUNNER/RUNNERMETA" 2>/dev/null | head -1)
+    if [[ -n $wv ]]; then
+        printf '%-13s: %s (read from RUNNERMETA in %s, so no Wine was launched)\n' wine "$wv" "${RUNNER##*/}"
+    else
+        printf '%-13s: %s (%s ships no RUNNERMETA, so the version was asked of the runner binary under timeout)\n' \
+            wine "$(timeout -k 5 10 "$WINE" --version 2>/dev/null)" "${RUNNER##*/}"
+    fi
+    printf '%-13s: %s (patch level %s), gpu dlls from %s\n' runner "${RUNNER##*/}" "$(runner_level)" "${GPU_BUILD##*/}"
+    printf '%-13s: %s\n' dxvk "$(cat "$GPU_BUILD/files/lib/wine/dxvk/version" 2>/dev/null ||
+        echo 'no files/lib/wine/dxvk/version in this build')"
+    printf '%-13s: %s\n' vkd3d-proton "$(vkd3d_ver || echo 'no files/lib/wine/vkd3d-proton/version in this build')"
+    printf '%-13s: %s\n' 'dxvk device' "$(dxvk_device || echo 'nothing in logs/session.log yet -- no session has reached a device here')"
+    printf '%-13s: %s / kernel %s / %s\n' host \
+        "$(sed -n 's/^PRETTY_NAME=//p' /usr/lib/os-release 2>/dev/null | tr -d '"')" "$(uname -r)" "$(uname -m)"
+    printf '%-13s: %s\n' gpu "$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader 2>/dev/null | head -1)"
+    command -v dpkg-query >/dev/null 2>&1 || {
+        printf '%-13s: dpkg-query is not on this box; the packages this file wants by name are: %s\n' \
+            packages "$(tr '\n' ' ' <<<"$HOST_PKGS")"
+        return
+    }
+    for p in $HOST_PKGS; do
+        v=$(dpkg-query -W -f '${Package} ${Version}\n' "$p" 2>/dev/null)
+        printf '%-13s: %s\n' package "${v:-$p not installed}"
+    done
+}
+
+# bundle - one tarball a bug report can attach: both reports above, the state commands' output, and the
+# artifacts they read. Deliberately absent: the prefix hives (they hold the account's tokens and machine
+# answers) and everything under the game client folder (Nexon's files, and several gigabytes). Nothing here
+# is redacted, which is why CONTENTS.txt tells the person sending it to look for their own account name.
+bundle_write() {
+    local stamp out tmp f n d dl files=() newest=()
+    stamp=$(date +%Y%m%d-%H%M)
+    out="$GAMEDIR/logs/mabi-report-$stamp.tar.gz"
+    tmp=$(mktemp -d "$GAMEDIR/logs/.mabi-bundle-XXXXXX") || die "cannot make a scratch folder under $GAMEDIR/logs"
+    trap 'rm -rf "$tmp"' RETURN
+    diagnose_report >"$tmp/diagnose.txt" 2>&1; dl=$?
+    kick_report >"$tmp/kick.txt" 2>&1
+    hardening_show >"$tmp/hardening.txt" 2>&1
+    identity_show >"$tmp/identity.txt" 2>&1
+    bundle_versions >"$tmp/versions.txt"
+    if [[ -f $GAMEDIR/logs/hardening.log ]]; then cp "$GAMEDIR/logs/hardening.log" "$tmp/hardening.log"
+    else printf 'no logs/hardening.log: this prefix has never been started by a version that records one\n' >"$tmp/hardening.log"; fi
+    if [[ -f $LOG ]]; then tail -400 "$LOG" >"$tmp/session-log.tail400.txt"
+    else printf 'no logs/session.log: no session has run wine against this prefix since it was created\n' >"$tmp/session-log.tail400.txt"; fi
+    [[ -f $GAMEDIR/logs/gpu-fault ]] && cp "$GAMEDIR/logs/gpu-fault" "$tmp/gpu-fault" &&
+        printf 'note     : logs/gpu-fault included -- gpuguard recorded a VK_ERROR_DEVICE_LOST here\n'
+    [[ -f $GAMEDIR/logs/gpu-fault ]] || printf 'note     : no logs/gpu-fault marker, so nothing is included for it\n'
+    [[ -f $ENVF ]] && cp "$ENVF" "$tmp/mabi.env" ||
+        printf 'note     : no %s, so the DXVK config is at its defaults\n' "${ENVF##*/}"
+    mapfile -t newest < <(ls -1t "$GAMEDIR"/logs/ngs-watch-*.csv 2>/dev/null | head -2)
+    for f in "${newest[@]}"; do cp "$f" "$tmp/${f##*/}"; done
+    (( ${#newest[@]} )) || printf 'note     : no logs/ngs-watch-*.csv census to include -- run %s watch 10 8h in the next session\n' "$(self_cmd)"
+    mapfile -t files < <(find "$tmp" -maxdepth 1 -type f -printf '%f\n' | sort)
+    {
+        printf 'Mabinogi on Linux -- diagnostic bundle, %s\n' "$(date -Is)"
+        printf 'prefix: %s\nwine:   %s\ngpu:    %s\n\n' "$PREFIX" "$RUNNER" "$GPU_BUILD"
+        printf '%-26s %s\n' FILE WHAT_IT_IS
+        for n in "${files[@]}"; do
+            case $n in
+                diagnose.txt)             d='the blank-window report: one line per thing that can stop the page painting, with the command that clears it' ;;
+                kick.txt)                 d='what happened to the last session: timeline, verdict, the evidence the verdict used' ;;
+                hardening.txt)            d='`hardening` output: patch level read out of the runner binaries, dxgi, fonts, host paths, identity, verdict' ;;
+                identity.txt)             d='`identity show` output: the machine this prefix answers as (name, disk, volume, MACs, Windows version surface)' ;;
+                hardening.log)            d='one line per session start: patch level, started=hardened|anyway|refused, and the open items' ;;
+                session-log.tail400.txt)  d='the last 400 lines of logs/session.log: DXVK version, the device it found, any device-lost or CS-thread fault' ;;
+                gpu-fault)                d='gpuguard marker, written at the moment VK_ERROR_DEVICE_LOST appeared in the session log' ;;
+                mabi.env)                 d='the DXVK config line and toggles in force for this prefix' ;;
+                versions.txt)             d='wine / DXVK / vkd3d-proton builds, the adapter DXVK reached, and the host package versions the installer needs' ;;
+                ngs-watch-*.csv)          d='the anti-cheat census: one row per interval while the prefix owned processes, columns named in the header line' ;;
+                *)                        d='(no description -- included as found)' ;;
+            esac
+            printf '%-26s %s\n' "$n" "$d"
+        done
+        printf '\nNothing from the prefix hives (system.reg, user.reg, the drives) or from the game client\n'
+        printf 'folder is in here. Before sending this, look for yourself in it: grep the unpacked files for\n'
+        printf 'your own account name, character name and e-mail address (grep -ri "your-account-name" over the\n'
+        printf 'unpacked folder) and delete anything that is yours -- the launcher writes its own log lines and\n'
+        printf 'this command redacts nothing.\n'
+    } >"$tmp/CONTENTS.txt"
+    files+=(CONTENTS.txt)
+    tar -czf "$out" -C "$tmp" -- "${files[@]}" || die "tar could not write $out"
+    printf '%-10s: %s\n' bundle "$out"
+    printf '%-10s: %s\n' size "$(du -h "$out" | cut -f1)  ($(printf '%s\n' "${files[@]}" | grep -c .) files; diagnose exited $dl)"
+}
+
+# Is this the current build? One question, asked before someone files a bug against an old AppImage or an old
+# runner. Nothing else in the project needs the answer, so it is the only place in the whole toolchain that talks
+# to GitHub: one request per check, 12 s cap, and the answer cached a day in $GAMEDIR/logs/update-check -- the web
+# page can be opened many times an hour and GitHub's unauthenticated releases API stops answering past 60 requests
+# an hour per address. A box with no outbound web gets "could not reach GitHub", never a hang and never a guess.
+update_check() { # update_check [--force]
+    local here ver='' tag='' rtag='' body='' now cache age name
+    here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    ver=${MABI_VERSION:-}
+    [[ -n $ver ]] || ver=$(cat "$here/../version" 2>/dev/null || true)
+    cache=$GAMEDIR/logs/update-check
+    now=$(date +%s)
+    if [[ ${1:-} != --force && -f $cache ]] && (( now - $(stat -c %Y "$cache") < 86400 )); then
+        tag=$(sed -n 's/^launcher=//p' "$cache" | head -1)
+        rtag=$(sed -n 's/^runner=//p' "$cache" | head -1)
+    else
+        body=$(curl -fs -m 12 'https://api.github.com/repos/ETomberg391/Mabi-on-Linux/releases?per_page=100' 2>/dev/null || true)
+        if [[ -n $body ]]; then
+            # The releases API answers newest first, so the first v tag is the current AppImage and the first
+            # runner-* tag is the current runner (build/runner-tarball.sh publishes that pin tag). The JSON is
+            # pretty printed -- `"tag_name": "v1.0.23"` with a space -- so the pattern allows for it.
+            local tags
+            tags=$(printf '%s\n' "$body" | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' | cut -d'"' -f4)
+            tag=$(printf '%s\n' "$tags" | grep -E '^v[0-9]' | head -1)
+            rtag=$(printf '%s\n' "$tags" | grep -E '^runner-' | head -1)
+        else
+            # Rate limited, blocked, or offline: a HEAD on releases/latest still names the newest tag in its
+            # redirect, which covers the launcher half. The runner half has no answer and says so.
+            tag=$(curl -s -o /dev/null -m 12 -L -w '%{url_effective}' \
+                   'https://github.com/ETomberg391/Mabi-on-Linux/releases/latest' 2>/dev/null || true)
+            tag=${tag##*/}
+            case $tag in ''|latest) tag='' ;; esac
+        fi
+        [[ -n $tag || -n $rtag ]] && printf 'launcher=%s\nrunner=%s\n' "$tag" "$rtag" >"$cache"
+    fi
+
+    printf '%-10s: %s\n' launcher "${ver:-not recorded -- this is a checkout, not an AppImage}"
+    if [[ -z $tag ]]; then
+        printf '%-10s: %s\n' '' 'could not reach GitHub (api.github.com and the releases/latest redirect both failed)'
+    elif [[ -z $ver || $ver == development ]]; then
+        printf '%-10s: %s\n' '' "newest published release is $tag -- https://github.com/ETomberg391/Mabi-on-Linux/releases/latest"
+    else
+        ver_cmp "$ver" "$tag"
+        case $? in
+          0) printf '%-10s: %s\n' '' "$tag is the newest published release" ;;
+          1) printf '%-10s: %s\n' '' "this build sits in front of the newest published release ($tag) -- nothing to fetch until the next release is cut" ;;
+          *) printf '%-10s: %s\n' '' "newer published release: $tag -- https://github.com/ETomberg391/Mabi-on-Linux/releases/latest" ;;
+        esac
+    fi
+    printf '%-10s: %s\n' runner "${RUNNER##*/}"
+    if [[ -z $rtag ]]; then
+        printf '%-10s: %s\n' '' 'no runner-* release tag was found -- the runner may ride on a v release, which install_mabi_debian.sh probes by asset name'
+    else
+        name=${rtag#runner-}
+        if [[ $name == "${RUNNER##*/}" ]]; then
+            printf '%-10s: %s\n' '' "runner-$name is the published runner and this prefix is on it"
+        elif [[ ${RUNNER##*/} == "${name%-h*}-h"[0-9]* && $name == *-h[0-9]* ]]; then
+            if (( ${name##*-h} > ${RUNNER##*-h} )); then
+                printf '%-10s: %s\n' '' "newer published runner: $name -- fix: core/install_mabi_debian.sh --runner $name (a new prefix, or re-pin an existing one with 'runner $name')"
+            else
+                printf '%-10s: %s\n' '' "the newest published runner tag ($name) sits behind the one here -- nothing to fetch"
+            fi
+        else
+            printf '%-10s: %s\n' '' "published runner is $name, this prefix uses ${RUNNER##*/} -- different builds; 'runner' lists what is on this box"
+        fi
+    fi
+    return 0
+}
+
+# `v1.0.30` against `v1.0.23` is not a string question: a tree sitting in front of the newest published release has
+# to be told so, not invited to download an older AppImage. sort -V does the ordering; the equal case is checked first
+# because two equal strings can still differ by the leading v.
+ver_cmp() { # ver_cmp A B -> 0 equal, 1 A ahead of B, 2 B ahead of A
+    local a=${1#v} b=${2#v}
+    [[ $a == "$b" ]] && return 0
+    [[ $(printf '%s\n%s\n' "$a" "$b" | sort -V | head -1) == "$b" ]] && return 1
+    return 2
+}
+
 cmd=${1:-play}
 case $cmd in
     play)
@@ -2036,6 +2669,35 @@ case $cmd in
             echo "  note: MABI_NO_SCRUB=1 -- leaving the host paths Wine wrote into the registry alone"
         else
             scrub_host_paths
+        fi
+        # Nothing patched means nothing this prefix says about the machine belongs to this prefix: the launcher
+        # and the client hand the security client this host's name, MACs, serials, firmware table and, below the
+        # h4 level, the Unix environment as well. play re-links dlls and writes the identity, but it cannot
+        # compile a patch or change the machine mid-session, so the remaining gaps are said out loud and the run
+        # is asked for rather than assumed. The verdict also goes into logs/hardening.log with the patch level, so
+        # a later kick or crash report can say what the session actually ran on: on 2026-12-13 an unpatched set of
+        # dlls sat in this box's runner copy for a whole day of sessions and nothing had written that down.
+        hardblocks=$(hardening_blockers)
+        hardstart=hardened
+        [[ -n $hardblocks ]] && hardstart=refused
+        [[ -n $hardblocks && ${MABI_PLAY_ANYWAY:-0} = 1 ]] && hardstart=anyway
+        mkdir -p "$GAMEDIR/logs" 2>/dev/null
+        printf '%s lvl=%s started=%s items=%s%s\n' "$(date -Is)" "$(runner_level)" "$hardstart" \
+            "$(grep -c . <<<"$hardblocks")" \
+            "${hardblocks:+  :: $(tr '\n' ';' <<<"$hardblocks" | sed -E 's/ \| fix: [^;]*//g')}" \
+            >>"$GAMEDIR/logs/hardening.log" 2>/dev/null || true
+        if [[ -z $hardblocks ]]; then
+            echo "  hardening : the build carries every patch, the identity keys answer in both views, and nothing in the hives names this host"
+        else
+            echo "  hardening : $(grep -c . <<<"$hardblocks") open item(s) -- this session answers partly as the host underneath it"
+            sed 's/^/              /' <<<"$hardblocks"
+            if [[ ${MABI_PLAY_ANYWAY:-0} != 1 ]]; then
+                echo "fix"
+                echo "     run it anyway : MABI_PLAY_ANYWAY=1 $(self_cmd) play"
+                echo "     full report   : $(self_cmd) hardening"
+                exit 1
+            fi
+            echo "  note: MABI_PLAY_ANYWAY=1 -- starting on this environment anyway"
         fi
         # A client that entered DXVK's device-lost loop does not exit: box 3 measured one holding 2.7 GB RSS and
         # ~450 MiB of a 2 GiB card for half an hour, and the compositor's fence path then took the whole desktop
@@ -2592,6 +3254,15 @@ case $cmd in
         printf 'other=%s\n' "$(other_sessions)"
         ngs_installed && printf 'ngs=%s\n' "$(ngs_running && echo running || echo stopped)" || printf 'ngs=none\n'
         printf 'gpu=%s\n' "$(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null)"
+        # GPU fault state in three keys. The window is one hour, not the whole boot: a whole-boot kernel read
+        # costs 2.3 s on this box (78 125 kernel lines, measured 2026-12-13) and the page polls every few
+        # seconds, while the same query narrowed to an hour costs 0.10 s -- and both counters below share one
+        # memoized read. `status` and `diagnose` keep the whole-boot figure. gpuguard writes the marker file
+        # empty, so faultmark= is usually empty even when the marker exists: the file's existence is the fact,
+        # and `diagnose` prints its mtime.
+        printf 'gpufaults=%s\n' "$(gpu_fault_count 3600)"
+        printf 'gpuswap=%s\n' "$(gpu_swap_pressure 3600)"
+        printf 'faultmark=%s\n' "$(sed -n '1p' "$GAMEDIR/logs/gpu-fault" 2>/dev/null)"
         printf 'd3d9=%s\n' "$(dxvk_stale && echo 'not the pinned build' || echo 'pinned DXVK, md5 match')"
         printf 'd3dx9=%s\n' "$(game_dll_stale && echo 'not the client copy' || echo 'client copy, native')"
         printf 'hostpaths=%s\n' "$(host_path_count)"
@@ -2600,6 +3271,14 @@ case $cmd in
         printf 'identity=%s\n' "$(ident_get COMPUTERNAME)"
         printf 'identprofile=%s\n' "$(ident_profile)"
         printf 'identities=%s\n' "$(profile_names | tr '\n' ' ')"
+        # The compliance state as three cheap facts: what the runner's binaries carry, how many items are open,
+        # and what they are. `light` because this answers on the page's poll every few seconds -- the check that
+        # has to ask Wine a question stays in `hardening` and in the pre-launch gate, where one regq is nothing.
+        printf 'hardlvl=%s\n' "$(runner_level)"
+        hb=$(hardening_blockers light)
+        printf 'hardblocks=%s\n' "$(grep -c . <<<"$hb")"
+        [[ -n $hb ]] && printf 'hardwhy=%s\n' "$(sed 's/ | fix: .*//' <<<"$hb" | tr '\n' ';')"
+        printf 'hardlast=%s\n' "$(tail -1 "$GAMEDIR/logs/hardening.log" 2>/dev/null)"
         export_toggles >/dev/null
         printf 'cap=%s\n' "$(read_cfg | sed -n 's/.*dxvk.maxFrameRate = \([0-9]*\).*/\1/p')"
         # probe answers in the vocabulary the toggles take, not the raw DXVK string: the page's FPS-overlay
@@ -2627,6 +3306,34 @@ case $cmd in
         printf 'oneoff=%s\n' "$(env_oneoff)"
         ;;
 
+    hardening)
+        # Everything the compliance question needs in one place: the patch level read out of the binaries, what
+        # this prefix answers for the machine, and a fix line per open item (2026-12-13: an unpatched dll slipped
+        # into this box's runner copy and only `identity show` ever noticed, so the fact now has its own command).
+        hardening_show
+        ;;
+    diagnose)
+        # The blank-login / won't-paint report. Read-only: nothing here starts Wine, and the kernel-journal
+        # counters run unbounded because this is a person reading a report, not the panel polling.
+        [[ -f $PREFIX/system.reg ]] || die "no prefix at $PREFIX -- run core/install_mabi_debian.sh"
+        diagnose_report
+        exit $?
+        ;;
+    kick)
+        # Reconstruct a finished session from its artifacts; SECONDS is how far back to look.
+        kick_report "${2:-}"
+        ;;
+    bundle)
+        # diagnose + kick + state + logs + versions into logs/mabi-report-*.tar.gz, hives and client files
+        # excluded -- the thing to attach when someone asks "what does my box say".
+        [[ -f $PREFIX/system.reg ]] || die "no prefix at $PREFIX -- run core/install_mabi_debian.sh"
+        bundle_write
+        ;;
+    update)
+        # "Am I on the current build?" -- cached, so the page's button and a terminal both answer without
+        # spending a GitHub request every time. --force re-asks.
+        update_check "${2:-}"
+        ;;
     status)
         echo "wine        : $WINE"
         echo "  version   : $("$WINE" --version 2>/dev/null)"
@@ -2958,16 +3665,24 @@ case $cmd in
         case ${2:-} in
             '')
                 echo "gpu dlls from: $GPU_BUILD$([[ $GPU_BUILD == "$RUNNER" ]] && echo ' (the wine build itself)')"
-                echo "             : this release pairs wine $RUNNER_DEFAULT with GPU dlls from $GPU_DEFAULT"
-                echo "             : 'gpupin NAME' pins another build, 'gpupin default' the release pairing, 'gpupin follow' the wine build"
+                echo "             : a fresh install takes the d3d set from the wine build itself when it ships a DXVK" \
+                     "(this project's published runner does); $GPU_DEFAULT only partners a build that ships none"
+                echo "             : 'gpupin NAME' pins another build, 'gpupin default' that fresh-install choice, 'gpupin follow' the wine build"
                 exit 0
                 ;;
             default)
-                [[ -d $RUNNERS/$GPU_DEFAULT/files/lib/wine/dxvk ]] ||
-                    die "$GPU_DEFAULT is not installed with a DXVK -- core/install_mabi_debian.sh --runner $GPU_DEFAULT, or pin another build with 'gpupin NAME'"
-                setting_set GPUBUILD "$RUNNERS/$GPU_DEFAULT"
-                GPU_BUILD=$RUNNERS/$GPU_DEFAULT
-                echo "gpu dlls pinned to this release's pairing: $GPU_BUILD   (wine stays ${RUNNER##*/})"
+                # "default" is what a fresh install pins. The published runner carries its own DXVK / vkd3d /
+                # nvapi / ICU set (install_mabi_debian.sh resolves the same way), so the wine build is the
+                # answer whenever it ships one; GPU_DEFAULT only applies to a build that ships none.
+                if [[ -d $RUNNER/files/lib/wine/dxvk ]]; then
+                    setting_set GPUBUILD "$RUNNER"; GPU_BUILD=$RUNNER
+                    echo "gpu dlls pinned to the wine build itself, which is what a fresh install gets: $GPU_BUILD"
+                else
+                    [[ -d $RUNNERS/$GPU_DEFAULT/files/lib/wine/dxvk ]] ||
+                        die "$GPU_DEFAULT is not installed with a DXVK -- core/install_mabi_debian.sh --runner $GPU_DEFAULT, or pin another build with 'gpupin NAME'"
+                    setting_set GPUBUILD "$RUNNERS/$GPU_DEFAULT"; GPU_BUILD=$RUNNERS/$GPU_DEFAULT
+                    echo "gpu dlls pinned to $GPU_BUILD -- ${RUNNER##*/} ships no DXVK of its own"
+                fi
                 ;;
             follow)
                 # A wine build with no DXVK of its own cannot "follow" itself: link_src finds nothing, so
@@ -3288,7 +4003,7 @@ case $cmd in
         # volatile HARDWARE hive; booting under a running session re-runs wine.inf over a live services.exe
         # and changes nothing the running client can see. Same rule as switching the wine build.
         case ${2:-show} in
-            apply|reset|use|win10|win11)
+            apply|reset|use|win10|win11|cxsupport)
                 pids=$(game_pids)
                 [[ -z $pids ]] ||
                     die "this prefix has a session up (pid $(tr '\n' ' ' <<<"$pids")) -- '${0##*/} stop' before changing the machine it answers as" ;;
@@ -3309,10 +4024,14 @@ case $cmd in
                    identity_write
                    echo "windows     : $(ident_get WIN_PROFILE) build $(ident_get WIN_BUILD)" \
                         "$(ident_get WIN_DISPLAY_VERSION) -- takes effect on the next '$0 play'" ;;
+            cxsupport) identity_patched || echo "note: $RUNNER is unpatched; the key below stays unread there"
+                   identity_cxsupport
+                   identity_write
+                   echo "CxSupportId : $(ident_get CX_SUPPORT_ID) -- drawn for this prefix, takes effect on the next '$0 play'" ;;
             list)   identity_list ;;
             use)    identity_use "${3:-}" ;;
             new)    identity_new "${3:-}" ;;
-            *)     die "identity takes show|list|use NAME|new NAME|reset|apply|win10|win11" ;;
+            *)     die "identity takes show|list|use NAME|new NAME|reset|apply|cxsupport|win10|win11" ;;
         esac
         ;;
 

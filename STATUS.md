@@ -2,6 +2,8 @@
 
 Working notes for the AppImage / GUI work — handoff detail lives here, user docs in `README.md`
 and `core/README.md`.
+Release state while writing: the newest tag on GitHub is **v1.0.23**; this checkout carries the commits through
+**v1.0.30** and the release is cut by hand. The paragraph below is that round's summary and is kept as written.
 Released: **v1.0.18** — the small-card preset box 3 asked for (`options lowgpu` / `options native`, the install
 that queues it on a ≤ 2 GiB card, `display --low`, the `gpuguard` log watcher, render-size and window-mode
 dropdowns, dark dropdown popups), on top of v1.0.17 (the frame cap follows the panel, `options K=V`, the
@@ -3900,3 +3902,101 @@ a one-off behind its own job window and never blocks the page; the pin compariso
 Shipped as v1.0.29: page script transpiles (31.9 KB, and every top-level region compiles on its own), `bash -n` clean
 on core and the installer, and the running v1.0.29 window reported `pollDelay()` = 60000 with `pageFocused` = 0 after
 a synthetic blur, 5000 again on focus.
+
+---
+
+## 2026-12-13 (night) — the improvement list: ten ideas in, the rest answered
+
+The user asked what else the launcher should do for everyone. Eighteen ideas were listed and triaged together; each
+row says what the code does now, so nobody has to re-derive it from a chat log.
+
+| # | idea | answer | where |
+|---|---|---|---|
+| 1 | the runner dropdown should not offer unhardened builds | in — it lists this project's hardened builds; other extracts in `~/Games/runners` stay reachable by name under a details row, and a path outside that folder can be typed | `ui/index.html` `hardened()` / `applyRunner()` |
+| 2 | the GPU dlls should come from our own runner, not a second download | in — the wine build *is* the GPU build when it ships `files/lib/wine/dxvk`; a named build is still honoured, and `GE-Proton11-16-x86_64` is now only the fallback for a build that ships none | `core/start_mabi.sh` `GPU_BUILD` resolution, `--gpu-build` |
+| 3 | `play` should check the environment is hardened before launching | in — the run button asks core for `hardening`; an open item opens a dialog that ends in **Play anyway** | `ui/index.html` `api('harden')`, `doRun(1)` |
+| 5 | stop offering the DirectX / VC++ steps when they are already there | in — every winetricks verb is gated on what the prefix and the resolved runner already answer; a verb that would place nothing is skipped | `core/install_mabi_debian.sh` stage 4 |
+| 6 | cache the fetched core fonts instead of refetching | in — the cabs live in `<game dir>/cache/fonts`, a repair reuses them, `--fonts` refetches on purpose | `core/install_mabi_debian.sh` |
+| 8 | a Diagnose button for the blank login page | in — core's read-only report in one output pane | `start_mabi.sh diagnose`, CGI `diagnose` |
+| 9 | a kick / session report | in — one finished session rebuilt as *anti-cheat kick* vs *GPU device-lost* vs *clean exit*, or *cannot tell* naming what is missing | `start_mabi.sh kick [SECONDS]` |
+| 10 | a GPU-fault card | in — a `kernel Xid n · DEVICE_LOST n` pill on the card, with a note naming the `options lowgpu` command when a fault marker exists | `renderState()` `#faultPill` |
+| 11 | everything in one file to send us | in — `diagnose` + `kick` + state + logs + versions in one `logs/mabi-report-*.tar.gz`, registry hives and client files excluded | `start_mabi.sh bundle` |
+| 12 | the FPS overlay belongs to the game, not to the patcher window | in — below | `write_dxvk_conf` |
+| 16 | check for a newer launcher and a newer runner | in — below | `start_mabi.sh update` |
+| 17 | installing dependencies on non-Debian hosts | shipped as v1.0.19 already: the installer judges a box by what it answers, not by `/etc/os-release` (`NON_DEBIAN.md`) |  |
+| 18 | the loopback port should not collide | in — below | `mabi-launcher.sh` `act_serve` |
+| 13 | two instances on one box, invisible to each other | declined for now — multiclienting is against Nexon's terms. The isolation half already exists (`MABI_GAMEDIR` per folder, a per-folder identity profile, per-prefix process scoping), so it is a policy question, not a missing feature |  |
+| 14 | fear that Nexon starts blocking values that look too real | declined — nothing to test against, and what the prefix answers are real hardware values, not invented ones. A block of true values would break real Windows clients too |  |
+| 15 | a start-over button | deferred — installing into a second `--dir` does it today, and a button whose job is to delete 18 GB needs its own confirmation design |  |
+
+#4 and #7 did not survive the triage.
+
+### the overlay on the game only
+
+`write_dxvk_conf` had written one identical `dxvk.conf` into four folders: the client's two and the launcher's two. The
+launcher window therefore also got the FPS overlay, and the Electron patcher repaints its window continuously, so the
+numbers flickered — the report from 2026-12-12 was exactly that: start the game, the counter goes haywire; close the
+patcher window and the counter is normal again. The config line is now split on its way to disk: everything except
+`dxvk.hud` goes to the launcher's folders, the whole line to the client's.
+
+Measured after the change, in a real launcher session: `logs/session.log` for `nexon_client.exe` prints
+`Found config file: dxvk.conf` and an `Effective configuration:` of `dxvk.maxFrameRate = 130` and
+`dxgi.maxFrameLatency = 2` with **no** `dxvk.hud` line, while `pfx/drive_c/Nexon/Library/mabinogi/dxvk.conf` and its
+`appdata/` copy still carry `dxvk.hud = fps` for the game client. The `DXVK_CONFIG` environment line still names the
+hud token, and it is not what decides: the hardened runner hides that namespace from the application, which is why the
+file route exists at all (the comment above `write_dxvk_conf` records the reason).
+
+### "am I on the current build?"
+
+`start_mabi.sh update [--force]` is the only place in the toolchain that talks to GitHub: one releases request per day,
+cached in `$GAMEDIR/logs/update-check`, 12 s cap, and a box with no outbound web answers `could not reach GitHub`
+instead of hanging — proved by running the same command through `https_proxy=http://127.0.0.1:1`. The first scrape
+returned nothing for an honest reason: GitHub pretty prints its JSON (`"tag_name": "v1.0.23"`, with a space), so the
+pattern now allows it. Answered here:
+
+```
+launcher  : not recorded -- this is a checkout, not an AppImage
+          : newest published release is v1.0.23 -- https://github.com/ETomberg391/Mabi-on-Linux/releases/latest
+runner    : wine-12.0rc1-h4
+          : runner-wine-12.0rc1-h4 is the published runner and this prefix is on it
+```
+
+The page paints the same four lines from its fourth diagnostics button. `probe` deliberately does *not* carry it: the
+page polls `state` every few seconds and no poll should ever cost a network request.
+
+### the loopback port stopped colliding
+
+Three httpds from earlier runs were still listening on 41777-41780, one of them serving an extraction folder that had
+already been deleted, so the next launcher silently took 41778 and nothing on screen said which window belonged to
+which prefix. `act_serve` starts from a random port in 20000-31999 now (+1…+3 as before); `MABI_PORT` still pins one
+for a terminal. Cold start answered `interface on http://127.0.0.1:23055/`.
+
+### two documentation defaults had drifted
+
+`README.md` and `core/README.md` still described the pairing this box used before the runner asset folded GE's DXVK set
+in: `--gpu-build` was documented as defaulting to `GE-Proton11-16-x86_64`, and the wine build as `wine-12.0rc1-h3`. Both
+now state what the code resolves — `wine-12.0rc1-h4`, with the GPU dlls from inside the same archive — and the fallback
+row says what it is for. The measurement tables that name h1, h3 and GE-Proton were left as they are: those are records
+of a run, not statements about the default.
+
+Shipped as **v1.0.30** — every check below ran after the last edit, and the last two ran against the built AppImage
+rather than the checkout:
+
+- `bash -n` clean on `core/start_mabi.sh`, `core/install_mabi_debian.sh`, `mabi-launcher.sh`, `ui/cgi-bin/mabi-api.sh`.
+- `update` answered all four comparison branches off the day-old cache in 1.3 s: no version → *newest published release
+  is v1.0.23*; `v1.0.15` → *newer published release*; `v1.0.23` → *is the newest published release*; `v1.0.30` → *this
+  build sits in front of the newest published release*. That last branch is the reason `ver_cmp` exists: the first
+  version of the code compared strings and told a build that is **ahead** of the release to go download an older
+  AppImage.
+- The same command run through `https_proxy=http://127.0.0.1:1` printed *could not reach GitHub* and wrote no cache
+  file, so an offline box gets an answer rather than a hang or a stale "you are current".
+- The packaged page was driven in a real tab (`http://127.0.0.1:30149/`, `APPIMAGE_EXTRACT_AND_RUN=1`): **Check for
+  updates** → the four lines painted in the Diagnostics pane, toast *update check finished*.
+  `build/appimage.sh v1.0.30` → `dist/Mabinogi-Launcher-x86_64.AppImage` 3.1 MB.
+- #12 proved on the live prefix: `play`, then `logs/session.log` for `nexon_client.exe` — `Found config file:
+  dxvk.conf`, effective configuration without the hud token — then `stop`.
+- `serve` cold-started on 23055 from the checkout and 30149 from the AppImage; the stale httpds that had been squatting
+  41777-41780 are gone.
+
+Left alone, cosmetic: the census card still prints the 2026-12-12 `watch` command line under a `not running` pill. The
+pill is what the panel decides on, and the line is a record of what was last started.
