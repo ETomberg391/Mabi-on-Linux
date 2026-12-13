@@ -35,6 +35,9 @@ play are confirmed on Pop!_OS 24.04, Ubuntu 24.04, Ubuntu 26.04 and Bazzite.
 
 Release page: one AppImage and one tarball, the same payload.
 
+The player-facing walkthrough — install, the settings worth knowing, the troubleshooting list, distro choice —
+lives in [docs/guide.md](docs/guide.md).
+
 ```bash
 chmod +x Mabinogi-Launcher-x86_64.AppImage
 ./Mabinogi-Launcher-x86_64.AppImage      # the window: Install, then Run the game
@@ -142,9 +145,10 @@ then report a one-off.
 - Nexon's anti-cheat (NGS) ends sessions on every build tried here. That fingerprint surface is why the runner is hardened and why the prefix answers as a drawn machine. Nothing here claims the kick is solved and no timeline can be promised; session timings and the fingerprint inventory are in `notes/STATUS.md` and `notes/ngs_status_report.md`.
 - No Wayland-native path is tested: the runner ships `winex11.so` only, so a Wayland desktop runs the game through XWayland.
 - AMD and Intel GPUs are untested project-wide; everything measured here is on NVIDIA.
-- No Steam, Proton or Lutris involvement. Nothing wraps the process tree — the runner's `wine` is called directly against the prefix.
+- No Steam, Proton, Lutris, Heroic or Bottles involvement, and that is deliberate: those launchers run unpatched Wine builds, which is how sessions end up cut. The runner's `wine` is called directly against the prefix.
 
 ## More
 
 - `core/README.md` — the reference: installer stages, dll pinning, identity design, the failure table.
 - `notes/` — working notes and measurement logs.
+- `docs/guide.md` — the player-facing guide (install, settings, troubleshooting, distro choice).
