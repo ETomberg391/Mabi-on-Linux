@@ -3993,6 +3993,15 @@ rather than the checkout:
 - The packaged page was driven in a real tab (`http://127.0.0.1:30149/`, `APPIMAGE_EXTRACT_AND_RUN=1`): **Check for
   updates** → the four lines painted in the Diagnostics pane, toast *update check finished*.
   `build/appimage.sh v1.0.30` → `dist/Mabinogi-Launcher-x86_64.AppImage` 3.1 MB.
+- The **v1.0.30 release is cut**: tag `v1.0.30` pushed, and the release carries four assets whose sizes match `dist/`
+  exactly — `Mabinogi-Launcher-x86_64.AppImage` 3,242,488 B + its `.sha512sum`, and the `.tar.gz` 2,462,593 B + its
+  sidecar. `update --force` then answered *newest published release is v1.0.30*: the new command checking the release it
+  was written for.
+- The published runner is now proven byte-for-byte, with no 134 MB download needed: `dist/wine-12.0rc1-h4.tar.xz`
+  verifies against its own sidecar and the sidecar published under the `runner-wine-12.0rc1-h4` tag carries the same
+  `sha512 ce75888f…5df769db` (134,073,476 B). The archive boxes 2 and 3 installed is this tree.
+- `~/Documents/Mabi_hold` refreshed: the clone is at `ea205d4`, `launcher/` holds the v1.0.30 AppImage + `.tar.gz` +
+  sidecar (copy verified against the sidecar), and `artifacts/wine-12.0rc1-h4.tar.xz` + sidecar was added (verified).
 - #12 proved on the live prefix: `play`, then `logs/session.log` for `nexon_client.exe` — `Found config file:
   dxvk.conf`, effective configuration without the hud token — then `stop`.
 - `serve` cold-started on 23055 from the checkout and 30149 from the AppImage; the stale httpds that had been squatting
