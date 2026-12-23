@@ -105,7 +105,7 @@ Installer flags — `--check`, `--dir`, `--runner`, `--gpu-build`, `--client`, `
 ## Machine identity
 
 - The prefix answers as one machine instead of the host: hostname, MACs and adapter names, disk and volume serials, the SMBIOS firmware table down to the type-1 UUID, and the Windows version surface.
-- `$GAMEDIR/identity.env` holds it, and it is data, never sourced. `MABI_IDENTITY=NAME` picks a profile for a fresh prefix; once a folder has an `identity.env`, its `PROFILE` line wins, so two game folders can answer as two machines on one box.
+- `$GAMEDIR/identity.env` holds it, and it is data, never sourced. The install draws one at the end of stage 4 and prints which machine the prefix now answers as, so the first `Play` starts on a complete prefix; `MABI_IDENTITY=NAME` picks a profile for a fresh prefix, and once a folder has an `identity.env` its `PROFILE` line wins, so two game folders can answer as two machines on one box.
 - `core/identities/*.env` are the shipped profiles (`aero15-2019` is the default); `identity new NAME` saves the current one into `$GAMEDIR/identities/` for editing.
 - The tree is written into both the 64-bit and the WoW64 registry view, because the 32-bit client reads the redirected one; `identity show` says whether both are there, `identity verify` checks it.
 

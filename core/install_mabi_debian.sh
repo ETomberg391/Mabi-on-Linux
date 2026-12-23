@@ -1560,6 +1560,33 @@ case ${pr:-} in
     esac ;;
   '') note "could not read the launcher dependency keys from this prefix (start_mabi.sh prereq answers by hand)" ;;
 esac
+# A prefix nobody has played yet has no machine of its own: the computer name, adapter names and MACs, disk and
+# volume serials, the SMBIOS table, CxSupportId and the Windows version surface all come out of
+# HKLM\Software\Wine\Identity once an identity has been drawn and imported (an unpatched runner ignores that tree
+# and answers from this host instead). `play` already does exactly this on every start -- identity_write draws
+# identity.env when it is missing -- so this is the same path one stage earlier, not a second one: the install ends
+# with a prefix that already answers as a machine, and the launcher's pre-flight has no identity line to offer a
+# person who has not started a session. --check reports the state and writes nothing.
+ident_line() { awk -F= '/^COMPUTERNAME=/{c=$2} /^PROFILE=/{p=$2} /^WIN_PROFILE=/{wp=$2} /^WIN_BUILD=/{wb=$2}
+  END{printf "%s (profile %s, windows %s build %s)", c, p, wp, wb}' "$GAMEDIR/identity.env"; }
+if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x86_64-windows/iphlpapi.dll" 2>/dev/null; then
+  if [ "$CHECK_ONLY" = 1 ]; then
+    if [ -f "$GAMEDIR/identity.env" ]; then ok "machine identity drawn: $(ident_line)"; else
+      note "no machine identity drawn yet -- play draws one into $GAMEDIR/identity.env, or core/start_mabi.sh identity apply does it now"; fi
+  else
+    say "drawing this prefix's machine identity"
+    idout=$(env MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" timeout 300 "$REPO/core/start_mabi.sh" identity apply 2>&1)
+    if [ -f "$GAMEDIR/identity.env" ]; then
+      ok "machine identity drawn and imported in both registry views: $(ident_line) (the values are kept in logs/identity.reg)"
+    else
+      bad "could not draw a machine identity into $GAMEDIR/identity.env"; PROBLEMS=$((PROBLEMS+1))
+      printf '%s\n' "$idout" | sed 's/^/        /'
+      fix "core/start_mabi.sh identity apply"
+    fi
+  fi
+else
+  note "${RUNNER##*/} carries no identity patch, so there is nothing to draw into: hostname / MAC / disk serials answer off this host (build/wine-12.0rc1-identity.patch)"
+fi
 builtin_hint=0
 if [ "$CHECK_ONLY" = 1 ]; then
   # --check asks the run path's question and changes nothing: no verb is started, and the evidence that
@@ -1953,7 +1980,14 @@ printf '  logs      %s\n' "$LOGS"
 # drive_c/.windows-serial instead. Say which case this runner is, rather than let it be a surprise later:
 # core/start_mabi.sh identity draws and writes a per-prefix set.
 if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x86_64-windows/iphlpapi.dll" 2>/dev/null; then
-  printf '  identity  %s answers hostname / MAC / disk, volume and BIOS strings from the prefix; core/start_mabi.sh identity draws one\n' "${RUNNER##*/}"
+  printf '  identity  %s answers hostname / MAC / disk, volume and BIOS strings from the prefix\n' "${RUNNER##*/}"
+  # Name the machine this prefix now answers as: stage 4 drew it, so a finished install shows what it produced
+  # rather than leaving it to `hardening` to reveal on the first run.
+  if [ -f "$GAMEDIR/identity.env" ]; then
+    printf '            this prefix answers as %s\n' "$(ident_line)"
+  else
+    printf '            none drawn yet: play draws one into %s\n' "$GAMEDIR/identity.env"
+  fi
 else
   printf '  identity  %s is unpatched: Wine answers hostname / MAC / disk, volume and BIOS strings from this host (see build/wine-12.0rc1-identity.patch)\n' "${RUNNER##*/}"
 fi

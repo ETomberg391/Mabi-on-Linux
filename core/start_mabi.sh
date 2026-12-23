@@ -1718,7 +1718,12 @@ hardening_blockers() {
         1) echo "${RUNNER##*/} is an identity-only build: GetSystemFirmwareTable still answers with this machine's firmware strings | fix: '$(self_cmd) runner NAME' with wine-12.0rc1-h3 or newer" ;;
         2) echo "${RUNNER##*/} imports the Unix environment into every Windows process (HOME, PATH, DBUS_*, XAUTHORITY and the rest) | fix: '$(self_cmd) runner NAME' with wine-12.0rc1-h5" ;;
     esac
-    if identity_patched; then
+    # The three identity-field checks only mean anything once an identity exists. A prefix that has never been
+    # played has no identity.env at all, and listing "CxSupportId is Wine's shipped constant" plus "no claimed
+    # Windows version" for it is three fixes for a state that fixes itself -- `play` draws one
+    # (identity_write -> identity_gen) and the installer draws one at the end of stage 4. hardening_show's own
+    # `identity : none yet -- play draws one` line is the honest statement of that state.
+    if identity_patched && [[ -f $IDENTF ]]; then
         [[ $light = light ]] || wow64_view ||
             echo "the 32-bit view of the identity keys is missing, and the client is 32-bit, so it falls back to this host's values | fix: $(self_cmd) identity apply"
         [[ -n $(ident_get CX_SUPPORT_ID) ]] ||

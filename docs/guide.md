@@ -54,8 +54,9 @@ Details: [NON_DEBIAN.md](https://github.com/ETomberg391/Mabi-on-Linux/blob/main/
 - **Health tab** shows wine build, DXVK, GPU reporting, cap, and the panel mode/refresh it detected.
 - **Diagnostics** has the read-only tools: Diagnose, Kick report, Make report bundle. The bundle is one tar.gz with
   the logs and versions; it is what to attach when asking for help.
-- **Machine identity** picks which real machine the prefix answers as. Default rotates one; if Nexon ever starts
-  blocking an identity, pick another and re-launch.
+- **Machine identity** picks which real machine the prefix answers as. The install already drew one for you (it prints
+  which at the end), and the default rotates one per game folder; if Nexon ever starts blocking an identity, pick
+  another and re-launch.
 
 ## Potential issues
 
