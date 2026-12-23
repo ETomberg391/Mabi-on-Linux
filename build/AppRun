@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# AppRun -- the entry point inside the AppImage. The payload mirrors the repository: this launcher at the
+# top, core/ beside it. It only points the launcher at those scripts; the game prefix and the wine build
+# stay in the user's home, so updating the AppImage never touches an installed game.
+set -uo pipefail
+
+HERE=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
+
+export MABI_CORE="$HERE/core"
+export MABI_GAMEDIR=${MABI_GAMEDIR:-"$HOME/Games/mabinogi"}
+# start_mabi.sh warns about hand-set MABI_* one-offs because they silently outrank the saved config; under the
+# launcher this value is the normal path, so say so (HANDOFF-v1.0.11.md defect 5).
+export MABI_FROM_LAUNCHER=1
+# The reports core prints name a command to run later (`options restore FILE`, `identity apply`). Inside the
+# AppImage $0 is a /tmp/appimage_extracted_* folder the runtime deletes when the launcher closes, so those
+# lines quoted a path that was gone by the next session. The AppImage's own path goes down instead and core
+# quotes `"<this .AppImage>" cli ...` (core/start_mabi.sh self_cmd).
+export MABI_APPIMAGE=${APPIMAGE:-}
+# The page is served by busybox httpd. Ubuntu 22.04+ and Debian desktops do not install busybox, so the
+# AppDir carries its own and it outranks anything on the host -- otherwise the interface dies at startup
+# telling a new user to run apt-get.
+export PATH="$HERE/usr/bin:$PATH"
+# The wine build is resolved by mabi-launcher.sh: the prefix's own .mabi-runner record first, then the
+# saved setting, then the default. Pinning a build here outranked that record, so running the AppImage
+# against a prefix another build created re-pinned its d3d and VC++ dlls on the next launch.
+
+exec "$HERE/mabi-launcher.sh" "$@"

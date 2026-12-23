@@ -1,0 +1,87 @@
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -362,6 +362,38 @@
+ }
+ 
+ 
++
++
++/* hide_wine_environment - decide whether the Unix environment is imported into the environment block a
++ * Windows process is handed. By default it is not, and the measurement that decided it: a probe reading
++ * GetEnvironmentStringsW inside a process on this box counted 155 variables in that block. Alongside
++ * Wine's own names (WINEPREFIX, WINELOADER, WINECONFIGDIR, WINEDLLDIR0, WINEUSERNAME - the layer and the
++ * prefix named outright) it carried the invoking shell's whole set: HOME, PATH and PWD under WINE_HOST_,
++ * USER, LOGNAME, DISPLAY, XAUTHORITY, DBUS_SESSION_BUS_ADDRESS, SSH_AUTH_SOCK, TERM, LANG, LD_LIBRARY_PATH
++ * and the desktop environment's session keys. That is the user's folder, the machine's identity and the
++ * fact that a Linux desktop is running, all of it a one-call answer to "is this Wine?".
++ *
++ * Nothing needed is lost. The Windows shape of the block (ComSpec, PATH, PATHEXT, TEMP, TMP, USERPROFILE,
++ * APPDATA, ProgramFiles*, PROCESSOR_*, NUMBER_OF_PROCESSORS, COMPUTERNAME, ...) is synthesized by
++ * add_registry_environment() out of the registry, and every Wine feature that reads its own configuration -
++ * the loader, loadorder.c for dll overrides, debug.c, the esync/fsync/ntsync choice, the X11 driver,
++ * mountmgr, wineserver - reads the Unix environ, which this leaves untouched. DXVK is the one shipped
++ * component that reads the block (DXVK_CONFIG), and it has a file route: dxvk.conf in the process's working
++ * directory. WINE_HIDE_ENV=0 restores the upstream import for a comparison run; that variable is never
++ * visible to the application either, and with it off `WINEDLLOVERRIDES=help` prints its usage text again. */
++static BOOL hide_wine_environment(void)
++{
++    static int cached = -1;
++
++    if (cached == -1)
++    {
++        const char *v = getenv( "WINE_HIDE_ENV" );
++        cached = (v && !strcmp( v, "0" )) ? 0 : 1;
++    }
++    return cached;
++}
++
++
+ /******************************************************************
+  *      ntdll_umbstowcs  (ntdll.so)
+  *
+@@ -874,6 +906,17 @@
+     char **e;
+     WCHAR *env, *ptr, *end;
+ 
++    /* Nothing is imported by default - see hide_wine_environment() above. What the block then holds is
++     * only what Wine builds itself: the registry-derived Windows set plus the dynamic additions. */
++    if (hide_wine_environment())
++    {
++        env = malloc( sizeof(WCHAR) );
++        env[0] = 0;
++        *size = 1;
++        *pos = 0;
++        return env;
++    }
++
+     /* estimate needed size */
+     *size = 1;
+     for (e = environ; *e; e++) *size += strlen(*e) + 6;
+@@ -885,6 +928,7 @@
+     {
+         char *str = *e;
+ 
++
+         /* skip Unix special variables and use the Wine variants instead */
+         if (STARTS_WITH( str, "WINE" ))
+         {
+@@ -1029,6 +1073,19 @@
+  *
+  * Add the environment variables that can differ between processes.
+  */
++/* These variables stay, however much they read like tells: they are Wine's configuration channel to the
++ * Windows side, not leftovers from the Unix environment, and removing them breaks things. Measured with
++ * them gated out, a brand-new prefix dies at once with `wine: could not load kernel32.dll, status
++ * c0000135`, because dlls/ntdll/loader.c reads WINESYSTEMDLLPATH back out of this very block to find the
++ * builtin dlls. The others have Windows-side consumers as well: shell32 (shellpath.c, recyclebin.c) reads
++ * WINEHOMEDIR, advapi32/security.c and kernelbase/sync.c read WINEUSERNAME, kernelbase/locale.c reads
++ * WINEUNIXCP, ntdll/locale.c reads WINEUSERLOCALE, and dbghelp/path.c, setupapi/fakedll.c, winecfg and
++ * loader.c read the WINEDLLDIR series. Unmounting the unix-root drive (Z:) changes the shape of the
++ * values rather than removing them: measured in a prefix with no Z:, WINEDATADIR/WINEHOMEDIR/WINECONFIGDIR/
++ * WINELOADER/WINEDLLDIR0 are still there but read `\??\unix\home\<user>\...` instead of `Z:\home\...`, and
++ * WINESYSTEMDLLPATH is the one that falls away (its conversion needs an openable path). A prefix that is
++ * already initialized loads its builtins from C:\windows\system32, so the game is unaffected by that; a
++ * brand-new prefix is not, which is why the variables cannot simply be gated off here. */
+ static void add_dynamic_environment( WCHAR **env, SIZE_T *pos, SIZE_T *size )
+ {
+     unsigned int i;

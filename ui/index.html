@@ -1,0 +1,1141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>Mabinogi Launcher</title>
+<style>
+  :root{color-scheme:dark;
+    --bg:#14161A; --panel:rgba(255,255,255,.045); --panel2:rgba(255,255,255,.085);
+    --line:rgba(255,255,255,.09); --line2:rgba(255,255,255,.2); --line3:rgba(255,255,255,.28);
+    --fg:#EDEFF2; --muted:#A2A9B3; --faint:#8A919B; --well:rgba(0,0,0,.28);
+    --accent:#7FA2F5; --accent2:#3D63E6; --brand:#3D63E6; --brand2:#4B70F0;
+    --go:#7CC242; --go2:#8DD253; --go-ink:#13210D;
+    --ok:#7CC242; --warn:#F3C24F; --err:#E2776B; --r:14px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  a{color:var(--accent)}
+  header{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:14px 22px;border-bottom:1px solid var(--line);
+         background:linear-gradient(180deg,rgba(255,255,255,.05),transparent);border-bottom-color:var(--line2)}
+  .brand{display:flex;align-items:center;gap:12px;min-width:0}
+  .brand img{width:34px;height:34px;border-radius:9px}
+  .brand b{font-size:19px;letter-spacing:.2px}
+  .brand .sub{color:var(--muted);font-size:13px}
+  .ver{font:12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent);border:1px solid var(--line2);
+       padding:5px 8px;border-radius:999px}
+  nav{display:flex;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:4px;margin-left:auto}
+  nav button{background:none;border:0;color:var(--muted);padding:8px 16px;border-radius:999px;cursor:pointer;font:inherit}
+  nav button.on{background:var(--panel2);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line2)}
+  .hright{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-left:auto}
+  main{padding:26px 22px 40px;max-width:1080px;margin:0 auto}
+  .tab{display:none}
+  .tab.on{display:block}
+  .hero{border:1px solid var(--line2);border-radius:var(--r);padding:28px 26px;background:
+         radial-gradient(1100px 300px at 18% -20%,rgba(255,255,255,.07) 0%,transparent 60%),var(--panel)}
+  .hero h1{margin:0 0 6px;font-size:30px;letter-spacing:-.3px}
+  .hero p{margin:0;color:var(--muted);max-width:62ch}
+  .actions{display:flex;gap:12px;align-items:center;margin:22px 0 8px;flex-wrap:wrap}
+  button{font:inherit;cursor:pointer;border-radius:11px;border:1px solid var(--line2);background:var(--panel2);color:var(--fg);padding:11px 18px}
+  button:hover{border-color:var(--accent2)}
+  button.primary{background:linear-gradient(180deg,var(--brand2),var(--brand));border-color:var(--line3);color:#fff;
+                 font-weight:650;padding:13px 26px;box-shadow:0 10px 26px -14px rgba(0,0,0,.9)}
+  button.primary.go{background:linear-gradient(180deg,var(--go2),var(--go));color:var(--go-ink)}
+  button.primary[disabled]{opacity:.45;box-shadow:none}
+  button.ghost{background:transparent}
+  button.danger{border-color:#5a2b2b;color:#ffb4b4}
+  .note{font-size:13px;color:var(--muted);margin-top:10px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(238px,1fr));gap:14px;margin-top:18px}
+  .card{border:1px solid var(--line);border-radius:var(--r);background:var(--panel);padding:16px 17px}
+  .card h3{margin:0 0 10px;font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+  .card p{margin:0;font-size:14px}
+  .card .path{color:var(--muted);font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all;margin-top:6px}
+  .pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:4px 10px;border-radius:999px;
+        border:1px solid var(--line2);color:var(--muted);white-space:nowrap}
+  .pill.ok{color:var(--ok);border-color:rgba(124,194,66,.45)}
+  .pill.warn{color:var(--warn);border-color:rgba(243,194,79,.45)}
+  .pill.err{color:var(--err);border-color:rgba(226,119,107,.45)}
+  .pill i{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+  .strip{margin-top:14px;display:flex;flex-wrap:wrap;gap:8px}
+  .strip span{font:12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);border:1px solid var(--line);
+              background:var(--panel);padding:7px 10px;border-radius:9px}
+  pre{margin:12px 0 0;padding:14px;border-radius:11px;background:var(--well);border:1px solid var(--line);
+      color:#B7C2CE;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap}
+  pre.log{max-height:52vh;overflow:auto}
+  .ok-line{color:#9CD46A}.bad-line{color:#E2776B}.dim-line{color:#8A919B}.fix-line{color:#C6D0DA}
+  .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}
+  label{font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:6px}
+  input[type=number],select{font:inherit;background:var(--panel2);color:var(--fg);border:1px solid var(--line2);
+        border-radius:9px;padding:9px 11px;min-width:120px}
+  /* WebKitGTK paints a <select>'s popup list from the system palette, so with no declared colour scheme the
+     options come out as dark text on white over this dark page (box 3's report, 2026-12-12 §9: the wine-build
+     chooser was the worst case). `color-scheme:dark` on :root above is what makes the native popup follow the
+     theme; these two rules cover the option rows themselves. */
+  select option{background:var(--panel2);color:var(--fg)}
+  select option:checked{background:var(--line2);color:var(--fg)}
+  .bar{height:6px;border-radius:999px;background:var(--panel2);overflow:hidden;margin:12px 0 4px}
+  .bar i{display:block;height:100%;width:35%;border-radius:999px;background:linear-gradient(90deg,transparent,var(--accent),transparent);
+         animation:slide 1.6s linear infinite}
+  @keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(320%)}}
+  dialog{position:fixed;inset:0;margin:auto;width:min(780px,94vw);max-height:88vh;padding:0;display:none;
+         flex-direction:column;background:var(--bg);color:var(--fg);border:1px solid var(--line3);
+         border-radius:16px;box-shadow:0 30px 90px -18px #000e}
+  dialog[open]{display:flex}
+  dialog::backdrop{background:rgba(8,10,12,.68)}
+  .dlg-h{display:flex;align-items:center;gap:12px;padding:16px 20px;border-bottom:1px solid var(--line)}
+  .dlg-h h2{margin:0;font-size:18px;letter-spacing:-.2px}
+  .dlg-h button{margin-left:auto}
+  .dlg-b{padding:18px 20px;overflow:auto;flex:1 1 auto}
+  .dlg-f{display:flex;gap:10px;justify-content:flex-end;padding:14px 20px;border-top:1px solid var(--line)}
+  .verdict{display:flex;gap:14px;align-items:flex-start;padding:14px 16px;margin:0 0 16px;
+           border:1px solid var(--line2);border-radius:12px}
+  .verdict.none{display:none}
+  .verdict .vic{flex:none}
+  .verdict b{display:block;font-size:16px;margin-bottom:3px}
+  .verdict p{margin:0;color:var(--muted);font-size:13.5px}
+  .vic svg{width:30px;height:30px;display:block}
+  .verdict.ok{border-color:rgba(124,194,66,.45);background:rgba(124,194,66,.08)}   .verdict.ok .vic{color:var(--ok)}
+  .verdict.note{border-color:rgba(243,194,79,.4);background:rgba(243,194,79,.06)}  .verdict.note .vic{color:var(--warn)}
+  .verdict.bad{border-color:rgba(226,119,107,.5);background:rgba(226,119,107,.08)} .verdict.bad .vic{color:var(--err)}
+  .verdict.run{border-color:rgba(127,162,245,.4);background:rgba(127,162,245,.07)} .verdict.run .vic{color:var(--accent)}
+  .spin{animation:spin 1.1s linear infinite;transform-origin:50% 50%}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .stagepills{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 12px}
+  .st{display:inline-flex;align-items:center;font:12.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
+      color:var(--faint);border:1px solid var(--line);border-radius:999px;padding:8px 11px;background:var(--panel)}
+  .st.done{color:var(--ok);border-color:rgba(124,194,66,.4)}
+  .st.cur{color:var(--fg);border-color:var(--accent);background:rgba(127,162,245,.12)}
+  .st.bad{color:var(--err);border-color:rgba(226,119,107,.5);background:rgba(226,119,107,.1)}
+  .grp{margin:0 0 16px}
+  .grp h4{margin:0 0 5px;font-size:11.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+  .r{display:flex;gap:11px;align-items:flex-start;padding:8px 10px;border-radius:9px;font-size:14px;line-height:1.45}
+  .r+.r{margin-top:3px}
+  .r svg{width:18px;height:18px;flex:none;margin-top:1px}
+  .r.ok svg{color:var(--ok)}
+  .r.note svg{color:var(--warn)}
+  .r.bad svg{color:var(--err)}
+  .r.bad{background:rgba(226,119,107,.09);border:1px solid rgba(226,119,107,.26)}
+  .r.note{background:rgba(243,194,79,.05)}
+  pre.fix{border:1px dashed var(--line3);background:#0B0D10;color:#DCE3EA;user-select:all}
+  pre.instlog{max-height:38vh}
+  #toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line2);
+         padding:12px 18px;border-radius:11px;box-shadow:0 12px 40px -12px #000a;opacity:0;transition:opacity .2s;pointer-events:none}
+  #toast.on{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <div class=brand>
+    <img src=icon.svg alt="">
+    <b>Mabinogi</b><span class=sub>unofficial Wine setup</span><span class=ver id=ver>…</span>
+  </div>
+  <nav id=tabs>
+    <button data-tab=home class=on>Home</button>
+    <button data-tab=files>Health</button>
+    <button data-tab=settings>Settings</button>
+    <button data-tab=diag>Diagnostics</button>
+    <button data-tab=log>Session log</button>
+  </nav>
+  <div class=hright>
+    <span class=pill id=runpill><i></i>not running</span>
+    <button class=ghost id=close>Close</button>
+  </div>
+</header>
+
+<main>
+  <section class="tab on" id=tab-home>
+    <div class=hero>
+      <h1 id=heroTitle>Checking this install…</h1>
+      <p id=heroText>Reading the prefix, the runner and the Nexon launcher.</p>
+      <div class=actions>
+        <button class=primary id=primary disabled>…</button>
+        <button class=ghost id=secondary data-act=check>Check everything</button>
+        <button class="ghost danger" id=stop hidden>Stop the game</button>
+      </div>
+      <p class=note id=heroNote></p>
+    </div>
+
+    <div class=cards id=cards>
+      <div class=card><h3>Wine prefix</h3><p id=cPrefix>…</p><div class=path id=cPrefixPath></div></div>
+      <div class=card><h3>Nexon launcher</h3><p id=cLauncher>…</p><div class=path id=cLauncherPath></div></div>
+      <div class=card><h3>Game client</h3><p id=cClient>…</p><div class=path id=cClientPath></div></div>
+      <div class=card><h3>Session</h3><p id=cSession>…</p><div class=path id=cSessionPath></div></div>
+    </div>
+
+    <div class=strip id=strip></div>
+  </section>
+
+  <section class=tab id=tab-files>
+    <div class=card>
+      <h3>Health check — nothing is changed by it</h3>
+      <div class=row><button id=checkBtn>Run the check</button><span class=pill id=checkPill><i></i>not run yet</span></div>
+      <p class=note>The report opens in a window: what was checked, what is missing, and the exact command that would fix it. Nothing is changed by the check.</p>
+      <div class=row><button id=installBtn>Install / repair</button><span class=pill id=installPill><i></i>not running</span></div>
+      <p class=note>Builds the prefix, the wine build, the runtime libraries and the Nexon launcher again — safe to press when something looks wrong. It never downloads the game client and never touches a running game.</p>
+    </div>
+    <div class=card>
+      <h3>Where the game lives</h3>
+      <div class=row>
+        <label>Game folder<input type=text id=dirInput size=46 spellcheck=false></label>
+        <button id=dirBtn>Save</button>
+        <span class=pill id=dirPill><i></i>—</span>
+      </div>
+      <p class=note>The prefix, the logs, the toggles and the game client all go under this folder, and the terminal commands use the same one (<code>mabi-launcher.sh cli dir PATH</code>, saved in <code>~/.config/mabinogi-launcher/config</code>). Saving a different folder does not move an existing install: Install / repair then builds the new folder up from nothing.</p>
+    </div>
+  </section>
+
+  <section class=tab id=tab-settings>
+    <div class=card>
+      <h3>Game settings</h3>
+      <p class=note>These are written into <code>mabi.env</code> as one DXVK config line and take effect on the next start. DXVK 3.1 has no <code>DXVK_FRAME_RATE</code> any more.</p>
+      <div class=row>
+        <label>Frame cap (0 = uncapped)<input type=number id=cap min=0 step=1 value=144></label>
+        <span class=pill id=panelPill><i></i>panel —</span>
+        <button id=panelBtn>Cap to the panel</button>
+        <label>FPS overlay<select id=hud><option>on</option><option>graph</option><option>full</option><option>off</option></select></label>
+        <label>GPU reporting to the game<select id=gpu><option value=default>DXVK default (measured: D3D9 answers the real card, DXGI answers AMD)</option><option value=show>real ids everywhere</option><option value=hide>spoof as AMD everywhere</option></select></label>
+        <label>Render size<select id=res><option value="">(leave alone)</option></select></label>
+        <label>Window mode<select id=winmode><option value="">(leave alone)</option><option value=0>fullscreen</option><option value=1>windowed</option></select></label>
+        <button id=resBtn>Apply to the game</button>
+        <span class=pill id=resPill><i></i>—</span>
+        <button id=saveBtn>Save</button>
+      </div>
+      <p class=note>The two on the right are the game's own values (its registry key), not <code>mabi.env</code>:
+      they need the session stopped, they take effect on the next start, and the game's own Options dialog
+      overwrites them. The size list is seeded from the panel this seat reports plus the small-card clamp of it,
+      so a 1366x768 laptop is not offered 1920x1080. Window mode is left alone unless you pick it: every session
+      measured here, working and faulted, ran fullscreen, so windowed is offered but not recommended as a
+      default.</p>
+      <pre id=setOut hidden></pre>
+    </div>
+    <div class=card>
+      <h3>Wine build</h3>
+      <p class=note>Picking a wine build saves it and re-pins this prefix's VC++ runtime to that build's
+      copies, so the switch is complete instead of half-applied. The build this project publishes carries its
+      own GPU dlls (DXVK, vkd3d-proton, dxvk-nvapi, ICU), so one download covers both jobs; the
+      <em>GPU dlls from</em> row exists for the A/B case, and the two pills say which build is doing each job
+      right now. Newest builds lead the list; the current build is selected. If the selected build is not
+      installed, pressing <b>Save</b> asks whether to install it and its dependencies, then downloads and
+      re-pins the prefix. Re-pinning needs the session stopped first. One session on another build without saving
+      anything: <code>MABI_RUNNER=NAME MABI_GPU=NAME core/start_mabi.sh play</code>. The dropdown leads with
+      this project's hardened builds; other extracts sitting in <code>~/Games/runners</code> wait under their
+      own heading, and a build from anywhere on disk goes in the path box.</p>
+      <div class=row>
+        <label>Wine build<select id=runnerSelect></select></label>
+        <button id=runnerBtn>Save</button>
+        <span class=pill id=runnerPill><i></i>—</span>
+      </div>
+      <div class=row>
+        <label>GPU dlls from<select id=gpuSelect></select></label>
+        <button id=gpuBtn>Pin these dlls</button>
+        <span class=pill id=gpuPill><i></i>—</span>
+      </div>
+      <div class=row>
+        <label>Runner path<input id=runnerCustom placeholder="a name under ~/Games/runners, or a full path"></label>
+        <button id=runnerCustomBtn>Use that build</button>
+      </div>
+      <p class=note id=runnerBuilt></p>
+      <pre id=runnerOut hidden></pre>
+    </div>
+    <div class=card>
+      <h3>Machine identity</h3>
+      <p class=note>What this prefix answers when something asks what machine it is: hostname, disk and volume
+      serials, MACs, the firmware table (<code>GetSystemFirmwareTable</code>) and the Windows version. Every
+      game folder draws its own, so two folders on one box answer as two different computers. Pick a machine
+      below: the board, the BIOS vendor and the BIOS date always move together, and the name has to fit the
+      CPU this prefix reports, because a laptop board next to a desktop CPU is inconsistent by itself. Saving the
+      current one under a name of your own writes an editable file into <code>identities/</code> in this game
+      folder. The UUID and the serials stay drawn per prefix either way, so two folders never share one. The
+      session has to be stopped to change it, and it takes effect on the next start. The report button prints
+      core's own pre-flight: which patches the wine build actually carries, read out of its binaries, and every
+      place this prefix still answers as the Linux box underneath it.</p>
+      <div class=row>
+        <label>This prefix answers as<select id=identSelect></select></label>
+        <button id=identBtn>Use this machine</button>
+        <span class=pill id=identPill><i></i>—</span>
+      </div>
+      <div class=row>
+        <label>Save this one as<input id=identNew placeholder="my-box" maxlength=48></label>
+        <button id=identNewBtn>Save a copy</button>
+      </div>
+      <div class=row>
+        <button id=hardBtn>Compliance report</button>
+        <span class=pill id=hardPill><i></i>—</span>
+      </div>
+      <p class=note id=hardNote hidden></p>
+      <pre id=identOut hidden></pre>
+    </div>
+  </section>
+
+  <section class=tab id=tab-diag>
+    <div class=card>
+      <h3>Game graphics options</h3>
+      <p class=note>The values the game's own Options dialog keeps (<code>core/start_mabi.sh options</code>).
+      <b>Cheapest</b> puts the effect set at its cheapest — effects, shadows, reflections and other players'
+      nameplates, all of which are drawn on the engine's single logic thread. <b>Small-card preset</b> does that
+      <i>and</i> clamps the render size to about a megapixel, which is what a 2 GB card driving a 1080p panel needs
+      (a GM107M box faulted five times in nine minutes at full size, then played two full sessions at this
+      setting); <b>Panel size</b> puts the screen's own size back. Every one of them snapshots the whole key first,
+      and the report prints the <code>restore</code> command that puts everything back, resolution included.
+      <code>Client.exe</code> writes every option back when it exits, so the CLI refuses to change them while the
+      game is up; that refusal is reported here instead of a button that looks like it worked.</p>
+      <div class=row><button id=optBtn>Read the values</button><button id=optCheap>Set cheapest</button><button id=optLow>Small-card preset</button><button id=optNative>Panel size</button><span class=pill id=optPill><i></i>—</span></div>
+      <pre id=optOut hidden></pre>
+    </div>
+    <div class=card>
+      <h3>Logic-thread load</h3>
+      <p class=note>One sample of the client's single logic thread (<code>core/start_mabi.sh load SECONDS FPS</code>):
+      percent of one core, the share of sampling windows it filled completely, and — with the on-screen HUD
+      fps typed in — ms of logic work per frame against that frame's budget. Needs the game running; it reads
+      <code>/proc</code> only and changes nothing.</p>
+      <div class=row><label>Seconds<input type=number id=loadSec min=1 max=600 step=1 value=10></label><label>On-screen HUD fps<input type=number id=loadFps min=1 step=1 placeholder="optional"></label><button id=loadBtn>Measure</button><span class=pill id=loadPill><i></i>—</span></div>
+      <pre id=loadOut hidden></pre>
+    </div>
+    <div class=card>
+      <h3>Anti-cheat census</h3>
+      <p class=note>The long-running sampler that correlates an NGS kick with what was running when it landed
+      (<code>core/start_mabi.sh watch EVERY UNTIL</code>): one CSV row per interval in
+      <code>logs/ngs-watch-*.csv</code>, plus a 2-second record of every socket the client holds. A limit is
+      seconds or carries an <code>s</code>/<code>m</code>/<code>h</code> suffix (<code>900</code>,
+      <code>15m</code>, <code>2h</code>); anything else the CLI rejects and its message comes back here. Only
+      one census can sample a prefix at a time — one started in a terminal is reported as such.</p>
+      <div class=row><label>Every (seconds)<input type=number id=watchEvery min=1 max=600 step=1 value=15></label><label>Until<input type=text id=watchUntil size=8 placeholder="2h"></label><button id=watchStart>Start census</button><button class="ghost danger" id=watchStop disabled>Stop census</button><span class=pill id=watchPill><i></i>—</span></div>
+      <p class=note id=watchCsv></p>
+      <pre id=watchOut hidden></pre>
+    </div>
+    <div class=card>
+      <h3>Diagnose, and what to send when it breaks</h3>
+      <p class=note>Four commands that never start Wine: <b>Diagnose</b> answers the two questions the folder gets asked
+      most — why does the login window stay blank, and why does the picture stop painting — with the same pre-flight
+      core runs before it launches (which patches the wine build really carries, whether <code>dxgi</code> is DXVK or
+      Wine's builtin, whether a font face the page asks for can be answered, how many registry values name this
+      host's filesystem) plus what only a log knows: the kernel's <code>Xid</code> lines next to DXVK's
+      <code>VK_ERROR_DEVICE_LOST</code>, and a wedged client still holding GPU memory. <b>Kick report</b> rebuilds one
+      session from those artifacts and says which of <i>anti-cheat kick</i>, <i>GPU device-lost</i>, <i>clean exit</i>
+      the evidence supports — or <i>cannot tell</i>, naming what is missing. <b>Make report bundle</b> writes one
+      <code>.tar.gz</code> under <code>logs/</code> with all of it inside, so a bug report is one file. <b>Check for
+      updates</b> asks GitHub which launcher release and which published runner are newest, and says whether this box
+      is on them — the answer is cached a day under <code>logs/update-check</code>, so opening the page repeatedly
+      costs one request a day. None of the four touches the prefix.</p>
+      <div class=row>
+        <button id=diagBtn>Diagnose</button>
+        <button id=kickBtn>Kick report</button>
+        <button id=bundleBtn>Make report bundle</button>
+        <button id=updBtn>Check for updates</button>
+        <span class=pill id=faultPill><i></i>—</span>
+      </div>
+      <p class=note id=faultNote></p>
+      <pre id=diagOut hidden></pre>
+    </div>
+  </section>
+
+  <section class=tab id=tab-log>
+    <div class=card>
+      <h3>Session log</h3>
+      <div class=row><button id=logRefresh>Refresh</button><button id=stopBtn>Stop the game</button><span class=pill id=logPill><i></i>—</span></div>
+      <pre class=log id=logOut></pre>
+    </div>
+  </section>
+</main>
+
+<div id=toast></div>
+
+<dialog id=dlg aria-modal=true>
+  <div class=dlg-h><h2 id=dlgTitle></h2><button class=ghost id=dlgX>Close</button></div>
+  <div class=dlg-b>
+    <div class="verdict none" id=dlgVerdict><span class=vic id=dlgVic></span><div><b id=dlgHead></b><p id=dlgSub></p></div></div>
+    <div id=dlgBody></div>
+  </div>
+  <div class=dlg-f id=dlgFoot></div>
+</dialog>
+
+<script>
+const API='/cgi-bin/mabi-api.sh/';
+const $=s=>document.querySelector(s);
+let st={}, logTimer=null, tab='home';
+
+const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const toast=(m)=>{const t=$('#toast');t.textContent=m;t.classList.add('on');setTimeout(()=>t.classList.remove('on'),2600)};
+
+async function api(action,arg){
+  if(!READS.has(action)) lastWriteAt=Date.now();
+  const r=await fetch(API+action+(arg??''),{cache:'no-store',credentials:'same-origin'});
+  const t=await r.text();
+  try{ return JSON.parse(t); }
+  catch(e){ return {ok:false,error:'the launcher interface did not answer as expected (HTTP '+r.status+')',out:t.slice(0,600)}; }
+}
+function paintpre(el,text){
+  // the installer's own line prefixes decide the colour, word matching is only a fallback for logs
+  // that are not the installer's: a note saying "nothing is missing" is not an error line.
+  el.innerHTML=text.split('\n').map(l=>{
+    const c=/^  FAIL  /.test(l)?'bad-line':/^  fix   /.test(l)?'fix-line':/^  \.\.    /.test(l)?'dim-line':
+          /^  ok    /.test(l)?'ok-line':/^== /.test(l)?'dim-line':/\bFAIL\b|^ERROR:/i.test(l)?'bad-line':'';
+    return c?`<span class=${c}>${esc(l)}</span>`:esc(l);
+  }).join('\n');
+}
+function pill(el,cls,text){el.className='pill '+cls;el.innerHTML=`<i></i>${esc(text)}`}
+function idlePill(el){
+  // what a status pill said before any button touched it, so one click's result can fall back to it
+  if(el.dataset.idle===undefined) el.dataset.idle=el.textContent.trim();
+  return el.dataset.idle;
+}
+function expirePill(el,shown,ms=9000){
+  // 'wrote Width=1366 Height=768' records one click, not a standing state; left up it contradicts the next
+  // action's report (2026-12-13 walkthrough: the size pill still said 1366x768 a minute after a frame-cap Save).
+  // The resting text is read back, not sampled here: each handler calls idlePill before it paints over the
+  // pill, so what gets restored is what the pill said before the click.
+  const idle=idlePill(el);
+  setTimeout(()=>{ if(el.textContent.trim()===shown) pill(el,'',idle); },ms);
+}
+const mergeCfg=(xs)=>{
+  // 'cap' and 'hud' each print the whole config line they left behind, each in its own token order: two lines
+  // differing only in ordering read like one setting written twice. Keep the prose lines and the last config
+  // line, which is the state after both writes.
+  const l=xs.flatMap(x=>String(x??'').trim().split('\n')).filter(Boolean);
+  const cfg=l.filter(x=>/^DXVK_CONFIG=/.test(x)), rest=l.filter(x=>!/^DXVK_CONFIG=/.test(x));
+  return [...rest,...(cfg.length?[cfg[cfg.length-1]]:[])].join('\n');
+};
+
+// ------------------------------------------------------------------ modal windows
+// Both long flows -- the health check and the install -- open a window of their own: a verdict with an
+// icon up top, the report or the live log under it, and the actions that flow needs. Either one dumped
+// into a <pre> at the bottom of the page leaves the user reading a log to find out whether it went well.
+const dlg=$('#dlg');
+const ICON={
+  ok:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.2 12.4l2.7 2.7 5.1-5.5"/></svg>',
+  note:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.4 20.4 19H3.6z"/><path d="M12 10v4.2"/><path d="M12 16.9h.01"/></svg>',
+  bad:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.3 9.3l5.4 5.4M14.7 9.3l-5.4 5.4"/></svg>',
+  run:'<svg class=spin viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9" opacity=".22"/><path d="M21 12a9 9 0 0 0-9-9"/></svg>',
+};
+function dlgVerdict(kind,head,sub){
+  $('#dlgVerdict').className='verdict '+(kind||'none');
+  $('#dlgVic').innerHTML=ICON[kind]||''; $('#dlgHead').textContent=head||''; $('#dlgSub').textContent=sub||'';
+}
+function dlgOpen(title){
+  $('#dlgTitle').textContent=title; $('#dlgBody').innerHTML=''; $('#dlgFoot').innerHTML='';
+  dlgVerdict('','',''); dlg.showModal();
+}
+function dlgFoot(btns){
+  $('#dlgFoot').innerHTML=btns.map(b=>`<button class="${b.c||'ghost'}" data-f="${b.id}">${esc(b.t)}</button>`).join('');
+  btns.forEach(b=>{ const e=$(`[data-f="${b.id}"]`); if(e) e.onclick=b.fn; });
+}
+$('#dlgX').onclick=()=>dlg.close();
+function copyText(t){
+  const fallback=()=>{
+    const ta=document.createElement('textarea'); ta.value=t; document.body.appendChild(ta); ta.select();
+    let done=false; try{ done=document.execCommand('copy'); }catch(e){} ta.remove();
+    toast(done?'copied':'select the text and copy it by hand');
+  };
+  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(()=>toast('copied'),fallback);
+  else fallback();
+}
+async function doCheck(){
+  dlgOpen('Everything the launcher checks');
+  dlgVerdict('run','Checking this machine…','host packages · wine build · prefix · runtime libraries · launcher · client folder — nothing is changed');
+  pill($('#checkPill'),'','running…');
+  const r=await api('check');
+  if(!r||!Array.isArray(r.rows)||!r.rows.length){
+    dlgVerdict('bad','The check did not answer',(r&&(r.error||r.out))||'the launcher interface is not replying');
+    dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'a',t:'Check again',c:'primary',fn:doCheck}]);
+    pill($('#checkPill'),'err','no answer'); return;
+  }
+  const groups=[];
+  r.rows.forEach(x=>{ const g=groups[groups.length-1]; if(g&&g.stage===x.stage) g.rows.push(x); else groups.push({stage:x.stage,rows:[x]}); });
+  let h=groups.map(g=>`<div class=grp><h4>${esc(g.stage||'setup')}</h4>`+
+    g.rows.map(x=>`<div class="r ${x.s}">${ICON[x.s]||''}<span>${esc(x.t)}</span></div>`).join('')+`</div>`).join('');
+  if(r.fix) h+=`<div class=grp><h4>Copy this into a terminal</h4><pre class=fix>${esc(r.fix)}</pre>`+
+               `<div class=row><button data-f="copy">Copy command</button></div></div>`;
+  $('#dlgBody').innerHTML=h;
+  const cp=$('[data-f="copy"]'); if(cp) cp.onclick=()=>copyText(r.fix);
+  const bad=r.problems||0, notes=r.notes||0;
+  dlgVerdict(bad?'bad':(notes?'note':'ok'),
+    bad?`${bad} problem${bad>1?'s':''}`:(notes?`Nothing missing, ${notes} note${notes>1?'s':''}`:'Everything the game needs is here'),
+    bad?'Run the command above, or press Install in the launcher window, which asks for the password in a window of its own. Then check again.'
+       :'The game client itself is downloaded by the Nexon launcher after you log in, never by this launcher.');
+  dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},
+           ...(bad?[{id:'i',t:'Install / repair',c:'primary',fn:doInstall}]:[]),
+           {id:'a',t:'Check again',c:bad?'':'primary',fn:doCheck}]);
+  pill($('#checkPill'),bad?'err':(notes?'warn':'ok'),bad?`${bad} problem${bad>1?'s':''}`:(notes?`${notes} notes`:'nothing missing'));
+}
+// A select the user has moved is theirs until it is written. `renderState` repaints the settings controls from the
+// 5 s state poll, so choosing "on" in the FPS overlay dropdown used to be undone by the next tick - the value went
+// back to "graph" about a second after it was picked, before any write had even been sent, because the overlay is
+// only written when Save is pressed. paintSelect leaves a moved control alone until the prefix agrees with it; the
+// write handlers drop the mark when a write is refused, so the truth comes straight back.
+const dirty=new Set();
+function paintSelect(el,val){
+  if(!val) return;
+  if(el.value===val){ dirty.delete(el.id); return; }
+  if(!dirty.has(el.id)) el.value=val;
+}
+for(const id of ['cap','hud','gpu']) $('#'+id).addEventListener('change',()=>dirty.add(id));
+
+function renderState(){
+  const s=st;
+  $('#ver').textContent=s.version||'';
+  const running=(s.pids||'').trim();
+  const note=(s.pidsnote||'').trim();
+  pill($('#runpill'),running?'ok':'',running?('running'+(note?': '+note:'')):'not running');
+  $('#cSession').textContent=running?('pids '+running+(note?'  ('+note+')':'')):'nothing running';
+  $('#cSessionPath').textContent=s.gpu?('dGPU '+s.gpu):'';
+  if(s.other) $('#cSessionPath').textContent+=' · other prefix: '+s.other;
+  // What the GPU was asked to do and how it answered, counted by core out of the kernel journal and DXVK's own
+  // log. A kick, a device-lost and a clean player exit are the same shape in the process table, so the difference
+  // has to be visible while the player is still looking at this page.
+  if($('#faultPill')){
+    const fk=(s.gpufaults||'').split(/\s+/), sp=(s.gpuswap||'').split(/\s+/);
+    const xid=fk[0], lost=fk[1];
+    const bad=(lost&&lost!=='0')||s.faultmark;
+    pill($('#faultPill'),bad?'warn':'',bad
+      ? `${lost||'?'} device-lost · ${xid==='n/a'?'kernel journal not readable':xid+' kernel Xid'}`
+      : 'no GPU fault recorded');
+    $('#faultNote').textContent = s.faultmark
+      ? `the last session left a fault marker (logs/gpu-fault): ${s.faultmark} — the small-card preset is one command away: core/start_mabi.sh options lowgpu`
+      : (sp[0]&&sp[0]!=='0' ? `${sp[0]} swapchain recreates in the session log${sp[1]&&sp[1]!=='n/a'?`, and the kernel could not read the display's EDID ${sp[1]} time(s)`:''}` : '');
+  }
+  seedRes();
+  // The build / GPU-pin / identity pickers were painted once at startup, from whatever `state` answered first.
+  // A cold wineserver, or opening the page while a session is starting, answers that first read without the
+  // prefix fields and the dropdowns stay empty for the rest of the session, with pills that read as though
+  // nothing is installed (2026-12-13 walkthrough, after a relaunch). Repaint them once the reading is worth
+  // painting on; a filled set of pickers costs nothing per poll.
+  if(!$('#runnerSelect').options.length || !$('#gpuSelect').options.length || !$('#identSelect').options.length){
+    runnerShow(); identShow();
+  }
+
+  const size=(v)=>String(v||'').split('\t');
+  const [pPath,pSize]=size(s.prefix), [lPath,lFiles]=size(s.launcher), [cPath,cSize]=size(s.client);
+  $('#cPrefix').textContent=pSize||'—'; $('#cPrefixPath').textContent=pPath;
+  $('#cLauncher').textContent=(s.state==='missing'?'not installed':s.state==='bootstrap'?'bootstrap only':lFiles||'—');
+  $('#cLauncherPath').textContent=lPath;
+  $('#cClient').textContent=(cSize&&cSize!=='0'?cSize:'not downloaded yet'); $('#cClientPath').textContent=cPath;
+
+  $('#strip').innerHTML=[['wine',s.wine],['build',s.winebuild],['DXVK',s.dxvk],['gpu pin',s.gpupin],
+                        ['ntsync',s.ntsync],['d3d9',s.d3d9],
+                        ['cap',s.cap],['hud',s.hud],['panel',s.display],['game dir',s.gamedir]]
+                       .filter(x=>x[1]).map(([k,v])=>`<span>${k}: ${esc(v)}</span>`).join('');
+
+  const H={
+    missing:['Install the game environment',
+      'The prefix, the wine build, the runtime libraries and the Nexon launcher are set up here. The ~16 GB game client is downloaded by the Nexon launcher after you log in, never by this launcher.',
+      'Install',''],
+    bootstrap:['Set up, but the launcher has not run yet',
+      'NSIS only lays down the launcher bootstrap (4 files). Its own files — the launcher runtime and the client downloader, about 250 MB — are fetched the first time it runs, so start it once and let it finish before Play.',
+      'Run the launcher',''],
+    launcher:['Ready to install the game',
+      'The launcher is complete. Start it, log in, and press Install there to bring down the game client.',
+      'Run the launcher',''],
+    ready:['Ready to play',
+      'Host packages, wine build, dll pins, runtime verbs, launcher and client folder all check out. Start it, log in, press Play.',
+      'Run the game',''],
+  }[s.state]||['Checking this install…','Reading the prefix, the runner and the Nexon launcher.','',
+];
+  if(running){
+    $('#heroTitle').textContent='The game is running';
+    $('#heroText').textContent='A wine session is live in this prefix. Stop it here, or look at the session log.';
+    $('#primary').textContent='Open the session log'; $('#primary').dataset.act='logtab';
+    $('#secondary').textContent='Check everything'; $('#secondary').dataset.act='check';
+    $('#stop').hidden=false;
+  }else{
+    $('#heroTitle').textContent=H[0]; $('#heroText').textContent=H[1];
+    $('#primary').textContent=H[2]||'…'; $('#primary').dataset.act=s.state==='missing'?'install':'run';
+    $('#primary').disabled=!H[2]; $('#primary').classList.toggle('go',$('#primary').dataset.act==='run');
+    $('#secondary').textContent='Check everything'; $('#secondary').dataset.act='check';
+    $('#stop').hidden=true;
+  }
+  $('#heroNote').textContent=s.state==='missing'?'':
+    'Install never touches a running game, and it never downloads the game client.';
+  if(s.job==='yes'){
+    $('#secondary').textContent='Show install progress'; $('#secondary').dataset.act='jobwin';
+    pill($('#installPill'),'warn','running');
+  }else pill($('#installPill'),'','idle');
+  paintSelect($('#cap'),s.cap);
+  if(s.display) pill($('#panelPill'),'',s.display);
+  paintSelect($('#hud'),s.hud);
+  paintSelect($('#gpu'),s.gpumode);   // assigning .value does not fire change, so this cannot write itself back
+}
+
+let stateBusy=0, busyRetry=0, lastWriteAt=0;
+// The cgi's read-only actions. Everything else the page sends changes something on disk or in the prefix, and the
+// moment such a request is remembered, so a state reading taken before it can be recognised and dropped.
+const READS=new Set(['','hello','state','check','runners','log','report','job','watchjob','dir']);
+async function state(){
+  // One request at a time. `probe` reads the prefix through Wine, and a 5 s tick over a slow probe stacked
+  // request after request onto the same read (core now refuses the second one anyway). A tick that finds a
+  // request in flight is skipped: the panel keeps the numbers it already shows.
+  if(stateBusy) return; stateBusy=1; busyRetry=0;
+  try{
+    st=await api('state');
+    // Two ways a reply is not usable right now: core is still reading this prefix (its one-at-a-time guard), or the
+    // reading it took predates a change the user just made - the poll already in flight when a control moves answers
+    // with the old numbers, which is how a dropdown snapped back to its previous value a second later. Either way,
+    // keep the picture the user is looking at and try again shortly. Bounded at two retries; the 5 s tick carries on.
+    if(st.busy || (st.probeAt && st.probeAt<lastWriteAt)){ if(busyRetry<2){ busyRetry++; setTimeout(state,1200); } return; }
+    // probe is where every number on the page comes from. When core refuses to read this prefix at all
+    // -- a saved wine build that is no longer installed, say -- the page says that, instead of painting
+    // dashes that look like a quiet, healthy prefix the terminal would have errored about.
+    if(st.ok===false){
+      pill($('#runpill'),'err','core would not read this prefix');
+      $('#heroTitle').textContent='The launcher could not read the prefix';
+      $('#heroText').textContent=st.out||'core/start_mabi.sh probe failed';
+      $('#primary').disabled=true; $('#stop').hidden=true; $('#strip').innerHTML='';
+      return;
+    }
+    renderState();
+  }catch(e){ pill($('#runpill'),'err','launcher not answering'); }
+  finally{ stateBusy=0; }
+}
+
+const STAGE_NAMES=['platform','host packages','wine build','prefix','Nexon Launcher','config'];
+let instTimer=null, silent=0;
+function instPaint(labels,finished,fails){
+  const el=$('#stagePills'); if(!el) return;                     // hidden while it runs: no nodes to paint
+  const have={}; labels.forEach(l=>{ have[String(parseInt(l,10))]=l; });
+  const ns=Object.keys(have); const cur=ns.length?ns[ns.length-1]:null;
+  let h='';
+  for(let n=1;n<=6;n++){
+    const k=String(n); let cls='st';
+    if(finished){ if(have[k]) cls+=(fails&&cur===k)?' bad':' done'; }   // stages the run never reached stay plain
+    else if(cur===k) cls+=' cur'; else if(cur&&n<Number(cur)) cls+=' done';
+    h+=`<span class="${cls}">${esc(have[k]||(k+'/6 '+STAGE_NAMES[n-1]))}</span>`;
+  }
+  el.innerHTML=h;
+}
+let instMode='install', instRunner='';
+function instOpen(kind='install',runner=''){
+  instMode=kind; instRunner=runner;
+  dlgOpen(kind==='runner'?'Install wine build':'Install / repair');
+  $('#dlgBody').innerHTML='<div class=stagepills id=stagePills></div><div class=bar><i></i></div>'+
+                          '<pre class="log instlog" id=instLog></pre>';
+  instPaint([],false,0);
+  dlgVerdict('run',kind==='runner'?`Installing ${runner}…`:'Setting up…',
+    kind==='runner'
+      ? 'the wine build is downloaded into ~/Games/runners and this prefix is re-pinned. The game must be stopped; the client and account are not touched.'
+      : 'the wine build is downloaded and the prefix is built. If system packages are missing, a password window opens on your desktop and the installer waits for it.');
+  dlgFoot([{id:'h',t:'Hide while it runs',fn:()=>dlg.close()}]);
+  clearInterval(instTimer); instTimer=setInterval(instPoll,1500); instPoll();
+}
+async function instPoll(){
+  const j=await api('job');
+  if(!j||j.running===undefined){
+    // the payload came back unparseable: keep watching a few times, then say so instead of
+    // sitting there with a spinner forever (the install itself carries on in the background)
+    if(++silent>3){
+      clearInterval(instTimer); instTimer=null;
+      dlgVerdict('bad','The launcher stopped reporting progress',
+        'the window can no longer read the install job. The install carries on in the background: open the Session log, or run core/install_mabi_debian.sh in a terminal.');
+      dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'w',t:'Keep watching',c:'primary',fn:instOpen}]);
+    }
+    return;
+  }
+  silent=0;
+  const labels=(j.stages||[]).filter(s=>typeof s==='string'), fails=+j.fails||0;
+  const log=$('#instLog');
+  if(log){ paintpre(log,j.out||''); log.scrollTop=log.scrollHeight; }
+  if(j.running==='yes'){ instPaint(labels,false,fails); return; }
+  clearInterval(instTimer); instTimer=null;
+  const code=(j.exit==='-'||j.exit==='')?null:Number(j.exit);
+  instPaint(labels,true,fails);
+  const bar=$('#dlgBody .bar'); if(bar) bar.remove();          // the run is over: stop the moving bar
+  if(code===null&&!labels.length){
+    dlgVerdict('note','No install has run here yet','Nothing is running and there is no install log to read. Press Install to build the environment.');
+    dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'i',t:'Install',c:'primary',fn:doInstall}]);
+    return;
+  }
+  if(code===0){
+    const runnerDone=instMode==='runner';
+    let saveWarn='';
+    if(runnerDone){
+      const rl=await api('runners');
+      if(!rl||!rl.runners||!rl.runners.some(b=>b.name===instRunner)){
+        dlgVerdict('bad','Runner not installed',`The installer exited 0, but ${instRunner} is not an installed build on this box. The log below is the installer output; check the network or permissions, then try again.`);
+        dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'i',t:'Try again',c:'primary',fn:()=>{dlg.close();installRunner(instRunner);}}]);
+        await state(); runnerShow();
+        return;
+      }
+      // Record the pick in the saved RUNNER line too, the way core's runner command does; the installer
+      // already wrote the prefix records and re-pinned it, this makes the box-wide choice agree.
+      const sr=await api('setrunner','?runner='+encodeURIComponent(instRunner));
+      if(!sr||!sr.ok) saveWarn=` (could not save the box-wide choice: ${(sr&&(sr.out||sr.error))||'launcher did not answer'})`;
+    }
+    dlgVerdict('ok','Setup finished',runnerDone
+      ? `${instRunner} is installed and pinned${saveWarn}. Start the game when ready.`
+      : 'Prefix, wine build, runtime libraries and the Nexon launcher are in place. Start the launcher, log in, and it downloads the game client (~16 GB).');
+    dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'r',t:'Run the launcher',c:'primary go',
+      fn:()=>{ dlg.close(); doRun(); }}]);
+  }else{
+    const fixes=(j.fixes||'').trim(), perm=j.perm==='yes';
+    dlgVerdict('bad','Setup stopped',`the installer exited with code ${code===null?'?':code}${fails?` after ${fails} failed step(s)`:''}. The log below shows where.`);
+    if(fixes){
+      $('#dlgBody').insertAdjacentHTML('beforeend',
+        `<div class=grp><h4>${perm?'The installer could not get the administrator password':'Clear it with this command'}</h4><pre class=fix>${esc(fixes)}</pre>`+
+        `<div class=row><button data-f="copy">Copy command</button></div>`+
+        `<p class=note>${perm?'Run that in a terminal and press Install again, or open the launcher inside your desktop session: there it asks for the password in a window of its own.':'Run that in a terminal, then press Install again.'}</p></div>`);
+      const cp=$('[data-f="copy"]'); if(cp) cp.onclick=()=>copyText(fixes);
+    }
+      dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'i',t:'Install again',c:'primary',fn:()=>{
+        if(instMode==='runner'){ const n=instRunner; dlg.close(); installRunner(n); }
+        else { doInstall.armed=1; doInstall(); }
+      }}]);
+  }
+  await state(); runnerShow();
+}
+async function doInstall(){
+  // A second install over an existing prefix re-links its wine builtins and re-pins the saved build's VC++ and
+  // DXVK copies: minutes of work on a prefix that may be running a game nobody looked at. One stray click on
+  // this button should not start that (2026-12-13 walkthrough: nothing asked first).
+  if(st.prefix&&!doInstall.armed){
+    dlgOpen('Install / repair');
+    dlgVerdict('note','This folder already has a prefix',`${st.prefix.split('\t')[0]} is installed. Running this again re-links the prefix's wine builtins and re-pins the VC++ and DXVK copies of the saved build. It takes a few minutes, needs the session stopped, and does not touch the game client or the account.`);
+    dlgFoot([{id:'c',t:'Cancel',fn:()=>dlg.close()},
+             {id:'i',t:'Install / repair anyway',c:'primary',fn:()=>{doInstall.armed=1;doInstall();}}]);
+    return;
+  }
+  doInstall.armed=0;
+  const r=await api('install');
+  if(!r){ dlgOpen('Install'); dlgVerdict('bad','The launcher interface is not answering',
+        'the page could not reach its own server. Restart the launcher, or run core/install_mabi_debian.sh in a terminal.');
+        dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()}]); return; }
+  if(!r.ok&&r.job!=='yes'){ dlgOpen('Install'); dlgVerdict('bad','The install did not start',r.error||r.out||'unknown reason');
+        dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'i',t:'Try again',c:'primary',fn:()=>{doInstall.armed=1;doInstall();}}]); return; }
+  instOpen();               // r.job==='yes' means a job is already running: this window just follows it
+}
+function confirmInstallRunner(name){
+  dlgOpen('Selected runner not installed');
+  dlgVerdict('note',`${name} is not installed`,
+    `Install ${name} and its dependencies (DXVK, vkd3d-proton, dxvk-nvapi, ICU) from the published runner release into ~/Games/runners? This re-pins the prefix and needs the game stopped; the game client and account are not touched.`);
+  dlgFoot([{id:'c',t:'Cancel',fn:()=>dlg.close()},
+           {id:'i',t:'Install it',c:'primary',fn:()=>{dlg.close(); installRunner(name);}}]);
+}
+async function installRunner(name){
+  const r=await api('installrunner','?runner='+encodeURIComponent(name));
+  if(!r){ dlgOpen('Install wine build'); dlgVerdict('bad','The launcher interface is not answering',
+        'the page could not reach its own server. Restart the launcher.');
+        dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()}]); return; }
+  if(!r.ok&&r.job!=='yes'){ dlgOpen('Install wine build'); dlgVerdict('bad','The build install did not start',r.error||r.out||'unknown reason');
+        dlgFoot([{id:'c',t:'Close',fn:()=>dlg.close()},{id:'i',t:'Try again',c:'primary',fn:()=>installRunner(name)}]); return; }
+  instOpen('runner',name);  // r.job==='yes' means a job is already running: follow it
+}
+
+async function runAction(act){
+  if(!act) return;                       // the hero button is still deciding what it means
+  if(act==='install') return doInstall();
+  if(act==='check') return doCheck();
+  if(act==='jobwin') return instOpen();
+  if(act==='logtab') return showTab('log');
+  if(act==='run') return doRun();
+  const r=await api(act);
+  paintpre($('#setOut'),r.out||r.error||''); $('#setOut').hidden=false;
+  // a stop that found nothing running gets core's words instead of a flat "stopped"
+  toast((r.out||r.error||'').trim().split('\n')[0]||'stopped');
+  if(!r.ok) showTab('log');
+  setTimeout(state,1200);
+}
+// core checks the environment before it launches anything: the patch level read out of the wine build's own
+// binaries, whether the identity keys answer in both registry views, the faces the login page needs, and whether
+// dxgi is DXVK or Wine's builtin. `hardblocks` is core's own count, carried by probe, so this page never
+// re-judges it — it only turns core's refusal into a window, because "answer as the host underneath, or fix it
+// first" is a decision and not a setting (2026-12-13 review, idea 3).
+async function doRun(force){
+  if(!force && (+st.hardblocks||0)>0){
+    dlgOpen('Answer as this host, or fix it first');
+    dlgVerdict('note',`core's pre-flight leaves ${st.hardblocks} open item(s)`,
+      'The game starts either way. What changes is how consistently this prefix answers for the machine: a wine build without a patch, a missing 32-bit identity view, or an undrawn Windows version each leave part of that answer coming from the Linux box underneath. Each item is one command to fix.');
+    $('#dlgBody').insertAdjacentHTML('beforeend',
+      `<div class=grp><h4>Open items</h4><pre class=fix>${esc((st.hardwhy||'').split(';').filter(Boolean).map(s=>'· '+s).join('\n'))}</pre>`+
+      `<p class=note>Same report with the command for each line: <code>core/start_mabi.sh hardening</code>, or press Report.</p></div>`);
+    dlgFoot([{id:'c',t:'Cancel',fn:()=>dlg.close()},
+             {id:'r',t:'Report',fn:showHardening},
+             {id:'i',t:'Play anyway',c:'primary go',fn:async()=>{dlg.close(); await doRun(1);}}]);
+    return;
+  }
+  const r=await api('run', force?'?force=1':'');
+  toast(r.ok?'started':((r.out||r.error||'did not start').trim().split('\n')[0]||'did not start'));
+  if(!r.ok) showTab('log');
+  setTimeout(state,1500);
+}
+async function showHardening(){
+  dlg.close();
+  const r=await api('harden');
+  paintpre($('#identOut'),r.out||r.error||''); $('#identOut').hidden=false;
+  showTab('settings');
+}
+$('#hardBtn').onclick=showHardening;
+
+$('#primary').onclick=()=>runAction($('#primary').dataset.act);
+$('#secondary').onclick=()=>runAction($('#secondary').dataset.act);
+$('#stop').onclick=()=>runAction('stop');
+$('#stopBtn').onclick=()=>runAction('stop');
+$('#checkBtn').onclick=doCheck;
+$('#installBtn').onclick=doInstall;
+async function dirShow(){
+  try{ const d=await api('dir');
+    $('#dirInput').value=d.gamedir; pill($('#dirPill'),'',d.free+' free');
+  }catch(e){ pill($('#dirPill'),'err','launcher not answering'); }
+}
+$('#dirBtn').onclick=async()=>{
+  const r=await api('setdir','?dir='+encodeURIComponent($('#dirInput').value));
+  toast(r.ok?('game folder is now '+r.gamedir):(r.out||'that path will not work'));
+  if(r.ok){ $('#dirInput').value=r.gamedir; pill($('#dirPill'),'',r.free+' free'); state(); }
+};
+dirShow();
+// The patched builds this project runs on, and what each one masks. build/wine12-h1.sh builds them from
+// upstream 12.0-rc1 from three patches: wine-12.0rc1-identity.patch (registry / WMI-shaped machine identity),
+// wine-12.0rc1-smbios.patch (the SMBIOS firmware table) and wine-12.0rc1-env.patch (stop importing the Unix
+// environment into the block a Windows process is handed). h1 carries the first only; h3 adds the second; h4
+// adds the third and is what a fresh install gets. Measured with tools/envdump.c built 32-bit, one run per
+// prefix on this box: an h3 block holds 155 variables (DISPLAY, DBUS_SESSION_BUS_ADDRESS, LD_LIBRARY_PATH,
+// SSH_AUTH_SOCK, XAUTHORITY, USER, WINE_HOST_*), an h4 block holds 43. Not clean yet: 11 of those 43 are
+// Wine's own names (WINELOADER, WINEHOMEDIR, WINEUSERNAME …) whose values name the layer and the account, so
+// the honest label is what the patch does, not "invisible". Kick timings live in notes/ngs_status_report.md, not on
+// this page. The label is the only thing the page decides; every number beside it is core's.
+const VERIFIED={'wine-12.0rc1-h1':'identity patch (5 timed runs)','wine-12.0rc1-h2':'identity patch','wine-12.0rc1-h3':'identity + SMBIOS mask','wine-12.0rc1-h4':'identity + SMBIOS + no Unix environment (43 vars vs 155)','wine-12.0rc1-h5':'identity + SMBIOS + hidden env + LFH heap'};
+const rlabel=b=>`${b.name}${VERIFIED[b.name]?` · ${VERIFIED[b.name]}`:''} — ${b.wine||'wine ?'}${b.dxvk?', DXVK '+b.dxvk:', ships no DXVK'}`;
+
+// The family this project compiles (build/wine12-h*.sh, published as the runner-wine-* asset). Only these
+// carry the identity / SMBIOS / environment patches, so they lead the picker and a pick from anywhere else is
+// confirmed instead of assumed.
+const HARD=/^wine-[0-9][0-9.]*rc[0-9]+-h[0-9]+$/;
+const hnum=b=>+((b.name.match(/-h([0-9]+)$/)||[])[1]||0);
+const hardened=n=>HARD.test(String(n||'').split('/').pop());
+let runnerCache=[];
+async function runnerShow(){
+  try{
+    // Which build drives this prefix comes from core twice over — probe's winebuild= line and the in-use
+    // column of `core/start_mabi.sh runner --list` — never from what this page resolved for itself.
+    if(!st.winebuild) await state();
+    const r=await api('runners'), list=r.runners||[], active=st.winebuild||'', pin=st.gpupin||'', def=r.default||'';
+    runnerCache=list;
+    // The build this project publishes is the one that carries the identity / SMBIOS / environment patches, so
+    // it leads the list and everything else sits under its own heading. The flat list made a dwproton or GE pick
+    // look equally supported, and the notes are unambiguous about where those picks led (2026-12-13 review).
+    const ours=list.filter(b=>HARD.test(b.name)).sort((a,b)=>hnum(b)-hnum(a));
+    const others=list.filter(b=>!HARD.test(b.name));
+    const sel=$('#runnerSelect'); sel.innerHTML=''; let cur=null;
+    const addOpt=b=>{
+      const o=document.createElement('option');
+      o.value=b.name; o.textContent=rlabel(b);
+      if(b.inuse==='1'||b.name===active){ o.selected=true; cur=b; }
+      sel.appendChild(o);
+    };
+    if(def&&!list.some(b=>b.name===def)){
+      const o=document.createElement('option');
+      o.value=def; o.textContent=`${def} — default, not installed (downloads when used)`;
+      sel.appendChild(o);
+    }
+    ours.forEach(addOpt);
+    if(others.length){
+      const d=document.createElement('option'); d.disabled=true;
+      d.textContent='other builds on this box (not built here: no identity or SMBIOS patch)';
+      sel.appendChild(d);
+      others.forEach(addOpt);
+    }
+    pill($('#runnerPill'),'',cur?`${cur.name} · ${cur.wine}`:(active||'no builds installed'));
+    // Only a build that ships a DXVK can supply the pinned d3d set. `follow` puts the wine build's own
+    // copies back in, which is what installs before the split had; probe reports that state as
+    // gpupin=same-as-wine. A reply that carries no gpupin at all (an unread prefix, a stale cached probe) is a
+    // third case: the dropdown must not land silently on the first build, and the pill must not say none are
+    // installed, which is what a build switch showed on 2026-12-13.
+    const withdxvk=list.filter(b=>b.dxvk);
+    const activeBuild=list.find(b=>b.name===active);
+    const canFollow=!!(activeBuild&&activeBuild.dxvk);
+    const follows=pin==='same-as-wine', unknown=!pin;
+    const gpuSrc=follows?(active?`the wine build itself (${active})`:'the wine build itself')
+              :unknown?'a build this prefix does not record':pin;
+    const gs=$('#gpuSelect'); gs.innerHTML='';
+    // "the wine build itself" first: that is what a fresh install pins, because the published runner carries
+    // its own DXVK set (core resolves GPU_DEFAULT only for a build that ships none).
+    const fo=document.createElement('option');
+    fo.value='follow';
+    fo.textContent=`the wine build itself (${active||'?'}${VERIFIED[active]?` · ${VERIFIED[active]}`:''}${canFollow?' — what a fresh install uses':''})`;
+    if(follows) fo.selected=true;
+    gs.appendChild(fo);
+    for(const b of withdxvk){
+      if(b.name===active) continue;                 // already the first choice above
+      const o=document.createElement('option');
+      o.value=b.name; o.textContent=`${b.name} — DXVK ${b.dxvk}, vkd3d ${b.vkd3d||'?'}`;
+      if(b.name===pin) o.selected=true;
+      gs.appendChild(o);
+    }
+    if(unknown){
+      const ph=document.createElement('option');
+      ph.value=''; ph.disabled=true; ph.textContent='— not recorded —';
+      gs.insertBefore(ph,gs.firstChild); ph.selected=true;
+    }
+    pill($('#gpuPill'),unknown?'warn':'',gpuSrc);
+    const built=list.find(b=>b.built==='1');
+    $('#runnerBuilt').textContent=built
+      ? `This prefix was created by ${built.name}; the saved choice wins over that record, and switching re-pins the prefix's runtime. The prefix's GPU dlls come from ${gpuSrc}${r.gpu_saved?` (saved choice: ${r.gpu_saved.split('/').pop()})`:''}.`
+      : 'Nothing recorded which wine build created this prefix.';
+    $('#runnerBtn').disabled=!(list.length||def);
+    $('#gpuBtn').disabled=!(withdxvk.length||canFollow);
+  }catch(e){ pill($('#runnerPill'),'err','launcher not answering'); }
+}
+async function applyRunner(name){
+  const r=await api('setrunner','?runner='+encodeURIComponent(name));
+  // core's own words go on the page, including the refusal to switch while a session is up: overwriting a
+  // d3d dll a running process has already mapped is how a session dies of a segfault instead.
+  paintpre($('#runnerOut'),r.out||r.error||''); $('#runnerOut').hidden=false;
+  toast(r.ok?('wine build is now '+name):(r.out||'that build is not installed'));
+  if(r.ok){ await state(); runnerShow(); }
+}
+function confirmForeign(name,extra){
+  // A path typed into the box still describes a build the page listed under its own name, so match the last
+  // element of it too; an unknown build says nothing rather than guessing "ships no DXVK" (tested 2026-12-13 with
+  // a dwproton path, which does ship one).
+  const base=String(name).split('/').pop();
+  const b=runnerCache.find(x=>x.name===name||x.name===base)||{name:base};
+  const meta=[b.wine?'wine '+b.wine:'',b.dxvk?('DXVK '+b.dxvk):''].filter(Boolean).join(' · ');
+  dlgOpen('Use another wine build');
+  dlgVerdict('note',`${base} was not built here`,
+    `${meta?meta+' — ':''}it carries no identity, SMBIOS or environment patch, so this prefix answers as the real machine it runs on, which is exactly what the anti-cheat layer looks for. ${extra||'Switch only if you are testing that build on purpose.'}`);
+  dlgFoot([{id:'c',t:'Cancel',fn:()=>dlg.close()},
+           {id:'i',t:'Switch anyway',c:'primary',fn:()=>{dlg.close();applyRunner(name);}}]);
+}
+$('#runnerBtn').onclick=()=>{
+  const name=$('#runnerSelect').value;
+  if(hardened(name)){
+    if(runnerCache.some(b=>b.name===name)) return applyRunner(name);
+    return confirmInstallRunner(name);
+  }
+  confirmForeign(name);
+};
+$('#runnerCustomBtn').onclick=()=>{
+  const name=($('#runnerCustom').value||'').trim();
+  if(!name){ toast('type a build name under ~/Games/runners, or a full path'); return; }
+  if(hardened(name)) return applyRunner(name);
+  confirmForeign(name,'Core refuses a path with no wine in it, and says why below.');
+};
+$('#gpuBtn').onclick=async()=>{
+  const name=$('#gpuSelect').value;
+  const r=await api('setgpupin','?gpu='+encodeURIComponent(name));
+  paintpre($('#runnerOut'),r.out||r.error||''); $('#runnerOut').hidden=false;
+  toast(r.ok?(name==='follow'?'GPU dlls follow the wine build again':'GPU dlls pinned to '+name):(r.out||'that pin was refused'));
+  if(r.ok){ await state(); runnerShow(); }
+};
+async function identShow(){
+  try{
+    // The list and the current choice both come out of core's probe, so the dropdown can never offer a
+    // name that `identity use` would refuse.
+    if(!st.identities) await state();
+    const cur=st.identprofile||'', list=(st.identities||'').split(/\s+/).filter(Boolean);
+    const sel=$('#identSelect'); sel.innerHTML='';
+    for(const n of list){
+      const o=document.createElement('option');
+      o.value=n; o.textContent=n;
+      if(n===cur) o.selected=true;
+      sel.appendChild(o);
+    }
+    pill($('#identPill'),'',cur?(st.identity?cur+' — '+st.identity:cur):'no identity drawn yet');
+    $('#identBtn').disabled=!list.length;
+    // The pre-flight verdict, painted from the same probe the Run button reads. The label is core's patch level
+    // (runner_level), not a version table this page keeps.
+    const hb=+st.hardblocks||0;
+    const lv={'0':'no identity patch','1':'identity only','2':'identity + firmware table','3':'identity + firmware table + hidden environment'}[st.hardlvl]||'patch level unknown';
+    pill($('#hardPill'),hb?'warn':'',hb?`${hb} open item(s) on ${st.winebuild||'this build'}`:`hardened — ${lv}`);
+    const hn=$('#hardNote');
+    if(hn){ hn.hidden=!hb; if(hb) hn.textContent=(st.hardwhy||'').split(';').filter(Boolean).join(' · '); }
+  }catch(e){ pill($('#identPill'),'err','launcher not answering'); }
+}
+$('#identBtn').onclick=async()=>{
+  const name=$('#identSelect').value;
+  const r=await api('identity','?v='+encodeURIComponent(name));
+  // core's own words, including the refusal when the machine does not fit the CPU or a session is up.
+  paintpre($('#identOut'),r.out||r.error||''); $('#identOut').hidden=false;
+  toast(r.ok?('this prefix now answers as '+name):(r.out||'that machine was refused'));
+  if(r.ok){ await state(); identShow(); }
+};
+$('#identNewBtn').onclick=async()=>{
+  const name=$('#identNew').value.trim();
+  if(!name){ toast('give it a name first'); return; }
+  const r=await api('identity','?new='+encodeURIComponent(name));
+  paintpre($('#identOut'),r.out||r.error||''); $('#identOut').hidden=false;
+  toast(r.ok?('saved as '+name+', now in the list'):(r.out||'could not save it'));
+  if(r.ok){
+    // The list is cached in the last probe, so a save that leaves it alone shows a name the user can only
+    // reach by reloading the page (found 2026-12-13). Drop the cached list and read the prefix again.
+    st.identities='';
+    for(let i=0;i<3&&!st.identities;i++){ await new Promise(s=>setTimeout(s,1200)); await state(); }
+    identShow();
+  }
+};
+$('#gpu').onchange=async()=>{
+  const c=await api('gpu','?v='+encodeURIComponent($('#gpu').value));
+  toast(c.ok?('GPU reporting set to '+$('#gpu').value+' on the next start'):(c.out||'rejected'));
+};
+$('#panelBtn').onclick=async()=>{
+  const r=await api('cap','?n=auto');
+  paintpre($('#setOut'),r.out); $('#setOut').hidden=false;
+  toast(r.ok?'capped to the panel on the next start':(r.out||'rejected')); state();
+};
+$('#saveBtn').onclick=async()=>{
+  const a=await api('cap','?n='+encodeURIComponent($('#cap').value));
+  const b=await api('hud','?v='+encodeURIComponent($('#hud').value));
+  if(!a.ok) dirty.delete('cap'); if(!b.ok) dirty.delete('hud');   // refused: let the next poll restore what is set
+  paintpre($('#setOut'),mergeCfg([a.out,b.out])); $('#setOut').hidden=false; state();
+};
+
+// ------------------------------------------------------------------ diagnostics
+// Three core/start_mabi.sh subcommands: the game's own graphics options, one sample of the client's
+// single logic thread, and the long-running anti-cheat census. What comes back is what a terminal prints,
+// refusals included.
+async function optRead(){
+  pill($('#optPill'),'','reading…');
+  const r=await api('options');
+  paintpre($('#optOut'),r.out||r.error||''); $('#optOut').hidden=false;
+  pill($('#optPill'),r.ok?'':'err',r.ok?'whole key read':'the read failed');
+}
+$('#optBtn').onclick=optRead;
+$('#optCheap').onclick=async()=>{
+  idlePill($('#optPill'));            // the pill's resting text, taken before this click paints over it
+  pill($('#optPill'),'','applying…');
+  const r=await api('options','?apply=cheap');
+  paintpre($('#optOut'),r.out||r.error||''); $('#optOut').hidden=false;
+  toast(r.ok?'cheapest applied — the line that puts them back is in the report':(r.out||'the game refused'));
+  const shown='cheapest applied';
+  pill($('#optPill'),r.ok?'ok':'warn',r.ok?shown:'refused: see the report');
+  if(r.ok) expirePill($('#optPill'),shown);
+};
+// The small-card preset and its opposite. The api passes `apply` straight to `options`, so both routes are the
+// same commands the CLI prints; core snapshots the whole option key before writing and prints the restore line,
+// which is why the report under the buttons is the record of what changed (a hand-set Width has to be
+// recoverable, per the GM107M box's A/B).
+for(const [id,what,label] of [['optLow','lowgpu','small-card preset'],['optNative','native','panel size']]){
+  $('#'+id).onclick=async()=>{
+    idlePill($('#optPill'));          // taken before this click paints over the pill
+    pill($('#optPill'),'','applying…');
+    const r=await api('options','?apply='+what);
+    paintpre($('#optOut'),r.out||r.error||''); $('#optOut').hidden=false;
+    toast(r.ok?label+' applied — the restore line is in the report below':(r.out||'the game refused'));
+    const shown=label+' applied';
+    pill($('#optPill'),r.ok?'ok':'warn',r.ok?shown:'refused: see the report');
+    if(r.ok) expirePill($('#optPill'),shown);
+  };
+}
+// Render size and window mode: the game's own registry values, written through the same core command the CLI
+// prints (which refuses while a client is up, because Client.exe rewrites the key on exit) and snapshotted
+// first, so the report under the buttons carries the `options restore` line for the whole key.
+function seedRes(){
+  const s=st, panel=(s.panelwh||'').trim(), low=(s.lowwh||'').trim();
+  // panel first, then the standing ladder downwards, then this box's derived clamp at the end: with the clamp
+  // inserted after the panel it read as the second-largest choice (2026-12-13 walkthrough).
+  const sizes=[...new Set([panel,'1600x900','1366x768','1280x720','1024x768',low].filter(Boolean))];
+  if(!sizes.length) return;
+  const sel=$('#res'), sig=sizes.join(',')+'|'+panel+'|'+low;
+  if(sel.dataset.seed===sig) return;           // renderState() polls; rebuilding would fight the user's pick
+  sel.dataset.seed=sig;
+  const keep=sel.value;
+  sel.innerHTML='<option value="">(leave alone)</option>'+sizes.map(v=>
+    `<option value="${v}">${v}${v===panel?' (this panel)':v===low?' (small-card clamp)':''}</option>`).join('');
+  if(keep) sel.value=keep;
+}
+$('#resBtn').onclick=async()=>{
+  const wh=$('#res').value, wm=$('#winmode').value, pairs=[];
+  if(wh){ const [w,h]=wh.split('x'); pairs.push('Width='+w, 'Height='+h); }
+  if(wm!=='') pairs.push('WindowMode='+wm);
+  if(!pairs.length){ toast('nothing chosen: pick a render size or a window mode'); return; }
+  const shown='wrote '+pairs.join(' ');
+  idlePill($('#resPill'));            // taken before this click paints over the pill
+  pill($('#resPill'),'','writing…');
+  const r=await api('options','?apply='+encodeURIComponent(pairs.join(' ')));
+  paintpre($('#setOut'),r.out||r.error||''); $('#setOut').hidden=false;
+  toast(r.ok?'written — the snapshot and the restore line are in the report below':(r.out||'the game refused'));
+  pill($('#resPill'),r.ok?'ok':'warn',r.ok?shown:'refused: see the report');
+  if(r.ok) expirePill($('#resPill'),shown);
+};
+$('#loadBtn').onclick=async()=>{
+  const s=$('#loadSec').value||'10', f=$('#loadFps').value;
+  $('#loadBtn').disabled=true;
+  pill($('#loadPill'),'','sampling '+s+'s…');
+  const r=await api('load','?s='+encodeURIComponent(s)+(f?'&f='+encodeURIComponent(f):''));
+  $('#loadBtn').disabled=false;
+  paintpre($('#loadOut'),r.out||r.error||''); $('#loadOut').hidden=false;
+  pill($('#loadPill'),r.ok?'ok':'warn',r.ok?'sampled '+s+'s':((r.out||'no sample').split('\n')[0]||'no sample'));
+};
+async function watchPaint(){
+  const j=await api('watchjob');
+  if(!j||j.running===undefined){ pill($('#watchPill'),'err','launcher not answering'); return; }
+  const on=j.running==='yes';
+  pill($('#watchPill'),on?'ok':'',on?`running: pid ${j.pid} (${j.src==='page'?'this page':'a terminal -- Ctrl-C there'})`:'not running');
+  // Stop only reaches a census this page started: the CGI kills the process group it recorded, and a
+  // census started in a terminal stays that terminal's to interrupt.
+  $('#watchStart').disabled=on; $('#watchStop').disabled=!(on&&j.src==='page');
+  $('#watchCsv').textContent=j.csv?`${j.csv.split('/').pop()} holds ${j.rows} row${j.rows===1?'':'s'}`:'no census CSV in this game folder yet';
+  if((j.out||'').trim()){ paintpre($('#watchOut'),j.out); $('#watchOut').hidden=false; }
+}
+$('#watchStart').onclick=async()=>{
+  const e=$('#watchEvery').value, u=$('#watchUntil').value.trim();
+  const r=await api('watch','?every='+encodeURIComponent(e)+(u?'&until='+encodeURIComponent(u):''));
+  paintpre($('#watchOut'),r.out||r.error||''); $('#watchOut').hidden=false;
+  toast(r.ok?'census started: logs/ngs-watch-*.csv':(r.out||'the census did not start'));
+  watchPaint();
+};
+$('#watchStop').onclick=async()=>{
+  const r=await api('watchstop');
+  toast(r.ok?(r.out||'census stopped'):(r.out||'the census did not stop'));
+  watchPaint();
+};
+// Diagnose, kick report and the bundle are core's own words, painted as they arrive; the page never re-reads a log
+// or re-decides a verdict. The button goes dark while one runs — `diagnose` greps the kernel journal and `bundle`
+// tars the logs, so a second click would only queue the same read again.
+async function diagRun(what,btn,label){
+  const b=$(btn); if(b) b.disabled=true;
+  const r=await api(what);
+  paintpre($('#diagOut'),r.out||r.error||'(core answered nothing)'); $('#diagOut').hidden=false;
+  if(b) b.disabled=false;
+  toast(r.ok?label:(r.out||r.error||label+' failed'));
+  const old=$('#diagCopy'); if(old) old.remove();
+  const m=(r.out||'').match(/^bundle\s*:\s*(.+)$/m);
+  if(m){
+    const path=m[1].trim();
+    const d=document.createElement('div'); d.className='row'; d.id='diagCopy';
+    d.innerHTML=`<button data-f="copy">Copy bundle path</button><span class=pill><i></i>${esc(path.split('/').pop())}</span>`;
+    $('#diagOut').after(d);
+    d.querySelector('[data-f="copy"]').onclick=()=>copyText(path);
+  }
+}
+$('#diagBtn').onclick=()=>diagRun('diagnose','#diagBtn','diagnose finished');
+$('#kickBtn').onclick=()=>diagRun('kick','#kickBtn','kick report finished');
+$('#bundleBtn').onclick=()=>diagRun('bundle','#bundleBtn','report bundle written');
+$('#updBtn').onclick=()=>diagRun('update','#updBtn','update check finished');
+let watchTimer=null;
+async function showLog(){
+  const l=await api('log');
+  paintpre($('#logOut'),l.out||'(no session log yet: '+l.path+')');
+  $('#logOut').scrollTop=$('#logOut').scrollHeight;
+  pill($('#logPill'),'',(l.out||'').length?l.path.replace(/^.*\/([^/]+)$/,'$1'):'empty');
+}
+$('#logRefresh').onclick=showLog;
+$('#close').onclick=async()=>{ await api('shutdown'); document.body.innerHTML='<main style="padding:60px;text-align:center;color:#8d9aab">Launcher closed. The page can be closed now.</main>'; };
+
+function showTab(name){
+  tab=name;
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
+  document.querySelectorAll('main section').forEach(s=>s.classList.toggle('on',s.id==='tab-'+name));
+  stopTabTimers();
+  if(name==='log'){ showLog(); logTimer=setInterval(showLog,4000); }
+  if(name==='diag'){ watchPaint(); watchTimer=setInterval(watchPaint,6000); }
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
+
+state().then(()=>{ runnerShow(); identShow(); });
+
+// One self-rescheduling poll, not a fixed interval, and a slower one while nobody is looking.
+// Every poll is a full `probe`: wine reads the prefix, and even after the fork hunt in core that is ~0.9 s of CPU.
+// A fixed 5 s tick therefore took close to a fifth of a core away from the game all session, including while the
+// launcher window sat minimised behind it (measured 2026-12-13: 2.9 s per poll, 12 polls a minute). Hidden or
+// unfocused means one poll a minute; the page polls at once again the moment it is visible and focused, and every
+// button re-reads the state itself, so nothing on screen waits on this timer.
+let pollTimer=0,pageFocused=1;
+function stopTabTimers(){ clearInterval(logTimer); clearInterval(watchTimer); logTimer=watchTimer=0; }
+function pollDelay(){ return (document.hidden||!pageFocused)?60000:5000; }
+function schedulePoll(ms){ clearTimeout(pollTimer); pollTimer=setTimeout(pollTick,ms); }
+function pollTick(){ state().finally(()=>schedulePoll(pollDelay())); }
+function wake(){ state(); showTab(tab); schedulePoll(pollDelay()); }   // tab() restarts the log/diag timers if that tab is open
+addEventListener('focus',()=>{ if(!pageFocused){ pageFocused=1; wake(); } });
+addEventListener('blur',()=>{ pageFocused=0; stopTabTimers(); schedulePoll(pollDelay()); });
+document.addEventListener('visibilitychange',()=>{ if(document.hidden){ stopTabTimers(); } else if(pageFocused) wake(); schedulePoll(pollDelay()); });
+schedulePoll(pollDelay());
+</script>
+</body>
+</html>

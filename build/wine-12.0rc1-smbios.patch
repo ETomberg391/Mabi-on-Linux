@@ -1,0 +1,185 @@
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -2227,7 +2227,97 @@
+ #undef ADD_STR
+ 
+ #ifdef linux
++static BOOL reg_query_value( HKEY key, LPCWSTR name, DWORD type, void *data, DWORD count );
++static const char *get_smbios_string( const char *path, char *str, size_t size );
+ 
++/* The SMBIOS firmware table and HKLM\HARDWARE\DESCRIPTION\System\BIOS are the same answer written
++ * twice: board vendor and product, serials, UUID, BIOS release date, every one of them naming this
++ * exact machine. programs/wineboot/wineboot.c already lets a prefix answer the registry half out of
++ * HKLM\Software\Wine\Identity\SMBIOS; this feeds that same key to the firmware table, so a client
++ * that reads both cannot catch them disagreeing. A field the prefix does not name falls back to
++ * sysfs, which is what unpatched Wine reads. */
++static const char *get_identity_string( const WCHAR *value, char *str, size_t size )
++{
++    static const WCHAR smbios_keyW[] = u"\\Registry\\Machine\\Software\\Wine\\Identity\\SMBIOS";
++    UNICODE_STRING pathW;
++    OBJECT_ATTRIBUTES attr;
++    WCHAR buf[56];
++    HANDLE key;
++    size_t i;
++
++    str[0] = 0;
++    if (size < 2) return str;
++
++    RtlInitUnicodeString( &pathW, smbios_keyW );
++    InitializeObjectAttributes( &attr, &pathW, OBJ_CASE_INSENSITIVE, 0, NULL );
++    if (NtOpenKey( &key, KEY_READ, &attr )) return str;
++
++    if (reg_query_value( key, value, REG_SZ, buf, sizeof(buf) ))
++    {
++        for (i = 0; i < ARRAYSIZE(buf) - 1 && buf[i] && i + 1 < size; i++) str[i] = (char)buf[i];
++        str[i] = 0;
++    }
++    NtClose( key );
++    return str;
++}
++
++static const char *identity_or_sysfs( const WCHAR *value, const char *path, char *str, size_t size )
++{
++    get_identity_string( value, str, size );
++    if (str[0]) return str;
++    return get_smbios_string( path, str, size );
++}
++
++static int hex_digit( char c )
++{
++    if (c >= '0' && c <= '9') return c - '0';
++    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
++    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
++    return -1;
++}
++
++static BOOL read_hex( const char **p, unsigned int digits, unsigned int *out )
++{
++    unsigned int acc = 0;
++
++    while (digits--)
++    {
++        int v = hex_digit( *(*p) );
++        if (v < 0) return FALSE;
++        acc = acc * 16 + v;
++        (*p)++;
++    }
++    *out = acc;
++    return TRUE;
++}
++
++/* HKLM\Software\Wine\Identity\SMBIOS stores the UUID the way a BIOS prints it; the GUID struct
++ * wants the first three fields as numbers and the tail as bytes. */
++static BOOL parse_guid( const char *s, GUID *guid )
++{
++    unsigned int v;
++    int i;
++
++    if (!read_hex( &s, 8, &v )) return FALSE;
++    if (*s++ != '-') return FALSE;
++    guid->Data1 = v;
++    if (!read_hex( &s, 4, &v )) return FALSE;
++    if (*s++ != '-') return FALSE;
++    guid->Data2 = (USHORT)v;
++    if (!read_hex( &s, 4, &v )) return FALSE;
++    if (*s++ != '-') return FALSE;
++    guid->Data3 = (USHORT)v;
++    /* The printed form is 8-4-4-4-12: a fourth dash sits in the middle of the tail. Skipping a dash
++     * before each byte also accepts the dashed-out form a BIOS setup page sometimes prints. */
++    for (i = 0; i < 8; i++)
++    {
++        if (*s == '-') s++;
++        if (!read_hex( &s, 2, &v )) return FALSE;
++        guid->Data4[i] = (BYTE)v;
++    }
++    return TRUE;
++}
++
+ static const char *get_smbios_string( const char *path, char *str, size_t size )
+ {
+     FILE *file;
+@@ -2257,8 +2347,10 @@
+         0,10,11,12,13,14,15                     /* 0x60 */
+     };
+     int fd;
+-
++    char str[40];
+     memset( uuid, 0xff, sizeof(*uuid) );
++
++    if (get_identity_string( u"UUID", str, sizeof(str) ) && parse_guid( str, uuid )) return uuid;
+     if ((fd = open( "/var/lib/dbus/machine-id", O_RDONLY )) != -1)
+     {
+         unsigned char buf[32], *p = buf;
+@@ -2286,21 +2378,21 @@
+ 
+ static const char *get_system_serial( char *str, size_t size )
+ {
+-    get_smbios_string( "/sys/class/dmi/id/product_serial", str, size );
++    identity_or_sysfs( u"SystemSerial", "/sys/class/dmi/id/product_serial", str, size );
+     if (!str[0]) strcpy( str, "System Serial Number" );
+     return str;
+ }
+ 
+ static const char *get_chassis_serial( char *str, size_t size )
+ {
+-    get_smbios_string( "/sys/class/dmi/id/chassis_serial", str, size );
++    identity_or_sysfs( u"ChassisSerial", "/sys/class/dmi/id/chassis_serial", str, size );
+     if (!str[0]) strcpy( str, "Chassis Serial Number" );
+     return str;
+ }
+ 
+ static const char *get_board_serial( char *str, size_t size, const GUID *uuid )
+ {
+-    get_smbios_string( "/sys/class/dmi/id/board_serial", str, size );
++    identity_or_sysfs( u"BaseBoardSerial", "/sys/class/dmi/id/board_serial", str, size );
+     if (!str[0])
+     {
+         const BYTE *p = (const BYTE *)uuid;
+@@ -2320,32 +2412,32 @@
+ 
+ #define S(s) s, sizeof(s)
+     append_smbios_bios( &buf,
+-                        get_smbios_string( "/sys/class/dmi/id/bios_vendor", S(vendor) ),
+-                        get_smbios_string( "/sys/class/dmi/id/bios_version", S(version) ),
+-                        get_smbios_string( "/sys/class/dmi/id/bios_date", S(date) ));
++                        identity_or_sysfs( u"BIOSVendor", "/sys/class/dmi/id/bios_vendor", S(vendor) ),
++                        identity_or_sysfs( u"BIOSVersion", "/sys/class/dmi/id/bios_version", S(version) ),
++                        identity_or_sysfs( u"BIOSReleaseDate", "/sys/class/dmi/id/bios_date", S(date) ));
+ 
+     append_smbios_system( &buf,
+-                          get_smbios_string( "/sys/class/dmi/id/sys_vendor", S(vendor) ),
+-                          get_smbios_string( "/sys/class/dmi/id/product_name", S(product) ),
+-                          get_smbios_string( "/sys/class/dmi/id/product_version", S(version) ),
++                          identity_or_sysfs( u"SystemManufacturer", "/sys/class/dmi/id/sys_vendor", S(vendor) ),
++                          identity_or_sysfs( u"SystemProductName", "/sys/class/dmi/id/product_name", S(product) ),
++                          identity_or_sysfs( u"SystemVersion", "/sys/class/dmi/id/product_version", S(version) ),
+                           get_system_serial( S(serial) ),
+-                          get_smbios_string( "/sys/class/dmi/id/product_sku", S(sku) ),
+-                          get_smbios_string( "/sys/class/dmi/id/product_family", S(family) ),
++                          identity_or_sysfs( u"SystemSKU", "/sys/class/dmi/id/product_sku", S(sku) ),
++                          identity_or_sysfs( u"SystemFamily", "/sys/class/dmi/id/product_family", S(family) ),
+                           get_system_uuid( &uuid ));
+ 
+     get_smbios_string( "/sys/class/dmi/id/chassis_type", S(type) );
+     chassis = append_smbios_chassis( &buf, atoi(type),
+-                                     get_smbios_string( "/sys/class/dmi/id/chassis_vendor", S(vendor) ),
+-                                     get_smbios_string( "/sys/class/dmi/id/chassis_version", S(version) ),
++                                     identity_or_sysfs( u"ChassisManufacturer", "/sys/class/dmi/id/chassis_vendor", S(vendor) ),
++                                     identity_or_sysfs( u"ChassisVersion", "/sys/class/dmi/id/chassis_version", S(version) ),
+                                      get_chassis_serial( S(serial) ),
+-                                     get_smbios_string( "/sys/class/dmi/id/chassis_tag", S(asset_tag) ));
++                                     identity_or_sysfs( u"ChassisAssetTag", "/sys/class/dmi/id/chassis_tag", S(asset_tag) ));
+ 
+     append_smbios_board( &buf, chassis,
+-                         get_smbios_string( "/sys/class/dmi/id/board_vendor", S(vendor) ),
+-                         get_smbios_string( "/sys/class/dmi/id/board_name", S(product) ),
+-                         get_smbios_string( "/sys/class/dmi/id/board_version", S(version) ),
++                         identity_or_sysfs( u"BaseBoardManufacturer", "/sys/class/dmi/id/board_vendor", S(vendor) ),
++                         identity_or_sysfs( u"BaseBoardProduct", "/sys/class/dmi/id/board_name", S(product) ),
++                         identity_or_sysfs( u"BaseBoardVersion", "/sys/class/dmi/id/board_version", S(version) ),
+                          get_board_serial( S(serial), &uuid ),
+-                         get_smbios_string( "/sys/class/dmi/id/board_asset_tag", S(asset_tag) ));
++                         identity_or_sysfs( u"BaseBoardAssetTag", "/sys/class/dmi/id/board_asset_tag", S(asset_tag) ));
+ #undef S
+ 
+     create_smbios_processors( &buf );
