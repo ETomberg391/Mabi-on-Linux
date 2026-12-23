@@ -1541,7 +1541,16 @@ esac
 # redist\vc2010\vcredist_{x86,x64}.exe /q /norestart, and neither can finish under Wine (RegisterInstallEngineCallback
 # is exported by nothing we ship -- DXError.log records it, and the modal waits over a process that never exits).
 # start_mabi.sh prereq writes those keys; play re-seals on every start, so a fresh prefix never shows the window.
-pr=$(MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" timeout 120 "$REPO/core/start_mabi.sh" prereq 2>/dev/null | sed -n 's/^prereq *: *//p' | head -1)
+# Install mode seals first and reports what the seal produced: a fresh prefix starts at 0/5, so a report before
+# the seal made every clean install stop there (v1.0.31 as published printed FAIL 0/5 here and then exited on
+# ANY_BAD, so the seal at the end of the script never ran). --check stays read-only and still calls the missing
+# keys a problem, which is the right answer for a prefix that was never installed.
+if [ "$CHECK_ONLY" = 1 ]; then
+  pr=$(MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" timeout 120 "$REPO/core/start_mabi.sh" prereq 2>/dev/null | sed -n 's/^prereq *: *//p' | head -1)
+else
+  env MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" timeout 180 "$REPO/core/start_mabi.sh" prereq --force >/dev/null 2>&1
+  pr=$(MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" timeout 120 "$REPO/core/start_mabi.sh" prereq 2>/dev/null | sed -n 's/^prereq *: *//p' | head -1)
+fi
 case ${pr:-} in
   [0-9]/[0-9]*)
     case $pr in
@@ -1975,8 +1984,6 @@ runner_sh=$(dirname "$(realpath "$0")")/start_mabi.sh
 # anything that inspects the machine, so move the files onto C: before the launcher's first run.
 say "moving host paths onto C: in the prefix's registry"
 env MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" "$runner_sh" scrub
-say "sealing the launcher's DirectX / VC++ dependency gate"
-env MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" "$runner_sh" prereq --force
 if [ "$RUN_AT_END" = 1 ]; then
   say "setup complete - starting $runner_sh"
   exec env MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" "$runner_sh"
