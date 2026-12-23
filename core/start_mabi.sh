@@ -16,7 +16,7 @@
 #   ./start_mabi.sh bundle              reports + logs + versions into logs/mabi-report-*.tar.gz to attach to a bug report
 #   ./start_mabi.sh update [--force]    is a newer launcher AppImage / published runner out there (GitHub, cached a day)
 #   ./start_mabi.sh directx [--check|--revert|--only n]  Microsoft's DirectX runtime, from Microsoft's package
-#   ./start_mabi.sh redist            whether the launcher's runtime-redist step is running or wedged
+#   ./start_mabi.sh prereq [show|--revert|--force]  the launcher's own DirectX/VC++ dependency gate
 #   ./start_mabi.sh watch [EVERY [UNTIL]] sample this prefix until the session ends (session-end census)
 #   ./start_mabi.sh ngs [status|start|stop|run|keep|chain|dbg|install|stub|real] the Nexon Game Security Service
 #   ./start_mabi.sh runner [NAME]      list the wine builds on this box, or pick one (re-pins the dlls)
@@ -238,7 +238,7 @@ GAME_OWNED='d3dx9_43'
 # A prefix picks which Wine implementation a builtin DLL *is* by the links its creator left in
 # drive_c/windows/system32 (x86_64) and syswow64 (i386): every one of the ~600 links points inside that
 # runner's files/lib/wine/<arch>-windows, and changing the runner afterwards leaves them behind. Measured
-# on this box: a prefix built by GE-Proton11-16, run with the hardened wine-12.0rc1, still loaded
+# on this box: a prefix built by GE-Proton11-16, run with the patched wine-12.0rc1, still loaded
 # GE-Proton's i386 iphlpapi.dll, so a patched builtin never reached 32-bit processes -- which is exactly
 # the architecture Nexon's launcher (and its anti-cheat) runs as. Only links, and copies of Wine-built
 # images (they carry a `Wine builtin DLL` marker), are repointed: a real Windows dll that winetricks or an
@@ -1157,7 +1157,7 @@ export_toggles() {
     # box's shell carries a whole set that nothing in this project wrote: DXVK_CONFIG with the non-existent
     # key `dxgi.hideNvidiaGpuInfo`, DXVK_ENABLE_NVAPI=1, DXVK_LOG_LEVEL=error, PROTON_DXVK_D3D8=1,
     # WINEESYNC=1, WINEDEBUG, WINEDLLOVERRIDES, WINEPREFIX, PROTON=... . Those are not cosmetic:
-    # DXVK_ENABLE_NVAPI flips DXVK's Auto rule for spoofing an NVIDIA GPU, WINEESYNC=1 asks Wine for esync on
+    # DXVK_ENABLE_NVAPI flips DXVK's Auto rule for reporting an NVIDIA GPU, WINEESYNC=1 asks Wine for esync on
     # a box that has ntsync, and DXVK_LOG_LEVEL=error silences exactly the "Hiding actual GPU" lines the GPU
     # A/B has to read back. So the child's environment starts from this project's own values only: scrub the
     # inherited GPU/Wine namespaces, then export what the env file actually holds. wine_env sets the rest
@@ -1462,7 +1462,7 @@ link_runtime() {
 # blank page is: the page composites its background and draws no glyphs -- 0 bright pixels in the page band,
 # frame stuck at its 648 px minimum instead of 698. Font matching reads the family name *inside* the file, so
 # aliasing Liberation or Noto under the name arial.ttf does nothing (measured: still blank); the box has to own
-# a file whose family really is that name. Our hardened runner ships none of the 14 (6 symbol faces, no
+# a file whose family really is that name. Our patched runner ships none of the 14 (6 symbol faces, no
 # files/share/fonts at all), so they are linked from the GPU build the prefix already points at -- GE-Proton
 # carries all 14 -- and never bundled by us.
 # Measured split: the first list is what the page needs to paint (arm T in notes/STATUS.md paints with exactly
@@ -1480,7 +1480,7 @@ FONT_DIRS=("$GPU_BUILD/files/share/fonts" "$GPU_BUILD/files/share/fonts/alt"
            "$HOME"/Games/build/*/runners/*/files/share/fonts
            "$HOME"/Games/*/pfx/drive_c/windows/Fonts)
 font_src() { # font_src <name> -> a copy this box already owns, or nothing
-    # The hardened runners ship no text faces at all, so the search has to leave the resolved build:
+    # The patched runners ship no text faces at all, so the search has to leave the resolved build:
     # any other runner on the box, or any other prefix that already has the face, can supply it.
     local n=$1 d hit
     for d in "${FONT_DIRS[@]}"; do
@@ -1716,7 +1716,7 @@ hardening_blockers() {
     case $lvl in
         0) echo "wine build ${RUNNER##*/} carries no identity patch: the computer name, adapter names, MACs and disk serials in this session come off this host | fix: '$(self_cmd) runner NAME' picks a hardened build, or core/install_mabi_debian.sh installs one" ;;
         1) echo "${RUNNER##*/} is an identity-only build: GetSystemFirmwareTable still answers with this machine's firmware strings | fix: '$(self_cmd) runner NAME' with wine-12.0rc1-h3 or newer" ;;
-        2) echo "${RUNNER##*/} imports the Unix environment into every Windows process (HOME, PATH, DBUS_*, XAUTHORITY and the rest) | fix: '$(self_cmd) runner NAME' with wine-12.0rc1-h4 or newer" ;;
+        2) echo "${RUNNER##*/} imports the Unix environment into every Windows process (HOME, PATH, DBUS_*, XAUTHORITY and the rest) | fix: '$(self_cmd) runner NAME' with wine-12.0rc1-h5" ;;
     esac
     if identity_patched; then
         [[ $light = light ]] || wow64_view ||
@@ -1737,7 +1737,7 @@ hardening_show() { # hardening_show - the whole compliance picture in one comman
         0) bad='none -- no identity patch at all' ;;
         1) bad='identity only (the h1/h2 level)' ;;
         2) bad='identity + SMBIOS (the h3 level)' ;;
-        3) bad='identity + SMBIOS + hidden Unix environment (the h4 level)' ;;
+        3) bad='identity + SMBIOS + environment scrubbing (the h4 level, h5 adds the heap fix)' ;;
     esac
     echo "wine build  : ${RUNNER##*/}"
     echo "  patches   : $bad"
@@ -2124,6 +2124,102 @@ redist_state() {
     (( ${top:-0} >= 300 )) && printf 'stuck %dm' $((top / 60)) || printf 'running %ss' "${top:-0}"
 }
 
+# The launcher's own dependency gate. After the client download, PLAY runs the launcher's install scripts for
+# DirectX End-User Runtime and VC++ 2010: `nexon_agent.exe install` -> `cmd.exe /c "...\redist\directx\dxwesetup.exe /Q"`
+# and `...\redist\vc2010\vcredist_{x86,x64}.exe /q /norestart`. Neither can finish under Wine --
+# drive_c/windows/logs/DXError.log records `dxwsetup.cpp:76 CDXWSetup::CDXWSetup - Failed API:
+# RegisterInstallEngineCallback() (0x80004001)`, an entry point no shipped build exports -- so the modal waits
+# forever and the inner process stays up (48 minutes measured on the second box, 2026-12-09).
+#
+# Whether those scripts run at all is decided by bin/modules/contenttools/installscript.pyc::RegistryScript,
+# which carries regkey / key_name / value_name / __has_key: a prerequisite that names a registry key and asks
+# for no value_name is skipped when that key already exists. Sealing the keys the scripts name is what made
+# PLAY skip both modals on the ARM64 session (mabi-on-arm notes/android-apk-plan.md §8, 2026-12-22): after the
+# seal, PLAY went straight to launch and no dxwsetup/vcredist process started. The files behind the promise are
+# answered separately and honestly -- the DirectX names from Microsoft's own package (core/fetch_directx.sh),
+# the VC++ 2010 names from $RUNNER's copies, which `play` re-pins on every launch. This project still does not
+# put Microsoft's VC++ images into a prefix; that is the no-VC++-verbs rule in core/install_mabi_debian.sh.
+PREREQ_DIRECTX='HKCU\Software\Nexon Launcher\Prerequisites\directx'
+# The two MSI product ids are the swapped-pair form of the VC++ 2010 x86 and x64 product codes
+# {1D8E6291-B0D5-35EC-4841-6616F567A0F7} and {F0C3E5D1-1ADE-321E-8167-68EF0DE699A5} -- what an install of those
+# redistributables leaves under HKLM\Software\Classes\Installer\Products on Windows, braces dropped. The launcher
+# is 32-bit and reads the Wow6432Node view, so both views are written: on device, adding only the 64-bit view
+# left the VC++ offer coming back.
+PREREQ_MSI=('1926E8D15D0BCE53481466615F760A7F|Microsoft Visual C++ 2010  x86 Redistributable'
+            '1D5E3C0FEDA1E123187686FED06E995A|Microsoft Visual C++ 2010   x64 Redistributable')
+PREREQ_HIVES=('HKLM\Software\Classes\Installer\Products' 'HKLM\Software\Wow6432Node\Classes\Installer\Products')
+PREREQF=.mabi-prereq
+
+prereq_keys() { # prereq_keys -> every registry key the seal owns, one per line
+    printf '%s\n' "$PREREQ_DIRECTX"
+    local h p
+    for h in "${PREREQ_HIVES[@]}"; do for p in "${PREREQ_MSI[@]}"; do printf '%s\\%s\n' "$h" "${p%%|*}"; done; done
+}
+prereq_present() { # prereq_present -> how many of those keys this prefix answers. By exit code and not by
+    # output: Wine's reg writes its own "unable to find the specified registry key" line on stdout, which is
+    # non-empty, so a missing key would otherwise count as present.
+    local k n=0
+    while read -r k; do regq "$k" >/dev/null 2>&1 && n=$((n+1)); done < <(prereq_keys)
+    printf '%s' "$n"
+}
+prereq_mark() { # prereq_mark - record the keys this seal owns, so status and play never pay for a registry pass
+    { printf '# written by start_mabi.sh prereq on %s -- the launcher skips an install script whose\n' "$(date -Is)"
+      printf '# registry key exists (installscript.pyc RegistryScript.__has_key); delete with: prereq --revert\n'
+      while read -r k; do printf 'key=%s\n' "$k"; done < <(prereq_keys); } >"$PREFIX/$PREREQF"
+}
+prereq_sealed() { # prereq_sealed -> 0 when this prefix was sealed. The marker is the answer on purpose: five
+    # reg queries per play/status run is seconds of dead time. `prereq` (show) is the command that reads the
+    # hives, and `prereq --force` re-seals a prefix that lost its keys by hand or came from a copy.
+    [[ -f $PREFIX/$PREREQF ]] || return 1
+    (( $(grep -c '^key=' "$PREFIX/$PREREQF") == $(prereq_keys | wc -l) ))
+}
+prereq_seal() { # prereq_seal - write the keys, name the two products, record what was written. The exit code is
+    # the verdict here too: reg add prints "The operation completed successfully." when it worked.
+    local k h p out rc wrote=0 failed=0
+    while read -r k; do
+        out=$(wine_env "$WINE" reg add "$k" /f 2>&1); rc=$?
+        if (( rc != 0 )); then
+            printf 'prereq      : reg add %s failed (rc %s) -- %s\n' "$k" "$rc" "$(head -1 <<<"$out" | cut -c1-90)" >&2
+            failed=$((failed+1)); continue
+        fi
+        wrote=$((wrote+1))
+    done < <(prereq_keys)
+    for h in "${PREREQ_HIVES[@]}"; do for p in "${PREREQ_MSI[@]}"; do
+        wine_env "$WINE" reg add "$h\\${p%%|*}" /v ProductName /t REG_MULTI_SZ /d "${p#*|}" /f >/dev/null 2>&1
+    done; done
+    (( failed == 0 )) && prereq_mark
+    printf '%s %s/%s' "$([[ $failed = 0 ]] && echo sealed || echo "FAILED $failed")" "$wrote" "$(prereq_keys | wc -l)"
+}
+prereq_revert() { # prereq_revert - delete exactly what the marker says was written
+    local k n=0
+    [[ -f $PREFIX/$PREREQF ]] || { echo 'prereq      : nothing to revert -- no marker in this prefix'; return 1; }
+    while read -r k; do
+        wine_env "$WINE" reg delete "${k#key=}" /f >/dev/null 2>&1 && n=$((n+1))
+    done < <(grep '^key=' "$PREFIX/$PREREQF")
+    rm -f "$PREFIX/$PREREQF"
+    echo "prereq      : deleted $n key(s); the launcher will offer DirectX / VC++ again on the next PLAY"
+}
+prereq_ensure() { # prereq_ensure - the form play, the installer and status use. A prefix that already holds the
+    # keys (sealed by hand, or by an earlier session) costs one registry pass and gets the marker; after that the
+    # marker answers for free.
+    local want have
+    prereq_sealed && return 0
+    want=$(prereq_keys | wc -l); have=$(prereq_present)
+    if (( have == want )); then
+        prereq_mark; echo "prereq      : already sealed ($have/$want keys, both registry views) -- marker written"
+    else
+        echo "prereq      : $(prereq_seal) -- PLAY will not open the DirectX / VC++ dependency window"
+    fi
+}
+prereq_show() { # prereq_show - the whole gate in one place, for `prereq` and `status`
+    local n want rd; n=$(prereq_present); want=$(prereq_keys | wc -l)
+    echo "prereq      : $n/$want launcher dependency keys present$([[ -f $PREFIX/$PREREQF ]] && echo " (marker $PREREQF)")"
+    [[ $n = "$want" ]] || echo "              : the missing ones are why PLAY opens 'Installing DirectX End User Runtime...' -- $(self_cmd) prereq seals them"
+    while read -r k; do echo "              : $k"; done < <(prereq_keys)
+    WINEPREFIX=$PREFIX "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/fetch_directx.sh" "$RUNNER" --check 2>&1 | sed 's/^/              : /'
+    rd=$(redist_state); [[ $rd = none ]] || echo "              : redist step is $rd right now -- $(self_cmd) stop, then $(self_cmd) prereq"
+}
+
 # tree_drift -> links=N regular=M over system32 and syswow64. A healthy prefix keeps almost every system dll
 # as a link into the build that made it; a tree of regular files means dlls were copied in by something that
 # followed those links -- winetricks verbs, a prefix copied without -a, or wineboot -u from a different Wine.
@@ -2303,7 +2399,12 @@ diagnose_report() { # diagnose_report - the blank-window report; exit 1 when any
     if [[ $rd = none ]]; then
         diag_ok "the launcher's runtime-redist step is not running"
     else
-        diag_fix "the launcher's redist step is $rd -- it cannot finish under Wine (no inseng RegisterInstallEngineCallback), and a prefix left without those runtimes stops at the client's \"Wrong DLL present\" window -- cancel that window, then run: $(self_cmd) stop, $(self_cmd) directx --check, $(self_cmd) directx"
+        diag_fix "the launcher's redist step is $rd -- it cannot finish under Wine (no inseng RegisterInstallEngineCallback), and a prefix left without those runtimes stops at the client's \"Wrong DLL present\" window -- cancel that window, then run: $(self_cmd) stop, $(self_cmd) prereq, $(self_cmd) directx"
+    fi
+    if prereq_sealed; then
+        diag_ok "the launcher's dependency keys are sealed in both registry views, so PLAY skips its DirectX / VC++ install scripts (installscript.pyc RegistryScript skips a prerequisite whose key already exists)"
+    elif [[ -d $(client_dir) ]]; then
+        diag_fix "the client is installed but the launcher's dependency keys are not -- PLAY then opens 'Installing DirectX End User Runtime...' and the VC++ 2010 script, and neither can finish under Wine -- run: $(self_cmd) prereq"
     fi
     td=$(tree_drift); links=${td#links=}; links=${links%% *}; reg=${td##*regular=}
     if (( links == 0 || reg > links )); then
@@ -2807,6 +2908,16 @@ case $cmd in
             echo "  note: MABI_NO_SCRUB=1 -- leaving the host paths Wine wrote into the registry alone"
         else
             scrub_host_paths
+        fi
+        # The launcher's dependency gate. Sealing the keys its install scripts check is what stops PLAY opening
+        # the 'Installing DirectX End User Runtime...' and VC++ 2010 windows: both steps run dxwsetup.exe /
+        # vcredist_*.exe, which cannot finish here, and the modal waits forever over a process that never exits.
+        # Only meaningful once the client is on disk, and free after the first run: the marker answers it without
+        # a registry round trip.
+        if [[ ${MABI_NO_PREREQ:-0} = 1 ]]; then
+            echo "  note: MABI_NO_PREREQ=1 -- leaving the launcher's dependency keys alone"
+        elif [[ -d $(client_dir) ]]; then
+            prereq_ensure
         fi
         # Nothing patched means nothing this prefix says about the machine belongs to this prefix: the launcher
         # and the client hand the security client this host's name, MACs, serials, firmware table and, below the
@@ -3507,8 +3618,13 @@ case $cmd in
         if [[ -x $WT ]]; then echo "  winetricks: ${WT} ($("$WT" --version 2>/dev/null | head -1))"
         else echo "  winetricks: $RUNNER has none (vanilla builds carry no protonfixes/); the VC++ dlls come from the build itself, and core/fetch_directx.sh fetches an upstream winetricks when a verb is needed"
         fi
+        if prereq_sealed; then
+            echo "prereq      : sealed (both registry views) -- PLAY skips the launcher's DirectX / VC++ install scripts, which cannot finish under Wine"
+        elif [[ -d $(client_dir) ]]; then
+            echo "prereq      : $(prereq_present)/$(prereq_keys | wc -l) dependency keys -- PLAY opens 'Installing DirectX End User Runtime...' and the VC++ 2010 script; '$(self_cmd) prereq' seals them"
+        fi
         rd=$(redist_state)
-        [[ $rd = none ]] || echo "redist      : launcher redist step $rd -- cancel that window in the launcher; it cannot finish under Wine (no inseng RegisterInstallEngineCallback). 'directx --check' shows what this prefix holds, 'directx' places it from Microsoft's own package"
+        [[ $rd = none ]] || echo "redist      : launcher redist step $rd -- cancel that window in the launcher; it cannot finish under Wine (no inseng RegisterInstallEngineCallback). 'prereq' closes the gate, 'directx --check' shows what this prefix holds, 'directx' places it from Microsoft's own package"
         echo "dll trees   : $(tree_drift) in system32/syswow64 -- a healthy prefix is mostly links into $RUNNER"
         echo "prefix      : $PREFIX ($(du -sh "$PREFIX" 2>/dev/null | cut -f1))"
         o=$(env_oneoff); [[ -n $o ]] && echo "one-off     : $o (from the environment, nothing saved)"
@@ -3871,7 +3987,7 @@ case $cmd in
                 # A wine build with no DXVK of its own cannot "follow" itself: link_src finds nothing, so
                 # d3d_dlls comes out empty, dxvk_stale has nothing to compare, and the prefix keeps whatever
                 # is already in system32 -- which after a runner relink is Wine's builtin dxgi (wined3d).
-                # Measured on the hardened wine-12.0rc1, 2026-12-05: the launcher's window maps (1024x720),
+                # Measured on the patched wine-12.0rc1, 2026-12-05: the launcher's window maps (1024x720),
                 # wined3d's GL path answers "libEGL warning: pci id ... 10de:1f10, driver (null)" and "egl:
                 # failed to create dri2 screen" over and over, and the login page never renders.
                 [[ -d $RUNNER/files/lib/wine/dxvk ]] ||
@@ -4176,6 +4292,21 @@ case $cmd in
         dxe=$PREFIX/drive_c/windows/logs/DXError.log
         [[ -f $dxe ]] &&
             echo "  DXError  : $(grep 'Failed API' "$dxe" 2>/dev/null | tail -1 | cut -c1-160)  ($dxe)"
+        ;;
+
+    prereq)
+        # prereq [show|--revert|--force] -- the launcher's dependency gate, in one command. Its install scripts
+        # (installscript.pyc RegistryScript) skip a prerequisite that names a registry key and asks for no value
+        # once that key exists, so writing the keys is what stops PLAY from launching dxwsetup.exe /
+        # vcredist_*.exe, neither of which can finish under Wine. play and the installer seal it on their own;
+        # this command is for looking at it, for re-sealing a prefix copied from elsewhere, and for undoing it.
+        [[ -f $PREFIX/system.reg ]] || die "no prefix at $PREFIX -- run core/install_mabi_debian.sh"
+        case ${2:-show} in
+            --revert) prereq_revert ;;
+            --force)  rm -f "$PREFIX/$PREREQF"; echo "prereq      : $(prereq_seal)" ;;
+            *)        prereq_show
+                      echo "            : undo with '$(self_cmd) prereq --revert'; play re-seals on the next start" ;;
+        esac
         ;;
 
     identity)

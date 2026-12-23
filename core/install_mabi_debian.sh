@@ -3,14 +3,14 @@
 #
 #   ./install_mabi_debian.sh                 ask where to put it (default ~/Games/mabinogi), install, launch
 #   ./install_mabi_debian.sh --dir DIR       the folder, without asking
-#   ./install_mabi_debian.sh --runner NAME   wine build to use (default wine-12.0rc1-h4, the build this project is
+#   ./install_mabi_debian.sh --runner NAME   wine build to use (default wine-12.0rc1-h5, the build this project is
 #                                            verified on: fetched as a release asset when one is published,
 #                                            otherwise compiled from upstream by build/wine12-h1.sh.
 #                                            dwproton-10.0-26-x86_64 and GE-Proton11-16-x86_64 are the vendor
 #                                            fallbacks, which carry no hardening patch)
 #   ./install_mabi_debian.sh --gpu-build NAME
 #                                            whose DXVK/vkd3d/nvapi/ICU copies go into the prefix. Default: the
-#                                            wine build's own, when it ships a DXVK (wine-12.0rc1-h4 does, so a
+#                                            wine build's own, when it ships a DXVK (wine-12.0rc1-h5 does, so a
 #                                            fresh install is one download); GE-Proton11-16-x86_64 is the fallback
 #                                            for a build that ships none (dwproton-10.0-26 carries v2.7.1)
 #   ./install_mabi_debian.sh --launcher-setup FILE
@@ -37,14 +37,15 @@
 # the same linking start_mabi.sh re-applies on every launch. apt's winetricks is avoided (it Depends: wine, which
 # drops a second Wine on the box); the runner ships a /bin/sh winetricks at protonfixes/winetricks instead.
 #
-# Why wine-12.0rc1-h4 is the default, what each hardening patch closes, the no-VC++-verbs rule and the
+# Why wine-12.0rc1-h5 is the default, what each runner patch closes, the no-VC++-verbs rule and the
 # kick-length measurements behind all of it: notes/script-rationale.md, notes/STATUS.md,
 # notes/ngs_status_report.md. Two facts that shape the build itself:
 #  - build requirements: --build-prefix /opt/mabinogi-runner (the baked prefix) and a build root with no user
 #    name in it (MABI_BUILDDIR=/var/tmp/mabi-winebuild). Bundled sub-builds like libs/ffmpeg bake the source
 #    path into builtin dlls, and build/runner-tarball.sh refuses to publish an asset that names this box.
-#  - h4 is verified on a prefix this script built from nothing: the login page paints, the client ran 38 minutes
-#    with no revocation, and the published asset extracts and smoke-tests clean.
+#  - h4 was verified on a prefix this script built from nothing: the login page paints, the client ran 38 minutes
+#    with no revocation, and the published asset extracts and smoke-tests clean. h5 is that build plus the LFH
+#    heap fix and DXVK v3.2-24, measured on Steam Deck LCD in an 84-minute monitored session (notes/1.0.30.1r*).
 #
 # Steps:
 #   1 platform        Debian/Ubuntu/Pop, normal user, sudo where needed
@@ -454,7 +455,7 @@ esac
 case $(uname -m) in
   x86_64) ok "x86_64 - the architecture the published runner is built for" ;;
   *)
-    bad "$(uname -m): the published runner (wine-12.0rc1-h4) is x86_64-only"
+    bad "$(uname -m): the published runner (wine-12.0rc1-h5) is x86_64-only"
     fix "run this on an x86_64 install; a translated session (Box64/FEX) is not covered by these scripts"
     [ "$CHECK_ONLY" = 1 ] && PROBLEMS=$((PROBLEMS+1)) || die "wrong architecture for the published runner"
     ;;
@@ -873,8 +874,8 @@ fetch_runner() { # fetch_runner <name> - release tarball + upstream sha512sum as
       # applies build/wine-12.0rc1-identity.patch, which is 30-60 minutes and ~12 GB of scratch - offered,
       # never run silently inside an install.
       target=$RUNNERS/$name.tar.xz
-      size_hint='134 MB'      # measured 134,073,476 B for wine-12.0rc1-h4
-      unpack_hint='663 MB'    # the same asset extracted: 1855 files, wine and the folded-in DXVK set
+      size_hint='123 MB'      # measured 128,815,200 B for wine-12.0rc1-h5
+      unpack_hint='504 MB'    # the same asset extracted: 1844 files, wine and the folded-in DXVK set
       base=https://github.com/ETomberg391/Mabi-on-Linux/releases
       if [ -n "${MABI_RUNNER_URL:-}" ]; then urls=("$MABI_RUNNER_URL"); else
         urls=("$base/download/runner-$name/$name.tar.xz" "$base/latest/download/$name.tar.xz")
@@ -968,7 +969,7 @@ if grep -qaP 'W\0i\0n\0e\0\\\0I\0d\0e\0n\0t\0i\0t\0y' "$RUNNER/files/lib/wine/x8
   ok "identity: $RUNNER_NAME reads the HKLM\\Software\\Wine\\Identity keys (patched build)"
 else
   note "identity: $RUNNER_NAME has no identity patch, so the client sees this box's real hostname, MACs, disks and SMBIOS"
-  fix "build/wine12-h1.sh builds the patched default (wine-12.0rc1-h4); see notes/STATUS.md for why it matters"
+  fix "build/wine12-h1.sh builds the patched default (wine-12.0rc1-h5); see notes/STATUS.md for why it matters"
 fi
 # The firmware-table override is a second patch, in a different component: a build can carry one and not the
 # other, and from outside the only difference is what a probe answers, so check both markers. Measured: h2 has
@@ -1177,7 +1178,7 @@ fi
 # prefix bisection (notes/STATUS.md, 12-09): delete 14 font links from a prefix whose login page paints and
 # it renders nothing (mean 29, peak 255, 0 bright pixels in the page band, frame stuck at its 648 px
 # minimum); put exactly those links back and the dead prefix paints again. Two things follow.
-# (1) Both builds have to be searched: our hardened runner ships 6 TTFs under
+# (1) Both builds have to be searched: our patched runner ships 6 TTFs under
 # files/share/wine/fonts and no files/share/fonts at all, while the GE-Proton build the GPU side comes
 # from carries the Microsoft-named faces the login page asks for. Searching only $RUNNER was the bug.
 # (2) The face has to *be* the family the page names - renaming Liberation/Noto files to arial.ttf or
@@ -1532,7 +1533,23 @@ verb_gate() { # verb_gate <verb> -> exit 0 with the evidence when every name the
 rd=$(MABI_GAMEDIR="$GAMEDIR" timeout 20 "$REPO/core/start_mabi.sh" redist 2>/dev/null | sed -n 's/^redist *: *//p')
 case ${rd:-} in
   ''|none) ;;
-  *) note "the launcher's own runtime step is $rd in this prefix -- it is fetching these same runtimes. Cancel that window instead of layering a verb on it: it cannot finish under Wine (inseng RegisterInstallEngineCallback is exported by nothing we ship), and a verb on top of it is how the install freezes (2026-12-10, second box)" ;;
+  *) note "the launcher's own runtime step is $rd in this prefix -- it is fetching these same runtimes. `start_mabi.sh prereq` closes that gate (see below); a winetricks verb layered on a running redist step is how the install froze (2026-12-10, second box)" ;;
+esac
+# The launcher's dependency gate, sealed before its first run. Its install scripts (bin/modules/contenttools/
+# installscript.pyc RegistryScript) skip a prerequisite that names a registry key and asks for no value_name once
+# that key exists; the two it runs for Mabinogi are redist\directx\dxwesetup.exe /Q and
+# redist\vc2010\vcredist_{x86,x64}.exe /q /norestart, and neither can finish under Wine (RegisterInstallEngineCallback
+# is exported by nothing we ship -- DXError.log records it, and the modal waits over a process that never exits).
+# start_mabi.sh prereq writes those keys; play re-seals on every start, so a fresh prefix never shows the window.
+pr=$(MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" timeout 120 "$REPO/core/start_mabi.sh" prereq 2>/dev/null | sed -n 's/^prereq *: *//p' | head -1)
+case ${pr:-} in
+  [0-9]/[0-9]*)
+    case $pr in
+      5/5*) ok "launcher dependency keys present -- PLAY skips the DirectX / VC++ install scripts that cannot finish here" ;;
+      *)    bad "launcher dependency keys incomplete ($pr) -- PLAY opens 'Installing DirectX End User Runtime...' and the VC++ 2010 script"; PROBLEMS=$((PROBLEMS+1))
+            fix "core/start_mabi.sh prereq seals both registry views" ;;
+    esac ;;
+  '') note "could not read the launcher dependency keys from this prefix (start_mabi.sh prereq answers by hand)" ;;
 esac
 builtin_hint=0
 if [ "$CHECK_ONLY" = 1 ]; then
@@ -1921,8 +1938,8 @@ printf '  launcher  %s\n' "$LAUNCHER"
 printf '  game      %s (%s)\n' "$client" "$([ -d "$client" ] && du -sh "$client" 2>/dev/null | cut -f1 || echo 'not downloaded yet - the launcher does it after login')"
 printf '  toggles   %s\n' "$([ -f "$ENVF" ] && tr '\n' ' ' <"$ENVF" || echo '(no mabi.env: DXVK runs with its own defaults)')"
 printf '  logs      %s\n' "$LOGS"
-# The answers an anti-cheat client hashes into a machine fingerprint -- hostname, adapter MAC and name, disk
-# model and serial, volume serial, board and BIOS strings -- come from this host unless Wine is the patched
+# The machine identifiers a prefix reports -- hostname, adapter MAC and name, disk model and serial, volume
+# serial, board and BIOS strings -- come from this host unless Wine is the patched
 # build (build/wine-12.0rc1-identity.patch), which reads them out of HKLM\Software\Wine\Identity and
 # drive_c/.windows-serial instead. Say which case this runner is, rather than let it be a surprise later:
 # core/start_mabi.sh identity draws and writes a per-prefix set.
@@ -1958,6 +1975,8 @@ runner_sh=$(dirname "$(realpath "$0")")/start_mabi.sh
 # anything that inspects the machine, so move the files onto C: before the launcher's first run.
 say "moving host paths onto C: in the prefix's registry"
 env MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" "$runner_sh" scrub
+say "sealing the launcher's DirectX / VC++ dependency gate"
+env MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" "$runner_sh" prereq --force
 if [ "$RUN_AT_END" = 1 ]; then
   say "setup complete - starting $runner_sh"
   exec env MABI_GAMEDIR="$GAMEDIR" MABI_RUNNER="$RUNNER" "$runner_sh"

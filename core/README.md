@@ -49,6 +49,7 @@ Every finding is one line with a fixed eight-character prefix: `  ok    `, `  FA
 | `load [SECS] [HUDFPS]` | how loaded the engine's single logic thread is |
 | `display [probe\|--low]` | what the monitor is set to, in the host and in the prefix; `--low` clamps to the small-card size |
 | `directx [--check\|--revert\|--only NAME]` | place Microsoft's own DirectX runtime dlls in both arch trees; what changed is recorded in `$PREFIX/.mabi-directx` so `--revert` undoes it |
+| `prereq [show\|--revert\|--force]` | seal the registry keys the launcher's own install scripts check, so `Play` never opens the DirectX / VC++ dependency window; written keys are recorded in `$PREFIX/.mabi-prereq` so `--revert` undoes them |
 | `redist` | whether the launcher's runtime-redist step is running or wedged |
 | `runner [NAME]` | list the wine builds on this box, or pick one for this prefix (re-pins its builtin dll links) |
 | `gpupin [NAME\|default\|follow]` | which build supplies the pinned d3d/vkd3d/nvapi/ICU dlls |
@@ -78,6 +79,13 @@ Behaviour that must not be lost:
 - Inherited `DXVK_*`, `PROTON_*`, `WINE*`, `VK_*` and `__GLX/__NV_` variables are cleared before launch and only the keys in `mabi.env` are exported; `WINEDEBUG=+…` typed on the command line stays as an escape hatch.
 - `play` starts `gpuguard`, which ends the session the moment DXVK writes `VK_ERROR_DEVICE_LOST` into `session.log` (`MABI_GPU_GUARD=0` skips it). `hardening` prints open items and `play` refuses them unless `MABI_PLAY_ANYWAY=1`.
 - No Python anywhere: the runner's wine is called directly against the prefix, the prefix is seeded from that build's `default_pfx`, and `/dev/ntsync` is taken from the kernel by Wine itself. An unknown verb prints the script's own header as usage and exits 1.
+
+## The launcher's dependency gate
+
+- After the client download, `Play` runs the launcher's install scripts for the DirectX End-User Runtime and VC++ 2010: `nexon_agent.exe install` → `cmd.exe /c "…\redist\directx\dxwesetup.exe /Q"` and `…\redist\vc2010\vcredist_{x86,x64}.exe /q /norestart`. Neither can finish under Wine — `drive_c/windows/logs/DXError.log` records `dxwsetup.cpp:76 CDXWSetup::CDXWSetup - Failed API: RegisterInstallEngineCallback() (0x80004001)`, exported by nothing we ship — so the modal waits over a process that never exits (48 minutes measured, 2026-12-09, second box) and a prefix left without those runtimes then stops at the client's `Wrong DLL present` window.
+- `installscript.pyc::RegistryScript` (in the installed launcher: `regkey`, `key_name`, `value_name`, `__has_key`) skips a prerequisite that names a key and asks for no value once that key exists. `start_mabi.sh prereq` writes exactly those keys — `HKCU\Software\Nexon Launcher\Prerequisites\directx` and the two VC++ 2010 MSI product ids under `HKLM\Software\Classes\Installer\Products`, in both the 64-bit and the `Wow6432Node` view, because the launcher is 32-bit — which is what made `Play` skip both modals in the ARM64 bring-up (`mabi-on-arm notes/android-apk-plan.md` §8).
+- The files behind the promise are separate and come from their real owners: the eight DirectX Jun2010 names from Microsoft's own package (`directx`, `core/fetch_directx.sh`), the VC++ 2010 runtime names from the runner's own copies, which `play` re-pins on every launch. Microsoft's VC++ images are still not put into a prefix — that is the `--vc-verbs` rule in `install_mabi_debian.sh`.
+- `play` seals on every start (a marker file answers after the first time, so no registry round trip per launch) and `install_mabi_debian.sh` seals a fresh prefix and reports the state under `--check`. `MABI_NO_PREREQ=1` leaves the gate alone for an A/B run.
 
 ## Machine identity
 

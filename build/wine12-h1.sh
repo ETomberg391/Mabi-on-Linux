@@ -18,9 +18,8 @@
 # verified working on this box" in core/README.md. The first three patches change what the Windows
 # API says about the machine:
 # GetSystemFirmwareTable (SMBIOS), the storage-device identity behind IOCTL_STORAGE_QUERY_PROPERTY,
-# adapter names/MACs from iphlpapi, volume serials, the computer name and the version keys -- the
-# values an anti-cheat client folds into a machine fingerprint. notes/STATUS.md carries the
-# measurements.
+# adapter names/MACs from iphlpapi, volume serials, the computer name and the version keys -- the machine
+# identifiers a prefix reports about itself. notes/STATUS.md carries the measurements.
 #
 # The fourth patch (h5) is the LFH heap fix from GE-Proton11-12 / Wine bug 60589 / MR 12472: a
 # partially used group whose other blocks are freed stayed unlinked while one block lived, so the

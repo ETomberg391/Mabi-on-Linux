@@ -81,6 +81,14 @@ minutes to hours on it — but nothing
 here claims the kick is solved, and no timeline can be promised. If you are cut, open **Diagnostics → Kick report**
 and **Make report bundle**, and send the file.
 
+### The launcher offers to install DirectX or VC++
+
+After the client download, `Play` normally runs the launcher's own DirectX and VC++ 2010 installers. Those cannot
+finish under Wine, so the window just sits there. The install seals the registry keys that tell the launcher those
+prerequisites are present (`start_mabi.sh prereq` reports and re-seals them, and the install does it on a fresh
+prefix), so with a current launcher and prefix you should never see that window. If it appears anyway, press
+**Cancel**, run `core/start_mabi.sh prereq` and `core/start_mabi.sh directx --check` in a terminal, and start again.
+
 ### Frame rate drops when new objects appear
 
 One shader compile per new effect. It settles after the first few minutes in an area; the compiled cache is kept in
@@ -89,7 +97,7 @@ smooth. A cap set to your panel refresh keeps the spikes smaller.
 
 ### Camera goes wild when right-click dragging
 
-Seen on the old wine-GE builds other launchers use. Not reproduced on `wine-12.0rc1-h4`; if it happens on it,
+Seen on the old wine-GE builds other launchers use. Not reproduced on `wine-12.0rc1-h5`; if it happens on it,
 report it with the diagnostics bundle.
 
 ### Running inside a virtual machine

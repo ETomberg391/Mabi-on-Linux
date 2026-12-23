@@ -11,6 +11,7 @@ play are confirmed on Pop!_OS 24.04, Ubuntu 24.04, Ubuntu 26.04 and Bazzite.
 - Patched runner `wine-12.0rc1-h5` — upstream Wine 12.0-rc1 with this repository's identity, SMBIOS, environment and LFH heap-reuse patches, with XComposite-enabled `winex11.so`.
 - One download carries wine + DXVK: GE-Proton11-17's DXVK v3.2-24, vkd3d-proton, dxvk-nvapi and ICU copies are folded into the runner archive by `build/runner-tarball.sh`; `play` re-links the `d3d*` dlls in both arch trees on every launch.
 - Installer `core/install_mabi_debian.sh`: host packages, prefix, Microsoft font faces, Nexon launcher bootstrap, host-path scrub.
+- The launcher's own DirectX / VC++ 2010 dependency window is sealed away: `start_mabi.sh prereq` writes the registry keys its install scripts check (those installers cannot finish under Wine), and `play` re-seals on every start. Microsoft's DirectX Jun2010 dlls come from Microsoft's own package (`directx`).
 - Diagnostics: `status`, `diagnose`, `gpucheck`, `kick`, `hardening`, `bundle`.
 - No Python at install time or at play time: bash, `busybox httpd`, HTML/CSS/JS. The launcher ships as one AppImage.
 - Not Debian-only: the installer reads `/etc/os-release`, picks a package family (`apt` / `dnf` / `pacman` /
